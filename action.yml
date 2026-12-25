@@ -50,8 +50,8 @@ runs:
         tool="$RUNNER_TEMP/rsmovedonly/rsmovedonly"
         [ -x "$tool" ] || tool="$RUNNER_TEMP/rsmovedonly/Release/rsmovedonly"
         code=0
-        "$tool" -C "$DIRECTORY" "$BASE" "$HEAD" > "$RUNNER_TEMP/rsmovedonly.txt" || code=$?
-        cat "$RUNNER_TEMP/rsmovedonly.txt"
+        "$tool" -C "$DIRECTORY" --all "$BASE" "$HEAD" || code=$?
+        "$tool" -C "$DIRECTORY" "$BASE" "$HEAD" > "$RUNNER_TEMP/rsmovedonly.txt" || true
         case $code in
           0) answer=yes ;;
           1) answer=no ;;
@@ -62,5 +62,7 @@ runs:
           echo "### Only moved: $answer"
           echo
           sed 's/^/    /' "$RUNNER_TEMP/rsmovedonly.txt"
+          echo
+          echo "The log of this step has the whole list."
         } >> "$GITHUB_STEP_SUMMARY"
         exit $code
