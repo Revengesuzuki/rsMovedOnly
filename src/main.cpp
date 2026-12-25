@@ -71,6 +71,7 @@ std::string countOf(int n, const rsmo::Report& r) {
 void explain(const rsmo::Report& r) {
     const auto count = [&](int n) { return countOf(n, r); };
     if (r.prefixOnly > 0) std::cout << count(r.prefixOnly) << " a prefix like std:: in front of names. The names may still mean the same.\n";
+    if (r.namesOnly > 0) std::cout << count(r.namesOnly) << " the name of a parameter in a declaration. A compiler does not read it.\n";
     if (r.notLookedUp > 0)
         std::cout << count(r.notLookedUp) << (r.notLookedUp == 1 ? " an include" : " includes") << " that a partial clone cannot look up.\n"
                   << "This repository was cloned with --filter, so most old files are not here. In a full clone the tool looks\n"
