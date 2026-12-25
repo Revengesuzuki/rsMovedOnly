@@ -1,0 +1,156 @@
+// rsMovedOnly - https://github.com/Revengesuzuki/rsMovedOnly
+// Copyright (C) 2026 Revengesuzuki
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include <algorithm>
+#include <exception>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "compare.h"
+#include "git.h"
+
+#ifndef RSMOVEDONLY_VERSION
+#define RSMOVEDONLY_VERSION "unknown"
+#endif
+
+namespace {
+
+constexpr int kYes = 0, kNo = 1, kCannotTell = 2;
+
+const char* const kUsage =
+    "rsMovedOnly " RSMOVEDONLY_VERSION "\n"
+    "Checks whether a C or C++ change only moved code.\n"
+    "\n"
+    "usage: rsmovedonly [options] BASE [HEAD]\n"
+    "\n"
+    "Compares HEAD (default: HEAD) with the point where it left BASE.\n"
+    "\n"
+    "  -C DIR      the git repository, default: the current directory\n"
+    "  --direct    compare BASE and HEAD themselves, not their common ancestor\n"
+    "  --all       print every finding, default: the first 20 of each list\n"
+    "  --version   print the version\n"
+    "\n"
+    "exit code: 0 yes, 1 no, 2 cannot tell or an error\n";
+
+std::string show(const rsmo::Place& p) { return p.file + ":" + std::to_string(p.line); }
+
+void print(const char* heading, const std::vector<rsmo::Finding>& list, bool all) {
+    if (list.empty()) return;
+    std::cout << "\n" << heading << " (" << list.size() << ")\n";
+    const size_t limit = all ? list.size() : 20;
+    for (size_t i = 0; i < list.size() && i < limit; ++i) {
+        const rsmo::Finding& x = list[i];
+        std::cout << "  " << x.title << "\n";
+        const bool oldSide = x.oldAt.line > 0, newSide = x.newAt.line > 0;
+        std::cout << "    ";
+        if (oldSide) std::cout << show(x.oldAt);
+        if (oldSide && newSide) std::cout << " -> ";
+        if (newSide) std::cout << show(x.newAt);
+        std::cout << "\n";
+        const size_t edits = all ? x.edits.size() : 5;
+        for (size_t k = 0; k < x.edits.size() && k < edits; ++k) {
+            const rsmo::Edit& e = x.edits[k];
+            std::cout << "      - " << e.oldAt.line << ": " << e.oldLine << "\n";
+            std::cout << "      + " << e.newAt.line << ": " << e.newLine << "\n";
+            std::cout << "        [" << e.oldCode << "] -> [" << e.newCode << "]\n";
+        }
+        if (x.edits.size() > edits) std::cout << "      " << x.edits.size() - edits << " more edits, see --all\n";
+    }
+    if (list.size() > limit) std::cout << "  " << list.size() - limit << " more, see --all\n";
+}
+
+int run(int argc, char** argv) {
+    std::string repo = ".";
+    std::vector<std::string> names;
+    bool direct = false, all = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--help" || a == "-h") {
+            std::cout << kUsage;
+            return kYes;
+        }
+        if (a == "--version") {
+            std::cout << "rsMovedOnly " RSMOVEDONLY_VERSION "\n";
+            return kYes;
+        }
+        if (a == "--direct") {
+            direct = true;
+        } else if (a == "--all") {
+            all = true;
+        } else if (a == "-C" && i + 1 < argc) {
+            repo = argv[++i];
+        } else if (!a.empty() && a[0] == '-') {
+            std::cerr << "unknown option " << a << "\n\n" << kUsage;
+            return kCannotTell;
+        } else {
+            names.push_back(a);
+        }
+    }
+    if (names.empty() || names.size() > 2) {
+        std::cerr << kUsage;
+        return kCannotTell;
+    }
+
+    const rsmo::Change change = rsmo::readChange(repo, names[0], names.size() > 1 ? names[1] : "HEAD", direct);
+    std::vector<rsmo::SourceFile> before, after;
+    for (const rsmo::ChangedFile& f : change.sources) {
+        if (f.hasOld) before.push_back(rsmo::readSource(f.path, f.oldText));
+        if (f.hasNew) after.push_back(rsmo::readSource(f.path, f.newText));
+    }
+
+    const std::string range = change.base.substr(0, 12) + " -> " + change.head.substr(0, 12);
+    int code = kCannotTell;
+    if (change.sources.empty()) {
+        std::cout << "CANNOT TELL  " << range << "\nNo C or C++ file changed, so there is nothing to compare.\n";
+    } else {
+        // Listing the whole tree costs a moment in a big repository, so only when an include asks for it.
+        std::vector<std::string> tree;
+        auto exists = [&](const std::string& name) {
+            if (tree.empty()) tree = rsmo::listFiles(repo, change.head);
+            std::string tail = name;
+            while (tail.rfind("../", 0) == 0) tail = tail.substr(3);
+            tail = "/" + tail;
+            return std::any_of(tree.begin(), tree.end(), [&](const std::string& path) { return ("/" + path).ends_with(tail); });
+        };
+        const rsmo::Report r = rsmo::compare(before, after, exists);
+        switch (r.verdict) {
+            case rsmo::Verdict::Yes:
+                std::cout << "YES  " << range << "\nThe C and C++ code is the same. " << r.moved << " of " << r.pieces << " pieces went to another file.\n"
+                          << "Same code can still behave differently in its new place.\n";
+                code = kYes;
+                break;
+            case rsmo::Verdict::No:
+                std::cout << "NO  " << range << "\nThis change does more than move code. " << r.moved << " of " << r.pieces << " pieces went to another file unchanged.\n";
+                code = kNo;
+                break;
+            case rsmo::Verdict::CannotTell:
+                std::cout << "CANNOT TELL  " << range << "\nSome files could not be read as C or C++.\n";
+                break;
+        }
+        print("Could not read", r.unreadable, all);
+        print("Differences", r.differences, all);
+        print("Look at these yourself", r.notes, all);
+        print("Accepted as part of the move", r.adjusted, all);
+        if (r.comments > 0) std::cout << "\nComments differ in " << r.comments << (r.comments == 1 ? " place" : " places") << ". They do not change the answer.\n";
+    }
+    if (!change.others.empty()) {
+        std::cout << "\nChanged but not read, these are not C or C++ files (" << change.others.size() << ")\n";
+        const size_t limit = all ? change.others.size() : 20;
+        for (size_t i = 0; i < change.others.size() && i < limit; ++i) std::cout << "  " << change.others[i] << "\n";
+        if (change.others.size() > limit) std::cout << "  " << change.others.size() - limit << " more, see --all\n";
+    }
+    std::cout.flush();
+    return std::cout ? code : kCannotTell;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        return run(argc, argv);
+    } catch (const std::exception& e) {
+        std::cerr << "rsmovedonly: " << e.what() << "\n";
+        return kCannotTell;
+    }
+}

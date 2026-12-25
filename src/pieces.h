@@ -1,0 +1,89 @@
+// rsMovedOnly - https://github.com/Revengesuzuki/rsMovedOnly
+// Copyright (C) 2026 Revengesuzuki
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <map>
+#include <string>
+#include <vector>
+
+#include "lexer.h"
+
+namespace rsmo {
+
+enum class Kind {
+    Function,      // has a body, or ends in = default / = delete
+    Declaration,   // a function without a body
+    Variable,      // also data members
+    Class,         // the head of a class; members are pieces of their own
+    ForwardClass,  // class X;
+    Enum,
+    Using,  // using, typedef, namespace alias
+    Include,
+    Define,
+    Directive,  // #undef, #pragma, #error ...
+    MacroLine,  // FOO(x) on a line of its own, without a semicolon
+    Other
+};
+
+const char* kindName(Kind kind);
+
+using Ids = std::vector<int>;
+
+// The parts of a function head, so a definition can be compared with its declaration.
+struct Head {
+    bool ok = false;
+    Ids templ;       // template <...>
+    Ids type;        // return type, without the words listed in extras
+    Ids qualifier;   // A::B in A::B::f
+    Ids name;
+    std::vector<Ids> params;           // without default arguments
+    std::map<int, std::string> extras; // see addExtra in pieces.cpp
+    Ids trail;       // const, noexcept, -> type
+    Ids rest;        // constructor initializers and the body
+    std::vector<std::string> linkage;  // static, inline, extern
+};
+
+struct Scope {
+    enum class What { Namespace, Class, Language } what = What::Namespace;
+    std::string name;
+    std::string access;  // for classes: the label the piece stands under
+};
+
+struct Piece {
+    Kind kind = Kind::Other;
+    std::string name;
+    std::string file;
+    std::vector<Token> tokens;
+    Ids ids;                  // the same tokens, numbers only
+    std::vector<Scope> scopes;
+    std::string condition;    // the #if lines around it, without the include guard
+    Head head;                // for functions and declarations
+    int line = 0;
+    int follower = -1;        // MacroLine: index of the next piece in the same scope
+
+    std::string spaces() const;   // namespaces around it: a::b, without unnamed ones
+    bool unnamedSpace() const;    // inside namespace { }
+    std::string classes() const;  // classes around it: A::B
+    std::string access() const;
+    bool inClass() const;
+};
+
+struct SourceFile {
+    std::string path;
+    std::string text;
+    std::vector<Piece> pieces;
+    std::vector<std::string> comments;
+    Ids allTokens;
+    bool guarded = false;  // include guard or #pragma once
+    std::string error;     // empty when every piece could be separated
+    int errorLine = 0;
+
+    std::string lineText(int line) const;
+};
+
+SourceFile readSource(std::string path, std::string text);
+
+std::string join(const Ids& ids);  // for people, with natural spacing
+
+}  // namespace rsmo

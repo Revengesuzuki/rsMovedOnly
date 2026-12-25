@@ -1,0 +1,907 @@
+// rsMovedOnly - https://github.com/Revengesuzuki/rsMovedOnly
+// Copyright (C) 2026 Revengesuzuki
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "pieces.h"
+
+#include <algorithm>
+#include <initializer_list>
+
+namespace rsmo {
+
+namespace {
+
+const std::string kNone;
+
+// Read-only view over a token list with a safe "past the end".
+struct View {
+    const Ids& ids;
+    size_t size() const { return ids.size(); }
+    const std::string& operator[](size_t i) const { return i < ids.size() ? textOf(ids[i]) : kNone; }
+};
+
+bool oneOf(const std::string& text, std::initializer_list<const char*> list) {
+    return std::any_of(list.begin(), list.end(), [&](const char* item) { return text == item; });
+}
+
+bool opens(const std::string& t) { return t == "(" || t == "[" || t == "{"; }
+bool closes(const std::string& t) { return t == ")" || t == "]" || t == "}"; }
+bool classKey(const std::string& t) { return t == "class" || t == "struct" || t == "union"; }
+
+// Index just past the bracket that matches the one at i.
+size_t skipGroup(const View& t, size_t i) {
+    int depth = 0;
+    for (; i < t.size(); ++i) {
+        if (opens(t[i])) ++depth;
+        if (closes(t[i]) && --depth == 0) return i + 1;
+    }
+    return t.size();
+}
+
+// Index just past the '>' that matches the '<' at i, or i when it is not a template list.
+size_t skipAngles(const View& t, size_t i) {
+    const size_t start = i;
+    int depth = 0;
+    while (i < t.size()) {
+        const std::string& s = t[i];
+        if (opens(s)) {
+            if (s == "{") return start;
+            i = skipGroup(t, i);
+            continue;
+        }
+        if (s == ";" || closes(s)) return start;
+        if (s == "<") ++depth;
+        if (s == ">") --depth;
+        if (s == ">>") depth -= 2;
+        ++i;
+        if (depth <= 0) return i;
+    }
+    return start;
+}
+
+// requires (A && B<T>) || C<T>, or requires requires (T t) { ... }
+size_t skipRequires(const View& t, size_t i) {
+    ++i;
+    while (i < t.size()) {
+        if (t[i] == "requires") {
+            ++i;
+            if (t[i] == "(") i = skipGroup(t, i);
+            if (t[i] == "{") i = skipGroup(t, i);
+        } else if (t[i] == "(") {
+            i = skipGroup(t, i);
+        } else {
+            while (t[i] == "!") ++i;
+            if (!isWord(t[i])) return i;
+            ++i;
+            while (t[i] == "::" || t[i] == "<") {
+                if (t[i] == "::") {
+                    i += 2;
+                } else {
+                    const size_t next = skipAngles(t, i);
+                    if (next == i) return i;
+                    i = next;
+                }
+            }
+            if (t[i] == "(") i = skipGroup(t, i);
+        }
+        if (t[i] != "&&" && t[i] != "||") return i;
+        ++i;
+    }
+    return i;
+}
+
+size_t skipTemplate(const View& t, size_t i) {
+    while (t[i] == "template") {
+        if (t[i + 1] != "<") return i + 1;  // explicit instantiation
+        const size_t next = skipAngles(t, i + 1);
+        if (next == i + 1) return i;
+        i = next;
+        if (t[i] == "requires") i = skipRequires(t, i);
+    }
+    return i;
+}
+
+Ids slice(const Ids& ids, size_t from, size_t to) {
+    from = std::min(from, ids.size());
+    to = std::min(std::max(from, to), ids.size());
+    return Ids(ids.begin() + static_cast<std::ptrdiff_t>(from), ids.begin() + static_cast<std::ptrdiff_t>(to));
+}
+
+// Words before '(' that do not name a function.
+bool neverAName(const std::string& t) {
+    return oneOf(t, {"decltype", "alignas", "noexcept", "__attribute__", "__attribute", "__declspec", "explicit", "typeof", "__typeof__",
+                     "sizeof", "requires", "throw", "return", "if", "while", "for", "switch", "static_assert", "_Static_assert", "asm", "__asm__"});
+}
+
+// What may stand right after a parameter list.
+bool afterParams(const std::string& t) {
+    return t.empty() || isShouting(t) || isDirective(t) ||
+           oneOf(t, {"{", ";", ":", "=", "->", "&", "&&", "const", "volatile", "noexcept", "override", "final", "throw", "try", "requires",
+                     "__attribute__", "__attribute", "asm", "__asm__", "[", "mutable"});
+}
+
+struct HeadShape {
+    size_t begin = 0;   // after template <...>
+    size_t name = 0;    // first token of the name, qualifiers included
+    size_t params = 0;  // the '('
+    size_t after = 0;   // just past the ')'
+    bool found = false;
+};
+
+HeadShape shapeOf(const View& t) {
+    HeadShape shape;
+    shape.begin = skipTemplate(t, 0);
+    HeadShape fallback;
+    for (size_t i = shape.begin; i < t.size();) {
+        const std::string& s = t[i];
+        if (s == "operator") {
+            size_t p = i + 1;
+            if (t[p] == "(" && t[p + 1] == ")") p += 2;
+            while (p < t.size() && t[p] != "(" && t[p] != ";" && t[p] != "{") ++p;
+            if (t[p] != "(") return fallback;
+            size_t n = i;
+            while (n >= shape.begin + 2 && t[n - 1] == "::" && (isWord(t[n - 2]) || t[n - 2] == ">")) {
+                n -= 2;
+                if (t[n] == ">") {
+                    int depth = 1;
+                    while (n > shape.begin && depth > 0) {
+                        --n;
+                        if (t[n] == ">") ++depth;
+                        if (t[n] == "<") --depth;
+                    }
+                    if (n > shape.begin) --n;
+                }
+            }
+            shape.name = n;
+            shape.params = p;
+            shape.after = skipGroup(t, p);
+            shape.found = true;
+            return shape;
+        }
+        if (s == "{" || s == "=" || s == ";" || s == "}") break;
+        if (s == "requires") {
+            i = skipRequires(t, i);
+            continue;
+        }
+        if (s == "[") {
+            i = skipGroup(t, i);
+            continue;
+        }
+        if (s == "<") {
+            const size_t next = skipAngles(t, i);
+            i = next == i ? i + 1 : next;
+            continue;
+        }
+        if (s != "(") {
+            ++i;
+            continue;
+        }
+        const size_t after = skipGroup(t, i);
+        const bool named = i > shape.begin && (isWord(t[i - 1]) || t[i - 1] == ">") && !neverAName(t[i - 1]);
+        if (named && afterParams(t[after])) {
+            HeadShape hit = shape;
+            hit.params = i;
+            hit.after = after;
+            hit.found = true;
+            size_t n = i - 1;
+            if (t[n] == ">") {  // f<int>(...)
+                int depth = 1;
+                while (n > shape.begin && depth > 0) {
+                    --n;
+                    if (t[n] == ">") ++depth;
+                    if (t[n] == ">>") depth += 2;
+                    if (t[n] == "<") --depth;
+                }
+                if (n > shape.begin) --n;
+            }
+            if (n > shape.begin && t[n - 1] == "~") --n;
+            while (n >= shape.begin + 2 && t[n - 1] == "::") {
+                size_t q = n - 2;
+                if (t[q] == ">") {
+                    int depth = 1;
+                    while (q > shape.begin && depth > 0) {
+                        --q;
+                        if (t[q] == ">") ++depth;
+                        if (t[q] == ">>") depth += 2;
+                        if (t[q] == "<") --depth;
+                    }
+                    if (q > shape.begin) --q;
+                }
+                if (!isWord(t[q])) break;
+                n = q;
+            }
+            hit.name = n;
+            // ATTRIBUTE(x) FOO void f(): a later candidate is the better one
+            if (i == shape.begin + 1 && isShouting(t[i - 1]) && isShouting(t[after])) {
+                fallback = hit;
+                i = after;
+                continue;
+            }
+            return hit;
+        }
+        i = after;
+    }
+    return fallback;
+}
+
+std::vector<Ids> splitCommas(const Ids& ids) {
+    std::vector<Ids> parts;
+    const View t{ids};
+    Ids part;
+    int depth = 0;
+    for (size_t i = 0; i < t.size();) {
+        if (t[i] == "<" && depth == 0) {
+            const size_t next = skipAngles(t, i);
+            if (next != i) {
+                for (; i < next; ++i) part.push_back(ids[i]);
+                continue;
+            }
+        }
+        if (opens(t[i])) ++depth;
+        if (closes(t[i])) --depth;
+        if (t[i] == "," && depth == 0) {
+            parts.push_back(std::move(part));
+            part.clear();
+        } else {
+            part.push_back(ids[i]);
+        }
+        ++i;
+    }
+    if (!part.empty()) parts.push_back(std::move(part));
+    return parts;
+}
+
+void addExtra(Head& head, const std::string& what) { head.extras[intern(what)] = what; }
+
+Head readHead(const Ids& ids, bool inClass) {
+    const View t{ids};
+    const HeadShape shape = shapeOf(t);
+    Head head;
+    if (!shape.found) return head;
+    head.ok = true;
+    head.templ = slice(ids, 0, shape.begin);
+
+    for (size_t i = shape.begin; i < shape.name;) {
+        const std::string& s = t[i];
+        if (s == "[" && t[i + 1] == "[") {
+            const size_t end = skipGroup(t, i);
+            addExtra(head, join(slice(ids, i, end)));
+            i = end;
+        } else if (s == "extern" && t[i + 1] == "\"C\"") {
+            addExtra(head, "extern \"C\"");
+            i += 2;
+        } else if (s == "inline" || (!inClass && (s == "static" || s == "extern"))) {
+            head.linkage.push_back(s);
+            ++i;
+        } else if (oneOf(s, {"virtual", "explicit", "friend", "static", "constexpr", "consteval"})) {
+            if (s == "explicit" && t[i + 1] == "(") {
+                const size_t end = skipGroup(t, i + 1);
+                addExtra(head, join(slice(ids, i, end)));
+                i = end;
+            } else {
+                addExtra(head, s);
+                ++i;
+            }
+        } else {
+            head.type.push_back(ids[i++]);
+        }
+    }
+
+    // name and qualifier
+    size_t lastScope = shape.name;
+    const size_t nameEnd = shape.params;
+    for (size_t i = shape.name; i < nameEnd;) {
+        if (t[i] == "operator") break;
+        if (t[i] == "<") {
+            const size_t next = skipAngles(t, i);
+            i = next == i ? i + 1 : next;
+            continue;
+        }
+        if (t[i] == "::") lastScope = i + 1;
+        ++i;
+    }
+    if (lastScope > shape.name) head.qualifier = slice(ids, shape.name, lastScope - 1);
+    head.name = slice(ids, lastScope, nameEnd);
+
+    int number = 0;
+    for (Ids& param : splitCommas(slice(ids, shape.params + 1, shape.after - 1))) {
+        ++number;
+        const View p{param};
+        size_t eq = 0;
+        int depth = 0;
+        for (; eq < p.size(); ++eq) {
+            if (opens(p[eq])) ++depth;
+            if (closes(p[eq])) --depth;
+            if (p[eq] == "=" && depth == 0) break;
+        }
+        if (eq < p.size()) addExtra(head, "argument " + std::to_string(number) + " defaults to " + join(slice(param, eq + 1, param.size())));
+        head.params.push_back(slice(param, 0, eq));
+    }
+
+    size_t i = shape.after;
+    while (i < t.size()) {
+        const std::string& s = t[i];
+        if (s == "{" || s == ";" || s == ":" || s == "try") break;
+        if (s == "=") {
+            if (t[i + 1] == "0" && t[i + 2] == ";") {
+                addExtra(head, "= 0");
+                i += 2;
+            }
+            break;
+        }
+        if (s == "override" || s == "final") {
+            addExtra(head, s);
+            ++i;
+        } else if (isShouting(s) || s == "__attribute__" || (s == "[" && t[i + 1] == "[")) {
+            size_t end = i + 1;
+            if (s == "[") end = skipGroup(t, i);
+            else if (t[end] == "(") end = skipGroup(t, end);
+            addExtra(head, join(slice(ids, i, end)));
+            i = end;
+        } else if (s == "(" || s == "[") {
+            const size_t end = skipGroup(t, i);
+            for (; i < end; ++i) head.trail.push_back(ids[i]);
+        } else {
+            head.trail.push_back(ids[i++]);
+        }
+    }
+    head.rest = slice(ids, i, ids.size());
+    return head;
+}
+
+// True when the '{' that follows these tokens opens a class body.
+bool opensClass(const Ids& ids) {
+    const View t{ids};
+    size_t i = skipTemplate(t, 0);
+    bool key = false;
+    for (; i < t.size();) {
+        if (t[i] == "=" || t[i] == "operator") return false;
+        if (t[i] == "enum") return false;
+        if (classKey(t[i])) key = true;
+        if (t[i] == "<") {
+            const size_t next = skipAngles(t, i);
+            i = next == i ? i + 1 : next;
+        } else if (opens(t[i])) {
+            i = skipGroup(t, i);
+        } else {
+            ++i;
+        }
+    }
+    if (!key) return false;
+    size_t last = t.size();
+    while (last > 0 && oneOf(t[last - 1], {"const", "volatile", "noexcept", "override", "&", "&&"})) --last;
+    if (last > 1 && t[last - 1] == "final" && t[last - 2] == ")") --last;
+    // struct X f() {   but not   struct alignas(8) {
+    if (last > 0 && t[last - 1] == ")") return last == t.size() && !shapeOf(t).found;
+    return true;
+}
+
+std::string className(const Ids& ids) {
+    const View t{ids};
+    size_t i = skipTemplate(t, 0);
+    while (i < t.size() && !classKey(t[i])) ++i;
+    ++i;
+    if (t[i] == "class" || t[i] == "struct") ++i;  // enum class
+    std::string name;
+    while (i < t.size()) {
+        if (t[i] == "[" || ((t[i] == "alignas" || isShouting(t[i]) || t[i] == "__attribute__" || t[i] == "__declspec") && t[i + 1] == "(")) {
+            i = skipGroup(t, t[i] == "[" ? i : i + 1);
+            continue;
+        }
+        if (!isWord(t[i]) || t[i] == "final") break;
+        if (isWord(t[i + 1]) && t[i + 1] != "final") {  // EXPORT_API Name
+            ++i;
+            continue;
+        }
+        name += t[i++];
+        if (t[i] == "<") {
+            const size_t next = skipAngles(t, i);
+            name += join(slice(ids, i, next));
+            i = next;
+        }
+        if (t[i] != "::") break;
+        name += t[i++];
+    }
+    return name.empty() ? "{unnamed}" : name;
+}
+
+bool plainForwardClass(const Ids& ids) {
+    const View t{ids};
+    size_t i = 0;
+    if (t[i] == "enum") ++i;
+    if (!classKey(t[i])) return false;
+    ++i;
+    if (!isWord(t[i])) return false;
+    ++i;
+    while (t[i] == "::" && isWord(t[i + 1])) i += 2;
+    return t[i] == ";" && i + 1 == t.size();
+}
+
+void describe(Piece& piece) {
+    const View t{piece.ids};
+    const std::string& first = t[0];
+    if (isDirective(first)) {
+        piece.name = first;
+        piece.kind = first.rfind("#include ", 0) == 0 ? Kind::Include
+                     : first.rfind("#define ", 0) == 0                                 ? Kind::Define
+                                                                                       : Kind::Directive;
+        if (piece.kind == Kind::Define) {
+            const size_t end = first.find_first_of(" (", 8);
+            piece.name = first.substr(8, end == std::string::npos ? end : end - 8);
+        }
+        return;
+    }
+    if (first == "using" || first == "typedef" || first == "namespace") {
+        piece.kind = Kind::Using;
+        piece.name = join(piece.ids);
+        return;
+    }
+    if (plainForwardClass(piece.ids)) {
+        piece.kind = Kind::ForwardClass;
+        piece.name = t[t.size() - 2];
+        return;
+    }
+    if (oneOf(first, {"static_assert", "_Static_assert", "friend", "asm", "__asm__"})) {
+        piece.name = join(piece.ids).substr(0, 60);
+        return;
+    }
+    const size_t start = skipTemplate(t, 0);
+    for (size_t i = start; i < t.size() && t[i] != "(" && t[i] != "{" && t[i] != "="; ++i) {
+        if (t[i] == "enum") {
+            piece.kind = Kind::Enum;
+            piece.name = t[i + 1] == "class" || t[i + 1] == "struct" ? t[i + 2] : t[i + 1];
+            return;
+        }
+        if (t[i] == "<") {
+            const size_t next = skipAngles(t, i);
+            if (next != i) i = next - 1;
+        }
+    }
+    piece.head = readHead(piece.ids, piece.inClass());
+    if (piece.head.ok) {
+        const View rest{piece.head.rest};
+        const bool body = rest.size() > 0 && rest[0] != ";" && !(rest[0] == "=" && rest[1] != "default" && rest[1] != "delete");
+        const bool variable = rest[0] == "=" && !body;
+        if (!variable) {
+            piece.kind = body ? Kind::Function : Kind::Declaration;
+            piece.name = join(piece.head.name);
+            if (!piece.head.qualifier.empty()) piece.name = join(piece.head.qualifier) + "::" + piece.name;
+            if (piece.head.type.empty() && piece.head.qualifier.empty() && isShouting(piece.name) && !piece.inClass()) {  // TEST(Suite, Case)
+                piece.name += "(";
+                for (size_t i = 0; i < piece.head.params.size(); ++i) piece.name += (i ? ", " : "") + join(piece.head.params[i]);
+                piece.name += ")";
+            }
+            return;
+        }
+        piece.head = {};
+    }
+    piece.kind = Kind::Variable;
+    size_t end = start;
+    while (end < t.size() && t[end] != "=" && t[end] != "{" && t[end] != ";" && t[end] != ":") {
+        if (t[end] == "[" && end > start && isWord(t[end - 1])) break;
+        if (t[end] == "(" && end > start && isWord(t[end - 1]) && !neverAName(t[end - 1])) break;
+        if (t[end] == "<") {
+            const size_t next = skipAngles(t, end);
+            end = next == end ? end + 1 : next;
+        } else {
+            end = opens(t[end]) ? skipGroup(t, end) : end + 1;
+        }
+    }
+    piece.name = end > start ? t[end - 1] : first;
+    for (size_t i = start; i + 3 < t.size() && t[i] != "=" && t[i] != "{"; ++i)  // int (*hook)(int)
+        if (t[i] == "(" && t[i + 1] == "*" && isWord(t[i + 2]) && t[i + 3] == ")") piece.name = t[i + 2];
+}
+
+// Macros that stand alone and never belong to the code after them.
+bool standsAlone(const std::string& t) {
+    return oneOf(t, {"Q_OBJECT", "Q_GADGET", "Q_NAMESPACE", "BOOST_AUTO_TEST_SUITE", "BOOST_FIXTURE_TEST_SUITE", "BOOST_AUTO_TEST_SUITE_END"}) ||
+           t.find("BEGIN_NAMESPACE") != std::string::npos || t.find("END_NAMESPACE") != std::string::npos ||
+           t.find("NAMESPACE_BEGIN") != std::string::npos || t.find("NAMESPACE_END") != std::string::npos ||
+           t.find("BEGIN_DECLS") != std::string::npos || t.find("END_DECLS") != std::string::npos;
+}
+
+struct Open {
+    Scope scope;
+    std::vector<Token> head;  // class head up to the '{'
+    std::string condition;
+    int count = 1;            // a::b opens two names with one brace
+};
+
+struct Condition {
+    std::string text;
+    std::vector<Open> open;
+    std::vector<char> brackets;
+};
+
+class Splitter {
+public:
+    Splitter(SourceFile& file, std::vector<Token> tokens) : file_(file), t_(std::move(tokens)) {}
+
+    void run() {
+        findGuard();
+        for (i_ = 0; i_ < t_.size() && file_.error.empty();) step();
+        if (!file_.error.empty()) return;
+        if (!conditions_.empty()) return fail("an #if without #endif", lastLine());
+        if (!open_.empty() || !brackets_.empty()) return fail("a bracket is never closed", current_.empty() ? lastLine() : current_[0].line);
+        if (!current_.empty()) flush();
+        linkMacroLines();
+    }
+
+private:
+    const std::string& at(size_t i) const { return i < t_.size() ? t_[i].text() : kNone; }
+    int lastLine() const { return t_.empty() ? 1 : t_.back().line; }
+
+    void fail(const char* why, int line) {
+        if (!file_.error.empty()) return;
+        file_.error = why;
+        file_.errorLine = line;
+    }
+
+    static std::string word(const std::string& directive) {
+        size_t end = 1;
+        while (end < directive.size() && directive[end] >= 'a' && directive[end] <= 'z') ++end;
+        return directive.substr(1, end - 1);
+    }
+
+    void findGuard() {
+        size_t i = 0;
+        while (i < t_.size() && at(i) == "#pragma once") {
+            file_.guarded = true;
+            ++i;
+        }
+        const std::string& a = at(i);
+        std::string name;
+        if (a.rfind("#ifndef ", 0) == 0) name = a.substr(8);
+        if (a.rfind("#if !defined(", 0) == 0 && a.back() == ')') name = a.substr(13, a.size() - 14);
+        if (name.empty() || at(i + 1) != "#define " + name) return;
+        int depth = 0;
+        for (size_t k = i; k < t_.size(); ++k) {
+            if (!isDirective(at(k))) continue;
+            const std::string w = word(at(k));
+            if (w == "if" || w == "ifdef" || w == "ifndef") ++depth;
+            if ((w == "else" || w == "elif") && depth == 1) return;
+            if (w == "endif" && --depth == 0) {
+                if (k + 1 != t_.size()) return;
+                guardIf_ = i;
+                file_.guarded = true;
+            }
+        }
+    }
+
+    std::string condition() const {
+        std::string all;
+        for (const Condition& c : conditions_) {
+            if (c.text.empty()) continue;
+            if (!all.empty()) all += " / ";
+            all += c.text;
+        }
+        return all;
+    }
+
+    void step() {
+        const std::string& s = at(i_);
+        if (isDirective(s)) return directive();
+        if (current_.empty() && brackets_.empty()) {
+            if (s == "}") return closeScope();
+            if (s == ";") {
+                ++i_;
+                return;
+            }
+            if (openNamespace()) return;
+            if (accessLabel()) return;
+            condition_ = condition();
+        }
+        current_.push_back(t_[i_]);
+        if (opens(s)) {
+            if (s == "{" && brackets_.empty() && !isClass_ && opensClass(currentIds(1))) {
+                Open open;
+                const Ids ids = currentIds(1);
+                open.scope.what = Scope::What::Class;
+                open.scope.name = className(ids);
+                const View v{ids};  // template <class T> struct X is still public by default
+                size_t k = skipTemplate(v, 0);
+                while (k < v.size() && !classKey(v[k])) ++k;
+                open.scope.access = v[k] == "class" ? "private:" : "public:";
+                open.head = std::move(current_);
+                open.condition = condition_;
+                current_.clear();
+                open_.push_back(std::move(open));
+                ++i_;
+                return;
+            }
+            brackets_.push_back(s[0]);
+            ++i_;
+            return;
+        }
+        if (closes(s)) {
+            if (brackets_.empty()) {
+                if (s != "}") return fail("a closing bracket without its opening one", t_[i_].line);
+                current_.pop_back();  // code without a semicolon before the end of a scope
+                flush();
+                return closeScope();
+            }
+            const char want = brackets_.back() == '(' ? ')' : brackets_.back() == '[' ? ']' : '}';
+            if (s[0] != want) return fail("brackets do not match", t_[i_].line);
+            brackets_.pop_back();
+        }
+        ++i_;
+        if (!brackets_.empty()) return;
+        if (s == ";") return flush();
+        if (s == "}" && bodyEnds()) return flush();
+        if (macroLineEnds(s)) return flush();
+    }
+
+    Ids currentIds(size_t drop = 0) const {
+        Ids ids;
+        ids.reserve(current_.size());
+        for (size_t i = 0; i + drop < current_.size(); ++i) ids.push_back(current_[i].id);
+        return ids;
+    }
+
+    bool bodyEnds() const {
+        if (current_[0].text() == "{") return true;
+        const std::string& next = at(i_);
+        if (next == "," || next == "{" || next == "catch" || next == "(" || next == "...") return false;
+        const Ids ids = currentIds();
+        const View t{ids};
+        const HeadShape shape = shapeOf(t);
+        if (!shape.found) return false;
+        for (size_t i = shape.after; i < t.size() && t[i] != "{" && t[i] != ":"; ++i)
+            if (t[i] == "=") return false;
+        return true;
+    }
+
+    bool macroLineEnds(const std::string& last) const {
+        const std::string& first = current_[0].text();
+        if (!isShouting(first)) return false;
+        const std::string& next = at(i_);
+        const bool newLine = i_ >= t_.size() || t_[i_].line > current_.back().line;
+        if (current_.size() == 1) return standsAlone(first) && newLine && next != "(";
+        if (last != ")" || current_[1].text() != "(") return false;
+        int depth = 0;  // only NAME ( ... ), nothing behind the bracket
+        for (size_t k = 1; k < current_.size(); ++k) {
+            if (opens(current_[k].text())) ++depth;
+            if (closes(current_[k].text()) && --depth == 0 && k + 1 != current_.size()) return false;
+        }
+        if (!newLine) return false;
+        return !oneOf(next, {"{", ";", ":", ",", "=", "->", "const", "noexcept", "override", "final", "try", "&", "&&", ".", "(", "["});
+    }
+
+    void directive() {
+        const std::string& s = at(i_);
+        const std::string w = word(s);
+        const int line = t_[i_].line;
+        const bool inside = !current_.empty();
+        if ((w == "else" || w == "endif") && s.size() > w.size() + 1 && s[w.size() + 1] != ' ') return fail("a preprocessor line that makes no sense", line);
+        if (w == "if" || w == "ifdef" || w == "ifndef") {
+            conditions_.push_back({guardIf_ == i_ ? std::string() : s, open_, brackets_});
+        } else if (w == "elif" || w == "else" || w == "elifdef" || w == "elifndef") {
+            if (conditions_.empty()) return fail("an #else without #if", line);
+            Condition& c = conditions_.back();
+            open_ = c.open;
+            brackets_ = c.brackets;
+            c.text += " " + s;
+        } else if (w == "endif") {
+            if (conditions_.empty()) return fail("an #endif without #if", line);
+            conditions_.pop_back();
+        } else if (!inside) {
+            ++i_;
+            if (s == "#pragma once") {
+                file_.guarded = true;
+                return;
+            }
+            if (guardIf_ != kNoGuard && i_ - 1 == guardIf_ + 1) return;
+            condition_ = condition();
+            current_.push_back(t_[i_ - 1]);
+            return flush();
+        }
+        if (inside) current_.push_back(t_[i_]);
+        ++i_;
+    }
+
+    bool openNamespace() {
+        size_t k = i_;
+        Open open;
+        open.condition = condition();
+        if (at(k) == "extern" && at(k + 1).rfind("\"C", 0) == 0 && at(k + 2) == "{") {
+            open.scope.what = Scope::What::Language;
+            open.scope.name = at(k + 1);
+            k += 2;
+        } else if (at(k) == "export" && at(k + 1) == "{") {
+            open.scope.what = Scope::What::Language;
+            open.scope.name = "export";
+            ++k;
+        } else {
+            if (at(k) == "export") ++k;
+            if (at(k) == "inline") ++k;
+            if (at(k) != "namespace") return false;
+            ++k;
+            std::string name;
+            while (k < t_.size() && (isWord(at(k)) || at(k) == "::" || at(k) == "[" || at(k) == "(")) {
+                if (at(k) == "[" || at(k) == "(") {
+                    int depth = 0;
+                    do {
+                        if (opens(at(k))) ++depth;
+                        if (closes(at(k))) --depth;
+                        ++k;
+                    } while (k < t_.size() && depth > 0);
+                    continue;
+                }
+                if (at(k) == "inline" || (isWord(at(k + 1)) && at(k) != "::")) {
+                    ++k;
+                    continue;
+                }
+                name += at(k++);
+            }
+            if (at(k) != "{") return false;
+            open.scope.name = name.empty() ? "{unnamed}" : name;
+        }
+        open_.push_back(std::move(open));
+        i_ = k + 1;
+        return true;
+    }
+
+    bool accessLabel() {
+        if (open_.empty() || open_.back().scope.what != Scope::What::Class) return false;
+        const std::string& s = at(i_);
+        if (!oneOf(s, {"public", "private", "protected", "signals", "Q_SIGNALS"})) return false;
+        size_t k = i_ + 1;
+        std::string label = s;
+        while (isWord(at(k))) label += " " + at(k++);
+        if (at(k) != ":") return false;
+        open_.back().scope.access = label + ":";
+        i_ = k + 1;
+        return true;
+    }
+
+    void closeScope() {
+        if (open_.empty()) return fail("a closing bracket without its opening one", t_[i_].line);
+        Open open = std::move(open_.back());
+        open_.pop_back();
+        if (open.scope.what == Scope::What::Class) {
+            // the head goes on after the body: } name;
+            current_ = std::move(open.head);
+            current_.push_back(t_[i_]);
+            condition_ = open.condition;
+            isClass_ = true;
+            className_ = open.scope.name;
+        }
+        ++i_;
+    }
+
+    void flush() {
+        Piece piece;
+        piece.file = file_.path;
+        piece.tokens = std::move(current_);
+        current_.clear();
+        piece.ids.reserve(piece.tokens.size());
+        for (const Token& token : piece.tokens) piece.ids.push_back(token.id);
+        piece.line = piece.tokens.empty() ? lastLine() : piece.tokens[0].line;
+        piece.condition = condition_;
+        for (const Open& open : open_) piece.scopes.push_back(open.scope);
+        const bool wasClass = isClass_;
+        isClass_ = false;
+        if (piece.tokens.empty()) return;
+        if (wasClass) {
+            piece.kind = Kind::Class;
+            piece.name = className_;
+        } else {
+            const std::string& last = piece.tokens.back().text();
+            describe(piece);
+            if (isShouting(piece.tokens[0].text()) && last != ";" && last != "}" && piece.kind != Kind::Define) {
+                piece.kind = Kind::MacroLine;
+                piece.name = join(piece.ids).substr(0, 60);
+                piece.head = {};
+            }
+        }
+        file_.pieces.push_back(std::move(piece));
+    }
+
+    void linkMacroLines() {
+        std::vector<Piece>& all = file_.pieces;
+        for (size_t i = 0; i < all.size(); ++i) {
+            if (all[i].kind != Kind::MacroLine || standsAlone(all[i].tokens[0].text())) continue;
+            if (i + 1 < all.size() && all[i + 1].scopes.size() == all[i].scopes.size()) all[i].follower = static_cast<int>(i) + 1;
+        }
+    }
+
+    static constexpr size_t kNoGuard = static_cast<size_t>(-1);
+
+    SourceFile& file_;
+    std::vector<Token> t_;
+    size_t i_ = 0;
+    size_t guardIf_ = kNoGuard;
+    std::vector<Open> open_;
+    std::vector<Condition> conditions_;
+    std::vector<char> brackets_;
+    std::vector<Token> current_;
+    std::string condition_;
+    bool isClass_ = false;
+    std::string className_;
+};
+
+std::string joinScopes(const std::vector<Scope>& scopes, Scope::What what) {
+    std::string all;
+    for (const Scope& scope : scopes) {
+        if (scope.what != what || (what == Scope::What::Namespace && scope.name == "{unnamed}")) continue;
+        if (!all.empty()) all += "::";
+        all += scope.name;
+    }
+    return all;
+}
+
+}  // namespace
+
+const char* kindName(Kind kind) {
+    switch (kind) {
+        case Kind::Function: return "function";
+        case Kind::Declaration: return "declaration";
+        case Kind::Variable: return "variable";
+        case Kind::Class: return "class";
+        case Kind::ForwardClass: return "class declaration";
+        case Kind::Enum: return "enum";
+        case Kind::Using: return "using";
+        case Kind::Include: return "include";
+        case Kind::Define: return "macro";
+        case Kind::Directive: return "directive";
+        case Kind::MacroLine: return "macro line";
+        case Kind::Other: break;
+    }
+    return "code";
+}
+
+std::string Piece::spaces() const { return joinScopes(scopes, Scope::What::Namespace); }
+bool Piece::unnamedSpace() const {
+    return std::any_of(scopes.begin(), scopes.end(), [](const Scope& s) { return s.what == Scope::What::Namespace && s.name == "{unnamed}"; });
+}
+std::string Piece::classes() const { return joinScopes(scopes, Scope::What::Class); }
+bool Piece::inClass() const { return !scopes.empty() && scopes.back().what == Scope::What::Class; }
+std::string Piece::access() const { return inClass() ? scopes.back().access : std::string(); }
+
+std::string SourceFile::lineText(int line) const {
+    size_t from = 0;
+    for (int i = 1; i < line; ++i) {
+        from = text.find('\n', from);
+        if (from == std::string::npos) return {};
+        ++from;
+    }
+    size_t end = text.find('\n', from);
+    if (end == std::string::npos) end = text.size();
+    std::string s = text.substr(from, end - from);
+    while (!s.empty() && (s.back() == '\r' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
+    const size_t first = s.find_first_not_of(" \t");
+    return first == std::string::npos ? std::string() : s.substr(first);
+}
+
+SourceFile readSource(std::string path, std::string text) {
+    SourceFile file;
+    file.path = std::move(path);
+    file.text = std::move(text);
+    LexResult lexed = lex(file.text);
+    file.comments = std::move(lexed.comments);
+    file.error = lexed.error;
+    file.errorLine = lexed.errorLine;
+    file.allTokens.reserve(lexed.tokens.size());
+    for (const Token& token : lexed.tokens) file.allTokens.push_back(token.id);
+    if (file.error.empty()) Splitter(file, std::move(lexed.tokens)).run();
+    return file;
+}
+
+std::string join(const Ids& ids) {
+    std::string out;
+    for (size_t i = 0; i < ids.size(); ++i) {
+        const std::string& s = textOf(ids[i]);
+        const std::string& p = i ? textOf(ids[i - 1]) : kNone;
+        if (i && p == "operator" && !isWord(s)) {
+            out += s;
+            continue;
+        }
+        const bool words = i && (isWord(p) || p.back() == '"' || (p[0] >= '0' && p[0] <= '9')) && (isWord(s) || (s[0] >= '0' && s[0] <= '9') || s[0] == '"');
+        const bool spaced = i && (words || p == "," || oneOf(s, {"=", "{", "}", "&&", "||", "==", "!=", "->", "?", "+", "-", "<<", ":"}) ||
+                                  oneOf(p, {"=", "{", "}", "&&", "||", "==", "!=", ";", "?", "+", "<<", ":", ">", "->"}) || (p == ")" && isWord(s)));
+        if (spaced && s != ";" && s != ")" && s != "," && s != "::" && !(p == ">" && (s == "(" || s == ">")) && p != "::" ) out += ' ';
+        out += s;
+    }
+    return out;
+}
+
+}  // namespace rsmo

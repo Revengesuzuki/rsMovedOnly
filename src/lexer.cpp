@@ -1,0 +1,261 @@
+// rsMovedOnly - https://github.com/Revengesuzuki/rsMovedOnly
+// Copyright (C) 2026 Revengesuzuki
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "lexer.h"
+
+#include <array>
+#include <deque>
+#include <unordered_map>
+
+namespace rsmo {
+
+namespace {
+
+struct Interner {
+    std::unordered_map<std::string_view, int> ids;
+    std::deque<std::string> texts;  // deque: the views above must stay valid
+};
+
+Interner& interner() {
+    static Interner table;
+    return table;
+}
+
+bool wordChar(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$' ||
+           static_cast<unsigned char>(c) >= 128;
+}
+bool digit(char c) { return c >= '0' && c <= '9'; }
+bool blank(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v'; }
+
+constexpr std::array<std::string_view, 25> kOperators = {
+    "<=>", "<<=", ">>=", "...", "->*", "::", "->", "++", "--", "<<", ">>", "<=", ">=",
+    "==",  "!=",  "&&",  "||",  "+=",  "-=", "*=", "/=", "%=", "&=", "|=", "^="};
+
+class Lexer {
+public:
+    explicit Lexer(std::string_view source) : src_(source) { splice(); }
+
+    LexResult run() {
+        size_t i = 0;
+        if (buf_.compare(0, 3, "\xEF\xBB\xBF") == 0) i = 3;
+        bool lineStart = true;
+        bool gap = true;
+        while (i < buf_.size() && out_.error.empty()) {
+            const char c = buf_[i];
+            if (c == '\0') {
+                fail(i, "not a text file");
+            } else if (c == '\n') {
+                lineStart = gap = true;
+                ++i;
+            } else if (blank(c)) {
+                gap = true;
+                ++i;
+            } else if (atComment(i)) {
+                comment(i);
+                gap = true;
+            } else if (c == '#' && lineStart) {
+                directive(i);
+            } else {
+                const size_t from = i;
+                std::string text = token(i);
+                if (!out_.error.empty()) break;
+                out_.tokens.push_back({intern(text), line(from), gap});
+                lineStart = gap = false;
+            }
+        }
+        return std::move(out_);
+    }
+
+private:
+    // Joins lines that end in a backslash and remembers where each character came from.
+    void splice() {
+        buf_.reserve(src_.size());
+        int ln = 1;
+        for (size_t i = 0; i < src_.size(); ++i) {
+            if (src_[i] == '\\') {
+                size_t j = i + 1;
+                if (j < src_.size() && src_[j] == '\r') ++j;
+                if (j < src_.size() && src_[j] == '\n') {
+                    ++ln;
+                    i = j;
+                    continue;
+                }
+            }
+            buf_ += src_[i];
+            from_.push_back(i);
+            line_.push_back(ln);
+            if (src_[i] == '\n') ++ln;
+        }
+    }
+
+    int line(size_t i) const { return line_.empty() ? 1 : line_[i < line_.size() ? i : line_.size() - 1]; }
+
+    void fail(size_t i, const char* why) {
+        if (!out_.error.empty()) return;
+        out_.error = why;
+        out_.errorLine = line(i);
+    }
+
+    bool atComment(size_t i) const { return buf_[i] == '/' && i + 1 < buf_.size() && (buf_[i + 1] == '/' || buf_[i + 1] == '*'); }
+
+    void comment(size_t& i) {
+        const size_t from = i;
+        if (buf_[i + 1] == '/') {
+            while (i < buf_.size() && buf_[i] != '\n') ++i;
+        } else {
+            const size_t end = buf_.find("*/", i + 2);
+            if (end == std::string::npos) {
+                fail(from, "a comment never ends");
+                i = buf_.size();
+                return;
+            }
+            i = end + 2;
+        }
+        std::string text = buf_.substr(from, i - from);
+        while (!text.empty() && blank(text.back())) text.pop_back();
+        out_.comments.push_back(std::move(text));
+    }
+
+    std::string quoted(size_t& i, bool strict) {
+        const size_t from = i;
+        const char q = buf_[i++];
+        while (i < buf_.size() && buf_[i] != q && buf_[i] != '\n') i += (buf_[i] == '\\' && i + 1 < buf_.size() && buf_[i + 1] != '\n') ? 2 : 1;
+        if (i >= buf_.size() || buf_[i] != q) {
+            if (strict) fail(from, "a string or character never ends");
+            return buf_.substr(from, i - from);
+        }
+        ++i;
+        return buf_.substr(from, i - from);
+    }
+
+    // Raw strings are taken from the untouched source: a backslash at a line end is content there.
+    std::string rawString(size_t& i, size_t quote) {
+        const size_t start = from_[i];
+        const size_t q = from_[quote];
+        const size_t open = src_.find('(', q);
+        if (open == std::string_view::npos || open - q > 17) {
+            fail(i, "a raw string has no opening bracket");
+            return {};
+        }
+        const std::string close = ")" + std::string(src_.substr(q + 1, open - q - 1)) + "\"";
+        size_t end = src_.find(close, open);
+        if (end == std::string_view::npos) {
+            fail(i, "a raw string never ends");
+            return {};
+        }
+        end += close.size();
+        while (i < buf_.size() && from_[i] < end) ++i;
+        return std::string(src_.substr(start, end - start));
+    }
+
+    std::string token(size_t& i) {
+        const size_t from = i;
+        const char c = buf_[i];
+        if (digit(c) || (c == '.' && i + 1 < buf_.size() && digit(buf_[i + 1]))) {
+            const bool hex = c == '0' && i + 1 < buf_.size() && (buf_[i + 1] == 'x' || buf_[i + 1] == 'X');
+            for (++i; i < buf_.size(); ++i) {
+                const char d = buf_[i];
+                const char before = buf_[i - 1];
+                if (wordChar(d) || d == '.') continue;
+                if (d == '\'' && i + 1 < buf_.size() && wordChar(buf_[i + 1])) continue;
+                if ((d == '+' || d == '-') && ((!hex && (before == 'e' || before == 'E')) || (hex && (before == 'p' || before == 'P')))) continue;
+                break;
+            }
+            return buf_.substr(from, i - from);
+        }
+        if (wordChar(c)) {
+            while (i < buf_.size() && wordChar(buf_[i])) ++i;
+            const std::string_view word = std::string_view(buf_).substr(from, i - from);
+            if (i < buf_.size() && buf_[i] == '"' && (word == "R" || word == "LR" || word == "uR" || word == "UR" || word == "u8R")) {
+                const size_t quote = i;
+                i = from;
+                return rawString(i, quote);
+            }
+            if (i < buf_.size() && (buf_[i] == '"' || buf_[i] == '\'') && (word == "L" || word == "u" || word == "U" || word == "u8")) {
+                std::string prefix(word);
+                return prefix + quoted(i, true);
+            }
+            return std::string(word);
+        }
+        if (c == '"' || c == '\'') return quoted(i, true);
+        if (c == '@' || c == '`' || c == '\\') {
+            fail(i, "a character that C++ does not use here");
+            return {};
+        }
+        for (std::string_view op : kOperators) {
+            if (buf_.compare(i, op.size(), op) == 0) {
+                i += op.size();
+                return std::string(op);
+            }
+        }
+        ++i;
+        return std::string(1, c);
+    }
+
+    // Runs of white space become one space. "#define F(x)" and "#define F (x)" stay different.
+    void directive(size_t& i) {
+        const size_t from = i;
+        std::string text = "#";
+        bool space = false;
+        ++i;
+        while (i < buf_.size() && buf_[i] != '\n') {
+            if (blank(buf_[i])) {
+                space = true;
+                ++i;
+                continue;
+            }
+            if (atComment(i)) {
+                comment(i);
+                space = true;
+                continue;
+            }
+            if (space && text != "#") text += ' ';
+            space = false;
+            if (buf_[i] == '"' || buf_[i] == '\'')
+                text += quoted(i, false);
+            else
+                text += buf_[i++];
+        }
+        // #include<x> and #include <x> are the same line
+        if (text.rfind("#include<", 0) == 0 || text.rfind("#include\"", 0) == 0) text.insert(8, " ");
+        if (text != "#") out_.tokens.push_back({intern(text), line(from), true});
+    }
+
+    std::string_view src_;
+    std::string buf_;
+    std::vector<size_t> from_;
+    std::vector<int> line_;
+    LexResult out_;
+};
+
+}  // namespace
+
+int intern(std::string_view text) {
+    Interner& table = interner();
+    if (auto it = table.ids.find(text); it != table.ids.end()) return it->second;
+    table.texts.emplace_back(text);
+    const int id = static_cast<int>(table.texts.size()) - 1;
+    table.ids.emplace(table.texts.back(), id);
+    return id;
+}
+
+const std::string& textOf(int id) { return interner().texts[static_cast<size_t>(id)]; }
+
+LexResult lex(std::string_view source) { return Lexer(source).run(); }
+
+bool isWord(std::string_view text) { return !text.empty() && wordChar(text[0]) && !digit(text[0]) && text.back() != '"' && text.back() != '\''; }
+
+bool isDirective(std::string_view text) { return text.size() > 1 && text[0] == '#'; }
+
+bool isShouting(std::string_view text) {
+    if (!isWord(text) || text.size() < 2) return false;
+    bool upper = false;
+    for (char c : text) {
+        if (c >= 'a' && c <= 'z') return false;
+        if (c >= 'A' && c <= 'Z') upper = true;
+    }
+    return upper;
+}
+
+}  // namespace rsmo

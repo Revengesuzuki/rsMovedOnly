@@ -1,0 +1,36 @@
+// rsMovedOnly - https://github.com/Revengesuzuki/rsMovedOnly
+// Copyright (C) 2026 Revengesuzuki
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace rsmo {
+
+struct GitError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+struct ChangedFile {
+    std::string path;
+    bool hasOld = false, hasNew = false;
+    std::string oldText, newText;
+};
+
+struct Change {
+    std::string base, head;            // full commit ids
+    std::vector<ChangedFile> sources;  // C and C++ files
+    std::vector<std::string> others;   // changed files this tool does not read
+};
+
+bool isSourcePath(const std::string& path);
+
+// direct: compare the two commits as they are, without going back to their common ancestor.
+Change readChange(const std::string& repo, const std::string& base, const std::string& head, bool direct);
+
+// Every path of a commit.
+std::vector<std::string> listFiles(const std::string& repo, const std::string& commit);
+
+}  // namespace rsmo
