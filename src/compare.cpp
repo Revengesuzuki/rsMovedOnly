@@ -549,14 +549,12 @@ private:
 
         includePaths();
         std::unordered_set<std::string> gotCode;
-        std::unordered_map<std::string, std::unordered_set<std::string>> sources;  // file -> the old files its code came from
-        std::unordered_map<std::string, std::unordered_set<std::string>> homes;    // file -> the namespaces its code stood in
+        std::unordered_map<std::string, std::unordered_set<std::string>> homes;  // file -> the namespaces its code stood in
         for (const Ref& r : new_.refs) {
             if (r.partner < 0 || !counts(*r.piece)) continue;
             const Piece& was = *old_.refs[static_cast<size_t>(r.partner)].piece;
             if (was.file == r.piece->file) continue;
             gotCode.insert(r.piece->file);
-            sources[r.piece->file].insert(was.file);
             homes[r.piece->file].insert(was.spaces());
         }
         auto concerned = [&](const std::string& file) { return gotCode.count(file) || lostCode.count(file) || !find(before_, file) || includesOneOf(file, lostCode); };
