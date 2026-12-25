@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -33,7 +34,7 @@ Change readChange(const std::string& repo, const std::string& base, const std::s
 // Every path of a commit.
 std::vector<std::string> listFiles(const std::string& repo, const std::string& commit);
 
-// Whether a C or C++ file of a commit has this #include line. Always false in a partial clone, which would download every file.
-bool hasInclude(const std::string& repo, const std::string& commit, const std::string& directive);
+// Whether a C or C++ file of a commit has this #include line. A partial clone would download every file, so it gets no answer.
+std::optional<bool> hasInclude(const std::string& repo, const std::string& commit, const std::string& directive);
 
 }  // namespace rsmo

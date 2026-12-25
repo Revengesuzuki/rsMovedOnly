@@ -113,3 +113,52 @@ TEST(what_cannot_be_read) {
     EXPECT(outline("@interface X") == "error: a character that C++ does not use here");
     EXPECT(outline("/* x") == "error: a comment never ends");
 }
+
+// ---- what the third count could not read
+
+TEST(disabled_code_is_a_comment) {
+    const auto same = [](const std::string& a, const std::string& b) { return check({{"a.c", a}}, {{"a.c", b}}); };
+    const std::string code = "int f(void)\n{\n#if 0 /* off */\n  x = (a && b);  }\n#endif\n  return 1;\n}\n";
+    EXPECT(same(code, code + "\n").verdict == rsmo::Verdict::Yes);
+    EXPECT(same(code, "int f(void)\n{\n#if 0\n  y = (a;\n#endif\n  return 1;\n}\n").comments > 0);
+    EXPECT(same(code, "int f(void)\n{\n#if 1\n  x = 1;\n#endif\n  return 1;\n}\n").verdict == rsmo::Verdict::No);
+    EXPECT(same("#if 0\nint a;\n#if A\n#else\n}\n#endif\n#else\nint b;\n#endif", "#if 0\n#else\nint c;\n#endif").verdict == rsmo::Verdict::No);
+    EXPECT(same("int g;\n#if 0\nint a;\n#endif", "int g;\nint a;").verdict == rsmo::Verdict::No);
+}
+
+TEST(odd_characters) {
+    const rsmo::SourceFile names = rsmo::readSource("a.cpp", "void f() { ALIAS(HH\\\\one, two); }\n#define M(x) \\  \n  x\nint a;");
+    EXPECT(names.error.empty());
+    EXPECT(names.pieces.size() == 3);
+    const rsmo::SourceFile stuck = rsmo::readSource("a.c", "void f() { asm(\"push %%\"R\"dx; push %%\"R\"bp;\"); }\nint a;");
+    EXPECT(stuck.error.empty());
+    EXPECT(stuck.pieces.size() == 2);
+}
+
+TEST(a_function_with_its_name_in_a_macro) {
+    const rsmo::SourceFile f = rsmo::readSource("a.c", "static int UNUSED(f)(int a, int b)\n{\n  return a;\n}\nint g(void) { return 2; }");
+    EXPECT(f.pieces.size() == 2);
+}
+
+TEST(brackets_that_only_one_compiler_sees) {
+    const std::string code = "void f() {\n#ifdef A\n  switch (x) {\n#else\n  go(x);\n#endif\n  g();\n#ifdef A\n  }\n#endif\n}\nint h() { return 1; }\n";
+    const rsmo::SourceFile f = rsmo::readSource("a.c", code);
+    EXPECT(f.error.empty());
+    EXPECT(f.pieces.size() == 2);
+    EXPECT(!rsmo::readSource("a.c", "namespace n {\nint f();\n#ifdef A\n}\n#endif\n#ifdef B\n{\n#endif\n").error.empty());
+    const rsmo::SourceFile c = rsmo::readSource("a.h", "#ifdef __cplusplus\nextern \"C\" {\n#endif\nint f(void);\n#ifdef __cplusplus\n}\n#endif\n");
+    EXPECT(c.pieces.size() == 1);
+    EXPECT(c.pieces[0].scopes.size() == 1);
+}
+
+TEST(raw_string_in_a_macro) {
+    const rsmo::SourceFile f = rsmo::readSource("a.cpp", "#define LIST(M) \\\n  M(one, R\"(It's\n`two`\n)\") \\\n  M(two, \"x\")\nint a;");
+    EXPECT(f.error.empty());
+    EXPECT(f.pieces.size() == 2);
+}
+
+TEST(raw_strings_with_quotes_in_the_mark) {
+    const rsmo::SourceFile f = rsmo::readSource("a.cpp", "const char t[] = R\"\"\"(\nit's {\n)\"\"\";\nint a;");
+    EXPECT(f.error.empty());
+    EXPECT(f.pieces.size() == 2);
+}

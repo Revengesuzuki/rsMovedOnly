@@ -46,7 +46,10 @@ rsmo::Report check(const Files& before, const Files& after) {
             if (("/" + path).ends_with("/" + name)) found.push_back(path);
         return found;
     };
-    repository.includedBefore = [](const std::string& directive) { return directive == "#include <outside/known.h>"; };
+    repository.includedBefore = [](const std::string& directive) -> std::optional<bool> {
+        if (directive == "#include <outside/unknown.h>") return std::nullopt;
+        return directive == "#include <outside/known.h>";
+    };
     return rsmo::compare(a, b, repository);
 }
 

@@ -75,7 +75,7 @@ private:
         for (size_t i = 0; i < src_.size(); ++i) {
             if (src_[i] == '\\') {
                 size_t j = i + 1;
-                if (j < src_.size() && src_[j] == '\r') ++j;
+                while (j < src_.size() && blank(src_[j])) ++j;  // compilers forgive white space here
                 if (j < src_.size() && src_[j] == '\n') {
                     ++ln;
                     i = j;
@@ -129,6 +129,12 @@ private:
         return buf_.substr(from, i - from);
     }
 
+    // Whether R"mark( stands here. "push %%"R"dx" in a C file is a macro between two strings.
+    bool rawOpens(size_t quote) const {
+        const size_t open = buf_.find_first_of("( \t\r\f\v\n\\)", quote + 1);
+        return open != std::string::npos && buf_[open] == '(' && open - quote <= 17;
+    }
+
     // Raw strings are taken from the untouched source: a backslash at a line end is content there.
     std::string rawString(size_t& i, size_t quote) {
         const size_t start = from_[i];
@@ -168,6 +174,7 @@ private:
             while (i < buf_.size() && wordChar(buf_[i])) ++i;
             const std::string_view word = std::string_view(buf_).substr(from, i - from);
             if (i < buf_.size() && buf_[i] == '"' && (word == "R" || word == "LR" || word == "uR" || word == "UR" || word == "u8R")) {
+                if (!rawOpens(i)) return std::string(word);
                 const size_t quote = i;
                 i = from;
                 return rawString(i, quote);
@@ -179,7 +186,7 @@ private:
             return std::string(word);
         }
         if (c == '"' || c == '\'') return quoted(i, true);
-        if (c == '@' || c == '`' || c == '\\') {
+        if (c == '@' || c == '`') {
             fail(i, "a character that C++ does not use here");
             return {};
         }
@@ -191,6 +198,47 @@ private:
         }
         ++i;
         return std::string(1, c);
+    }
+
+    // Code under #if 0 is never compiled, so it counts as a comment. True when it ended in its own #endif and nothing is left of it.
+    bool disabled(size_t& i) {
+        const size_t from = i;
+        int depth = 0;
+        while (i < buf_.size()) {
+            size_t k = i;
+            while (k < buf_.size() && (blank(buf_[k]) || buf_[k] == '\n')) k = k + 1;
+            if (k < buf_.size() && buf_[k] == '#') {
+                size_t w = k + 1;
+                while (w < buf_.size() && blank(buf_[w])) ++w;
+                const auto is = [&](std::string_view name) { return buf_.compare(w, name.size(), name) == 0 && (w + name.size() >= buf_.size() || !wordChar(buf_[w + name.size()])); };
+                if (is("if") || is("ifdef") || is("ifndef")) ++depth;
+                const bool ends = is("endif");
+                if (depth == 0 && (ends || is("else") || is("elif") || is("elifdef") || is("elifndef"))) {
+                    if (const size_t text = buf_.find_first_not_of(" \t\r\f\v\n", from); text < k) out_.comments.push_back(buf_.substr(text, k - text));
+                    i = k;
+                    if (!ends) return false;
+                    while (i < buf_.size() && buf_[i] != '\n') {  // the rest of the #endif line
+                        if (atComment(i)) comment(i);
+                        else ++i;
+                    }
+                    return true;
+                }
+                if (ends) --depth;
+            }
+            for (i = k; i < buf_.size() && buf_[i] != '\n';) {
+                if (buf_[i] == '/' && buf_.compare(i, 2, "/*") == 0) {
+                    const size_t end = buf_.find("*/", i + 2);
+                    i = end == std::string::npos ? buf_.size() : end + 2;
+                } else if (buf_.compare(i, 2, "//") == 0) {
+                    while (i < buf_.size() && buf_[i] != '\n') ++i;
+                } else if (buf_[i] == '"') {
+                    quoted(i, false);
+                } else {
+                    ++i;
+                }
+            }
+        }
+        return false;  // no #endif, the reader of the tokens will say so
     }
 
     // Runs of white space become one space. "#define F(x)" and "#define F (x)" stay different.
@@ -212,11 +260,14 @@ private:
             }
             if (space && text != "#") text += ' ';
             space = false;
-            if (buf_[i] == '"' || buf_[i] == '\'')
+            if (buf_[i] == '"' && buf_[i - 1] == 'R' && rawOpens(i))
+                text += rawString(i, i);
+            else if (buf_[i] == '"' || buf_[i] == '\'')
                 text += quoted(i, false);
             else
                 text += buf_[i++];
         }
+        if (text == "#if 0" && disabled(i)) return;
         // #include<x> and #include <x> are the same line
         if (text.rfind("#include<", 0) == 0 || text.rfind("#include\"", 0) == 0) text.insert(8, " ");
         if (text != "#") out_.tokens.push_back({intern(text), line(from), true});

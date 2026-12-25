@@ -15,9 +15,12 @@ These differences are accepted, and the answer lists each of them:
 | An `#include` added | an old file had it, it is a standard header, or it names a file of this change. If it names another file of the repository, or an outside header that some unchanged file includes with the same line, the file has to be new, give or receive code, or have included a file that gave code away. The answer then asks you to look |
 | An `#include` removed | code left that file, or the line is still used elsewhere in the change |
 | `class X;` or `template <class T> class X;` added or removed | the old code already used the name, and the line has no default arguments |
-| Another path in an `#include`, also inside a function or an enum | the last part is equal, the new path exists, and the old path is gone or means the same file |
+| Another path in an `#include`, also inside a function or an enum | the last part is equal, the new path exists, and the old path is gone or means the same file. For a name that ends in `.inc` it is enough that the repository has neither path and the code went from one file to the other. A build step writes such files, and the answer asks you to look |
 | `using` lines | they are copies of lines that were there, or a source file says `using namespace N;` for code that stood in `N` |
 | A `#define` copied | the file received code, the line and its `#if` are equal, and nothing that was in that file uses the name |
+| A macro line without a semicolon or a `#pragma` copied | it stands before all code of a new file that received code, and an old file had the same line. The answer asks you to look. `#pragma pack` is not accepted. Frames like `QT_BEGIN_NAMESPACE` may stand anywhere |
+| An `extern` line for a variable | the variable is on the other side with the same type |
+| Code under `#if 0` changed | always, it is never compiled and counts as a comment |
 | An `#undef` removed | the `#define` went to another file and the old file no longer uses the name. The answer asks you to look |
 | `#ifdef A ... #else` for `#ifndef A`, `#if defined(A)` for `#ifdef A` | always, they are the same condition |
 | `friend` and `static_assert` under another access label | always, access means nothing for them |
@@ -33,8 +36,8 @@ Data members in another order are a yes with a note. The text only moved, but la
 
 A new function whose body was cut out of an old one, or a function that was put back into its caller, stays a no. Both functions did change. The report pairs them up, so there is only the difference left to read. The body counts as cut out when at least 60 % of its tokens come from one stretch of the other function and are gone there.
 
-Code that moved to another place and got or lost a namespace in front of a name, `Twine` to `llvm::Twine`, stays a no. The two names are usually the same thing, but only a compiler can tell.
+Code that moved to another place and got or lost a namespace in front of a name, `Twine` to `llvm::Twine`, stays a no. The two names are usually the same thing, but only a compiler can tell. The report says when that is all the difference. Another namespace in the place of the old one is not counted as such.
 
-The question about unchanged files with the same `#include` line needs all files of the old commit. In a partial clone git would download them one by one, so there the tool does not ask and the answer stays a no.
+The question about unchanged files with the same `#include` line needs all files of the old commit. In a partial clone git would download them one by one, so there the tool does not ask, the answer stays a no, and the report names the reason.
 
-A file whose brackets do not add up is never guessed at. The answer is then "cannot tell".
+When the brackets of a file do not add up, the tool reads it once more and lets every `#if` without `#else` leave the brackets as they were before it. That is accepted only when each condition closes what it opened. A file that still does not add up is never guessed at. The answer is then "cannot tell".

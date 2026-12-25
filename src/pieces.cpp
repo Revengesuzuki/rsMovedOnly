@@ -176,6 +176,16 @@ HeadShape shapeOf(const View& t) {
             continue;
         }
         const size_t after = skipGroup(t, i);
+        if (i > shape.begin + 1 && isShouting(t[i - 1]) && isWord(t[i + 1]) && after == i + 3 && t[after] == "(") {
+            const size_t end = skipGroup(t, after);  // static int UNUSED(f)(int a) { }
+            if (t[end] == "{" || t[end] == ";") {
+                shape.name = i - 1;
+                shape.params = after;
+                shape.after = end;
+                shape.found = true;
+                return shape;
+            }
+        }
         const bool named = i > shape.begin && (isWord(t[i - 1]) || t[i - 1] == ">" || t[i - 1] == ">>") && !neverAName(t[i - 1]);
         if (named && afterParams(t[after])) {
             HeadShape hit = shape;
@@ -468,7 +478,14 @@ void describe(Piece& piece) {
     if (piece.head.ok) {
         const View rest{piece.head.rest};
         const bool body = rest.size() > 0 && rest[0] != ";" && !(rest[0] == "=" && rest[1] != "default" && rest[1] != "delete");
-        const bool variable = rest[0] == "=" && !body;
+        // Type name("text", 3);   makes an object, no parameter of a function looks like that
+        const bool arguments = !body && std::any_of(piece.head.params.begin(), piece.head.params.end(), [](const Ids& param) {
+            const auto literal = [](const std::string& s) { return s[0] == '\'' || s.back() == '"'; };
+            if (param.empty()) return false;
+            const char c = textOf(param[0])[0];
+            return (c >= '0' && c <= '9') || std::any_of(param.begin(), param.end(), [&](int id) { return literal(textOf(id)); });
+        });
+        const bool variable = (rest[0] == "=" && !body) || (arguments && !piece.inClass());
         if (!variable) {
             piece.kind = body ? Kind::Function : Kind::Declaration;
             piece.name = join(piece.head.name);
@@ -541,17 +558,21 @@ struct Condition {
     std::string text;
     std::vector<Open> open;
     std::vector<char> brackets;
+    bool branches = false;  // an #else or #elif was there
 };
 
 class Splitter {
 public:
-    Splitter(SourceFile& file, std::vector<Token> tokens) : file_(file), t_(std::move(tokens)) {}
+    // emptyElse: an #if without #else leaves the brackets as they were before it. That is what a compiler sees that skips it.
+    Splitter(SourceFile& file, std::vector<Token> tokens, bool emptyElse) : file_(file), t_(std::move(tokens)), emptyElse_(emptyElse) {}
 
     void run() {
         findGuard();
         for (i_ = 0; i_ < t_.size() && file_.error.empty();) step();
         if (!file_.error.empty()) return;
         if (!conditions_.empty()) return fail("an #if without #endif", lastLine());
+        for (const auto& [text, open] : weight_)
+            if (open != 0) return fail("a bracket under an #if has no partner", lastLine());
         if (!open_.empty() || !brackets_.empty()) return fail("a bracket is never closed", current_.empty() ? lastLine() : current_[0].line);
         if (!current_.empty()) flush();
         linkMacroLines();
@@ -596,6 +617,11 @@ private:
                 file_.guarded = true;
             }
         }
+    }
+
+    // What a branch opens has to be closed by another branch with the same condition.
+    void weigh(const Condition& c) {
+        weight_[c.text] += static_cast<int>(open_.size() + brackets_.size()) - static_cast<int>(c.open.size() + c.brackets.size());
     }
 
     std::string condition() const {
@@ -709,11 +735,18 @@ private:
         } else if (w == "elif" || w == "else" || w == "elifdef" || w == "elifndef") {
             if (conditions_.empty()) return fail("an #else without #if", line);
             Condition& c = conditions_.back();
+            if (emptyElse_) weigh(c);
+            c.branches = true;
             open_ = c.open;
             brackets_ = c.brackets;
             c.text = withElse(c.text, s);
         } else if (w == "endif") {
             if (conditions_.empty()) return fail("an #endif without #if", line);
+            if (emptyElse_ && !conditions_.back().branches && !conditions_.back().text.empty()) {
+                weigh(conditions_.back());
+                open_ = conditions_.back().open;
+                brackets_ = conditions_.back().brackets;
+            }
             conditions_.pop_back();
         } else if (!inside) {
             ++i_;
@@ -824,6 +857,7 @@ private:
                 piece.kind = Kind::MacroLine;
                 piece.name = join(piece.ids).substr(0, 60);
                 piece.head = {};
+                piece.alone = standsAlone(piece.tokens[0].text());
                 size_t next = i_;
                 while (isDirective(at(next))) ++next;
                 piece.lastInScope = at(next) == "}" || (next >= t_.size() && open_.empty() && isMainFile(file_.path));
@@ -844,6 +878,8 @@ private:
 
     SourceFile& file_;
     std::vector<Token> t_;
+    bool emptyElse_;
+    std::map<std::string, int> weight_;
     size_t i_ = 0;
     size_t guardIf_ = kNoGuard;
     std::vector<Open> open_;
@@ -928,7 +964,16 @@ SourceFile readSource(std::string path, std::string text) {
     file.errorLine = lexed.errorLine;
     file.allTokens.reserve(lexed.tokens.size());
     for (const Token& token : lexed.tokens) file.allTokens.push_back(token.id);
-    if (file.error.empty()) Splitter(file, std::move(lexed.tokens)).run();
+    if (!file.error.empty()) return file;
+    Splitter(file, lexed.tokens, false).run();
+    if (file.error.empty()) return file;
+    // #ifdef A  switch (x) {  #else  ...  #endif  ...  #ifdef A  }  #endif
+    SourceFile again = file;
+    again.pieces.clear();
+    again.error.clear();
+    again.errorLine = 0;
+    Splitter(again, std::move(lexed.tokens), true).run();
+    if (again.error.empty()) return again;
     return file;
 }
 

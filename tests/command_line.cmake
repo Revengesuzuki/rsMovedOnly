@@ -54,7 +54,7 @@ expect(2 "is not a commit" nothing)
 expect(2 "unknown option" first "--output=x")
 expect(2 "usage")
 expect(2 "unknown option" --what first)
-expect(0 "0\\.1\\.0" --version)
+expect(0 "0\\.2\\.0" --version)
 
 # HEAD is behind BASE: the common ancestor counts, unless --direct
 expect(2 "CANNOT TELL" changed moved)
@@ -76,3 +76,7 @@ file(WRITE "${WORK}/two.cpp" "#include <outside/known_h>\nint p() { return 1; }\
 git(add -A)
 git(commit -q -m "unknown include")
 expect(1 "^NO .*outside/known_h" before)
+
+# A partial clone gives no answer to that question, and the report says so. This setting is what makes git call it one.
+git(config remote.origin.promisor true)
+expect(1 "^NO .*The only difference is an include that a partial clone cannot look up.*cloned with --filter" before known)

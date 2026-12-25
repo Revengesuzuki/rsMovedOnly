@@ -268,6 +268,11 @@ TEST(an_include_path_that_only_looks_moved) {
     EXPECT(no(change("gone/string.h", "string.h")));
 }
 
+TEST(an_include_that_names_the_module) {
+    EXPECT(yes(check({{"src/core/a.h", "#pragma once\nstruct A { int x; };\nstruct B { int y; };"}},
+                     {{"src/core/a.h", "#pragma once\n#include <Core/b.h>\nstruct A { int x; };"}, {"src/core/b.h", "#pragma once\nstruct B { int y; };"}})));
+}
+
 TEST(an_include_inside_a_piece) {
     auto change = [](const std::string& from, const std::string& to) {
         return check({{"a.cpp", "enum E {\n#include \"" + from + "\"\n};\nvoid f() {\n#include \"" + from + "\"\n  g();\n}"}},
@@ -336,4 +341,80 @@ TEST(two_ways_to_write_one_condition) {
 
 TEST(friends_have_no_access) {
     EXPECT(yes(check({{"a.h", "class A {\npublic:\n  friend class B;\n  int f();\nprivate:\n  int x;\n};"}}, {{"a.h", "class A {\npublic:\n  int f();\nprivate:\n  friend class B;\n  int x;\n};"}})));
+}
+
+// ---- reports that save reading
+
+TEST(only_a_prefix_in_front_of_names) {
+    const Files before = {{"a.cpp", "using namespace n;\nint f(Item x) { return size(x) + std::min(x.a, 3); }\nint g() { return 1; }"}};
+    auto after = [&](const std::string& f) { return check(before, {{"a.cpp", "using namespace n;\nint g() { return 1; }"}, {"b.cpp", f}}); };
+    const Report r = after("int f(n::Item x) { return n::size(x) + std::min(x.a, 3); }");
+    EXPECT(no(r));
+    EXPECT(r.prefixOnly == 1);
+    EXPECT(r.differences.size() == 1);
+    EXPECT(mentions(r.differences, "function f moved, only 'n::' was added in front of names, and the code without it stands where that namespace is open"));
+    EXPECT(mentions(after("int f(m::Item x) { return size(x) + std::min(x.a, 3); }").differences, "only 'm::' was added in front of names"));
+    EXPECT(!mentions(after("int f(m::Item x) { return size(x) + std::min(x.a, 3); }").differences, "namespace is open"));
+    EXPECT(mentions(after("int f(n::Item x) { return size(x) + min(x.a, 3); }").differences, "only 'n::' was added and 'std::' was removed in front of names"));
+    EXPECT(after("int f(n::Item x) { return n::size(x) + std::min(x.a, 4); }").prefixOnly == 0);
+    EXPECT(after("int f(Item x) { return size(x) + n::min(x.a, 3); }").prefixOnly == 0);  // another prefix is another function
+    EXPECT(after("int f(n::Item y) { return size(y) + std::min(y.a, 3); }").prefixOnly == 0);
+}
+
+TEST(a_prefix_and_a_new_declaration) {
+    const Report r = check({{"a.cpp", "static int f(Item x) { return x.a; }\nint g() { return 1; }"}},
+                           {{"a.cpp", "int g() { return 1; }"}, {"b.h", "#pragma once\nint f(n::Item x);"}, {"b.cpp", "#include \"b.h\"\nint f(n::Item x) { return x.a; }"}});
+    EXPECT(no(r));
+    EXPECT(r.differences.size() == 1);
+    EXPECT(mentions(r.adjusted, "declaration f added, it belongs to a function listed above"));
+}
+
+TEST(an_include_nobody_can_look_up) {
+    const Files before = {{"a.cpp", "int f() { return 1; }\nint g() { return 2; }"}};
+    auto after = [&](const std::string& include) { return check(before, {{"a.cpp", "int g() { return 2; }"}, {"b.cpp", include + "\nint f() { return 1; }"}}); };
+    const Report r = after("#include <outside/unknown.h>");
+    EXPECT(no(r));
+    EXPECT(r.notLookedUp == 1);
+    EXPECT(mentions(r.differences, "a partial clone cannot tell whether unchanged files use it"));
+    EXPECT(after("#include <outside/new.h>").notLookedUp == 0);
+}
+
+// ---- false alarms of the third count
+
+TEST(a_macro_line_every_file_starts_with) {
+    const Files before = {{"a.cpp", "#include \"a.h\"\nTRACE_MODULE(index)\nint g() { return 2; }\nint f() { return 1; }"}};
+    const std::string rest = "#include \"a.h\"\nTRACE_MODULE(index)\nint g() { return 2; }";
+    const Report r = check(before, {{"a.cpp", rest}, {"b.cpp", "#include \"a.h\"\nTRACE_MODULE(index)\nint f() { return 1; }"}});
+    EXPECT(yes(r));
+    EXPECT(mentions(r.notes, "macro line TRACE_MODULE(index) is copied to the top of a new file"));
+    EXPECT(no(check(before, {{"a.cpp", rest}, {"b.cpp", "int f() { return 1; }\nTRACE_MODULE(index)"}})));        // after the code it can be a second registration
+    EXPECT(no(check(before, {{"a.cpp", rest}, {"b.cpp", "TRACE_MODULE(other)\nint f() { return 1; }"}})));
+    EXPECT(no(check(before, {{"a.cpp", before.at("a.cpp")}, {"b.cpp", "TRACE_MODULE(index)\n"}})));  // no code came here
+}
+
+TEST(a_new_header_with_the_usual_frame) {
+    const std::string top = "#pragma sync_skip\nQT_BEGIN_NAMESPACE\n", end = "\nQT_END_NAMESPACE\n";
+    const Files before = {{"a.h", "#pragma once\n" + top + "struct A { int x; };\nstruct B { int y; };" + end}};
+    EXPECT(yes(check(before, {{"a.h", "#pragma once\n#include \"b.h\"\n" + top + "struct A { int x; };" + end}, {"b.h", "#pragma once\n" + top + "struct B { int y; };" + end}})));
+    EXPECT(no(check(before, {{"a.h", "#pragma once\n#include \"b.h\"\n" + top + "struct A { int x; };" + end}, {"b.h", "#pragma once\n#pragma pack(1)\n" + top + "struct B { int y; };" + end}})));
+}
+
+TEST(an_extern_line_for_a_variable_with_arguments) {
+    const Files before = {{"a.cpp", "static cl::opt<bool> flag(\"flag\", cl::init(true));\nint g() { return flag; }"}};
+    auto after = [&](const std::string& line) { return check(before, {{"a.cpp", "#include \"b.h\"\nint g() { return flag; }"}, {"b.h", "#pragma once\n" + line}, {"b.cpp", "#include \"b.h\"\ncl::opt<bool> flag(\"flag\", cl::init(true));"}}); };
+    EXPECT(yes(after("extern cl::opt<bool> flag;")));
+    EXPECT(no(after("extern cl::opt<int> flag;")));
+    EXPECT(no(after("extern cl::opt<bool> flags;")));
+}
+
+TEST(an_include_that_a_tool_generates) {
+    const Files before = {{"one/a.cpp", "#include \"one/ops.h.inc\"\nint f() { return 1; }\nvoid g() {\n#include \"one/list.inc\"\n}"}};
+    auto after = [&](const std::string& top, const std::string& inner) { return check(before, {{"two/a.cpp", "#include \"" + top + "\"\nint f() { return 1; }\nvoid g() {\n#include \"" + inner + "\"\n}"}}); };
+    const Report r = after("two/ops.h.inc", "two/list.inc");
+    EXPECT(yes(r));
+    EXPECT(mentions(r.notes, "'#include \"two/ops.h.inc\"' was '#include \"one/ops.h.inc\"'"));
+    EXPECT(no(after("two/other.h.inc", "two/list.inc")));
+    EXPECT(no(after("two/ops.h.inc", "two/lists.inc")));
+    EXPECT(no(check({{"a.cpp", "#include \"one/ops.h.inc\"\nint f();"}}, {{"a.cpp", "#include \"two/ops.h.inc\"\nint f();"}})));  // the file stayed where it was
+    EXPECT(no(check({{"one/a.cpp", "#include \"lib/one/x.h\"\nint f();"}}, {{"two/a.cpp", "#include \"lib/two/x.h\"\nint f();"}})));  // not a generated name
 }
