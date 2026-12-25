@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <exception>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -106,14 +107,18 @@ int run(int argc, char** argv) {
     } else {
         // Listing the whole tree costs a moment in a big repository, so only when an include asks for it.
         std::vector<std::string> tree;
-        auto exists = [&](const std::string& name) {
+        rsmo::Repository repository;
+        repository.files = [&](const std::string& name) {
             if (tree.empty()) tree = rsmo::listFiles(repo, change.head);
             std::string tail = name;
             while (tail.rfind("../", 0) == 0) tail = tail.substr(3);
             tail = "/" + tail;
-            return std::any_of(tree.begin(), tree.end(), [&](const std::string& path) { return ("/" + path).ends_with(tail); });
+            std::vector<std::string> found;
+            std::copy_if(tree.begin(), tree.end(), std::back_inserter(found), [&](const std::string& path) { return ("/" + path).ends_with(tail); });
+            return found;
         };
-        const rsmo::Report r = rsmo::compare(before, after, exists);
+        repository.includedBefore = [&](const std::string& directive) { return rsmo::hasInclude(repo, change.base, directive); };
+        const rsmo::Report r = rsmo::compare(before, after, repository);
         switch (r.verdict) {
             case rsmo::Verdict::Yes:
                 std::cout << "YES  " << range << "\nThe C and C++ code is the same. " << r.moved << " of " << r.pieces << " pieces went to another file.\n"

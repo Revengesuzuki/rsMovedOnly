@@ -42,9 +42,14 @@ struct Report {
     int comments = 0;  // comments that differ between the two sides
 };
 
-// Says whether the new side of the repository holds a file that an #include with this name could mean.
-using FileExists = std::function<bool(const std::string& name)>;
+// What the comparison may ask about the files that did not change. Both questions can cost time, so they are asked late.
+struct Repository {
+    // The files of the new side that an #include with this name could mean.
+    std::function<std::vector<std::string>(const std::string& name)> files;
+    // Whether some file of the old side has this #include line, for example "#include <a/b.h>".
+    std::function<bool(const std::string& directive)> includedBefore;
+};
 
-Report compare(const std::vector<SourceFile>& before, const std::vector<SourceFile>& after, const FileExists& exists = {});
+Report compare(const std::vector<SourceFile>& before, const std::vector<SourceFile>& after, const Repository& repository = {});
 
 }  // namespace rsmo

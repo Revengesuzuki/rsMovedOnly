@@ -4,6 +4,7 @@
 #include "compare.h"
 
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <set>
 #include <unordered_map>
@@ -218,7 +219,7 @@ std::string stem(const std::string& path) {
 
 class Comparer {
 public:
-    Comparer(const std::vector<SourceFile>& before, const std::vector<SourceFile>& after, const FileExists& exists) : before_(before), after_(after), exists_(exists) {}
+    Comparer(const std::vector<SourceFile>& before, const std::vector<SourceFile>& after, const Repository& repository) : before_(before), after_(after), repository_(repository) {}
 
     Report run() {
         unreadable();
@@ -230,6 +231,7 @@ public:
         matchExact();
         matchFunctions();
         matchVariables();
+        matchInnerIncludes();
         matchMisplaced();
         compareEntities();
         macroNeighbours();
@@ -504,7 +506,12 @@ private:
     }
 
     // An unknown macro line may belong to the code after it, so it has to stay in front of the same code.
+    // A macro that also stands at the very end of a scope needs nothing after it.
     void macroNeighbours() {
+        std::unordered_set<int> whole;
+        for (const Side* side : {&old_, &new_})
+            for (const Ref& r : side->refs)
+                if (r.piece->lastInScope) whole.insert(r.piece->ids[0]);
         auto follower = [](const Ref& ref) -> const Piece* {
             return ref.piece->follower < 0 ? nullptr : &ref.file->pieces[static_cast<size_t>(ref.piece->follower)];
         };
@@ -514,8 +521,8 @@ private:
             const Piece* x = follower(a);
             const Piece* y = follower(b);
             if ((!x && !y) || (x && y && x->ids == y->ids)) continue;
-            out_.differences.push_back({"macro line " + a.piece->name + " now stands before " + (y ? label(*y) : "nothing") + ", was before " + (x ? label(*x) : "nothing"),
-                                        placeOf(a), placeOf(b), {}});
+            Finding finding{"macro line " + a.piece->name + " now stands before " + (y ? label(*y) : "nothing") + ", was before " + (x ? label(*x) : "nothing"), placeOf(a), placeOf(b), {}};
+            (whole.count(a.piece->ids[0]) ? out_.notes : out_.differences).push_back(std::move(finding));
         }
     }
 
@@ -542,8 +549,15 @@ private:
 
         includePaths();
         std::unordered_set<std::string> gotCode;
-        for (const Ref& r : new_.refs)
-            if (r.partner >= 0 && counts(*r.piece) && old_.refs[static_cast<size_t>(r.partner)].piece->file != r.piece->file) gotCode.insert(r.piece->file);
+        std::unordered_map<std::string, std::unordered_set<std::string>> homes;  // file -> the namespaces its code stood in
+        for (const Ref& r : new_.refs) {
+            if (r.partner < 0 || !counts(*r.piece)) continue;
+            const Piece& was = *old_.refs[static_cast<size_t>(r.partner)].piece;
+            if (was.file == r.piece->file) continue;
+            gotCode.insert(r.piece->file);
+            homes[r.piece->file].insert(was.spaces());
+        }
+        auto concerned = [&](const std::string& file) { return gotCode.count(file) || lostCode.count(file) || !find(before_, file) || includesOneOf(file, lostCode); };
 
         const Crowd oldCrowd = crowdOf(old_), newCrowd = crowdOf(new_);
         auto accept = [&](Ref& ref, bool isNew) {
@@ -562,13 +576,26 @@ private:
                 } else if (gotCode.count(p.file) && readsNdebug(p)) {
                     r.partner = kExplained;
                     out_.notes.push_back({label(p) + " is new here, assert depends on NDEBUG", {}, placeOf(r), {}});
-                } else if (gotCode.count(p.file) && exists_ && exists_(includeName(p.name))) {
+                } else if (concerned(p.file) && (!filesNamed(p.file, includeName(p.name)).empty() || (repository_.includedBefore && repository_.includedBefore(p.name)))) {
                     r.partner = kExplained;
                     out_.notes.push_back({label(p) + " was in none of the old files, what it brings is not checked", {}, placeOf(r), {}});
                 }
                 continue;
             }
             if (p.kind == Kind::Using && oldSoft.count(tokenKey(p))) accept(r, true);
+            if (p.kind == Kind::Define && macroFollows(r, oldSoft, gotCode)) {
+                if (!isMainFile(p.file)) {
+                    r.partner = kExplained;
+                    out_.notes.push_back({label(p) + " is copied into a file that others include", {}, placeOf(r), {}});
+                } else {
+                    accept(r, true);
+                }
+            }
+            // using namespace N; in a source file whose code stood inside N before
+            if (!p.opened.empty() && p.scopes.empty() && isMainFile(p.file) && homes.count(p.file)) {
+                const auto& was = homes.at(p.file);
+                if (std::any_of(was.begin(), was.end(), [&](const std::string& space) { return ("::" + space + "::").find("::" + p.opened + "::") != std::string::npos; })) accept(r, true);
+            }
             if (p.kind == Kind::ForwardClass && oldWords.count(intern(p.name))) accept(r, true);
             if (p.kind == Kind::Variable && hasWord(p, "extern") && !hasWord(p, "=") && oldVars.count(variableDeclKey(p))) accept(r, true);
         }
@@ -578,8 +605,136 @@ private:
             if (p.kind == Kind::ForwardClass) accept(r, false);
             if (p.kind == Kind::Include && (lostCode.count(p.file) || newSoft.count(tokenKey(p)) || knownInclude(p))) accept(r, false);
             if (p.kind == Kind::Using && newSoft.count(tokenKey(p))) accept(r, false);
+            if (p.kind == Kind::Directive && p.name.rfind("#undef ", 0) == 0) undefLeft(r);
             if (p.kind == Kind::Variable && hasWord(p, "extern") && !hasWord(p, "=") && newVars.count(variableDeclKey(p))) accept(r, false);
         }
+    }
+
+    // The same #define line in a second file that received code. Nothing that was there before may use the name.
+    bool macroFollows(const Ref& ref, const std::unordered_set<Key>& oldSoft, const std::unordered_set<std::string>& gotCode) const {
+        const Piece& p = *ref.piece;
+        if (!gotCode.count(p.file) || !oldSoft.count(tokenKey(p))) return false;
+        const auto same = [&](const Ref& r) { return r.piece->kind == Kind::Define && r.piece->ids == p.ids && r.piece->condition == p.condition; };
+        if (std::none_of(old_.refs.begin(), old_.refs.end(), same)) return false;
+        for (const Ref& r : new_.refs) {
+            if (r.piece == ref.piece || r.piece->file != p.file) continue;
+            if (r.piece->kind == Kind::Define && r.piece->name == p.name) return false;
+            const bool stayed = r.partner >= 0 && old_.refs[static_cast<size_t>(r.partner)].piece->file == p.file;
+            if (stayed && uses(*r.piece, p.name)) return false;
+        }
+        return true;
+    }
+
+    static bool uses(const Piece& p, const std::string& name) {
+        return std::any_of(p.ids.begin(), p.ids.end(), [&](int id) {
+            const std::string& s = textOf(id);
+            if (s == name) return true;
+            if (!isDirective(s)) return false;
+            const auto part = [](char c) { return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+            for (size_t at = s.find(name); at != std::string::npos; at = s.find(name, at + 1))
+                if (!part(s[at - 1]) && (at + name.size() == s.size() || !part(s[at + name.size()]))) return true;
+            return false;
+        });
+    }
+
+    // #undef X is gone from a file that no longer has X, because #define X went to another file.
+    void undefLeft(Ref& ref) {
+        const Piece& p = *ref.piece;
+        const std::string name = p.name.substr(7);
+        const Piece* to = nullptr;
+        for (const Ref& r : old_.refs) {
+            if (r.piece->file != p.file || r.piece->kind != Kind::Define || r.piece->name != name) continue;
+            if (r.partner < 0) return;
+            to = new_.refs[static_cast<size_t>(r.partner)].piece;
+            if (to->file == p.file) return;
+        }
+        if (!to) return;
+        for (const Ref& r : new_.refs)
+            if (r.piece->file == p.file && uses(*r.piece, name)) return;
+        ref.partner = kExplained;
+        out_.notes.push_back({label(p) + " is gone, so macro " + name + " stays defined to the end of " + to->file, placeOf(ref), {to->file, to->line}, {}});
+    }
+
+    // Did this file include one of these files before?
+    bool includesOneOf(const std::string& file, const std::unordered_set<std::string>& targets) const {
+        const SourceFile* was = find(before_, file);
+        if (!was) return false;
+        for (const Piece& p : was->pieces) {
+            if (p.kind != Kind::Include) continue;
+            const std::string tail = plainTail(includeName(p.name));
+            if (std::any_of(targets.begin(), targets.end(), [&](const std::string& target) { return pathEndsWith(target, tail); })) return true;
+        }
+        return false;
+    }
+
+    static std::string plainTail(std::string name) {
+        while (name.rfind("../", 0) == 0) name = name.substr(3);
+        return name;
+    }
+
+    // The files of the new side that an include in this file can mean. A file next to it wins.
+    std::vector<std::string> filesNamed(const std::string& from, const std::string& name) const {
+        std::vector<std::string> found;
+        if (name.empty()) return found;
+        if (repository_.files) {
+            found = repository_.files(name);
+        } else {
+            for (const SourceFile& f : after_)
+                if (pathEndsWith(f.path, plainTail(name))) found.push_back(f.path);
+        }
+        const std::string beside = from.substr(0, from.rfind('/') + 1) + name;
+        if (from.find('/') != std::string::npos && std::find(found.begin(), found.end(), beside) != found.end()) return {beside};
+        return found;
+    }
+
+    // Two spellings of one header, or a header that went from the first path to the second.
+    bool sameHeader(const Piece& oldPiece, const std::string& oldName, const Piece& newPiece, const std::string& newName) const {
+        if (oldName.empty() || newName.empty() || oldName.substr(oldName.rfind('/') + 1) != newName.substr(newName.rfind('/') + 1)) return false;
+        if (oldName == newName) return true;
+        if (isStandardHeader(oldName) != isStandardHeader(newName)) return false;
+        const std::vector<std::string> now = filesNamed(newPiece.file, newName);
+        if (now.empty()) return false;
+        const std::vector<std::string> was = filesNamed(oldPiece.file, oldName);
+        return was.empty() || std::any_of(was.begin(), was.end(), [&](const std::string& path) { return std::find(now.begin(), now.end(), path) != now.end(); });
+    }
+
+    // #include "values.def" inside an enum or a function, after values.def went to another directory.
+    void matchInnerIncludes() {
+        auto isInclude = [](int id) { return textOf(id).rfind("#include ", 0) == 0; };
+        auto plain = [&](const Ids& ids) {
+            Ids out = ids;
+            for (int& id : out) {
+                if (!isInclude(id)) continue;
+                const std::string name = includeName(textOf(id));
+                if (!name.empty()) id = intern("#include " + name.substr(name.rfind('/') + 1));
+            }
+            return out;
+        };
+        match(
+            [&](const Piece& p) -> Key {
+                if (p.kind == Kind::Include || std::none_of(p.ids.begin(), p.ids.end(), isInclude)) return {};
+                Key key = p.condition + "\n" + languages(p) + "\n";
+                if (p.kind == Kind::Function && p.head.ok) {
+                    key += functionKey(p, home(p));
+                    append(key, plain(p.head.rest));
+                    return key;
+                }
+                key += p.spaces() + "\n" + p.classes() + "\n" + p.access() + "\n" + static_cast<char>('a' + static_cast<int>(p.kind));
+                append(key, plain(p.ids));
+                return key;
+            },
+            [&](Ref& a, Ref& b) {
+                std::vector<int> was, now;
+                std::copy_if(a.piece->ids.begin(), a.piece->ids.end(), std::back_inserter(was), isInclude);
+                std::copy_if(b.piece->ids.begin(), b.piece->ids.end(), std::back_inserter(now), isInclude);
+                for (size_t i = 0; i < was.size(); ++i) {
+                    if (was[i] == now[i] || sameHeader(*a.piece, includeName(textOf(was[i])), *b.piece, includeName(textOf(now[i])))) continue;
+                    a.partner = b.partner = -1;
+                    return;
+                }
+                if (a.piece->file != b.piece->file) ++out_.moved;
+                adjusted("an include inside " + label(*b.piece) + " has another path", a, b);
+            });
     }
 
     static bool readsNdebug(const Piece& p) {
@@ -595,8 +750,7 @@ private:
         };
         match([&](const Piece& p) { return p.kind == Kind::Include && !includeName(p.name).empty() ? base(p) : Key(); },
               [&](Ref& a, Ref& b) {
-                  const std::string name = includeName(b.piece->name);
-                  if (knownInclude(*b.piece) || (exists_ && exists_(name))) {
+                  if (sameHeader(*a.piece, includeName(a.piece->name), *b.piece, includeName(b.piece->name))) {
                       out_.adjusted.push_back({label(*a.piece) + " is now " + label(*b.piece), placeOf(a), placeOf(b), {}});
                       return;
                   }
@@ -609,8 +763,7 @@ private:
         const std::string name = includeName(p.name);
         if (name.empty()) return false;
         if (isStandardHeader(name)) return true;
-        std::string tail = name;
-        while (tail.rfind("../", 0) == 0) tail = tail.substr(3);
+        const std::string tail = plainTail(name);
         for (const auto* files : {&after_, &before_})
             for (const SourceFile& f : *files)
                 if (pathEndsWith(f.path, tail)) return true;
@@ -897,7 +1050,7 @@ private:
 
     const std::vector<SourceFile>& before_;
     const std::vector<SourceFile>& after_;
-    const FileExists& exists_;
+    const Repository& repository_;
     Side old_, new_;
     std::map<const SourceFile*, std::vector<std::string>> opened_;
     std::unordered_map<const Piece*, std::string> homes_;
@@ -908,8 +1061,8 @@ private:
 
 }  // namespace
 
-Report compare(const std::vector<SourceFile>& before, const std::vector<SourceFile>& after, const FileExists& exists) {
-    return Comparer(before, after, exists).run();
+Report compare(const std::vector<SourceFile>& before, const std::vector<SourceFile>& after, const Repository& repository) {
+    return Comparer(before, after, repository).run();
 }
 
 }  // namespace rsmo

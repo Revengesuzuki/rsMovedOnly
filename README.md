@@ -49,6 +49,30 @@ rsmovedonly -C ../repo --all main feature
 
 A yes can come with two more lists. "Accepted as part of the move" shows what had to change with the place: a `static` that went away, a new declaration, an include. "Look at these yourself" shows equal code whose surroundings differ, for example a macro that the new file defines in its own way. [docs/decisions.md](docs/decisions.md) has the full rules.
 
+## Use it on GitHub
+
+The action builds the tool on the runner, compares the pull request with the branch it goes to, and fails when the answer is not yes. A normal pull request is a no, so give it only the ones that claim to be a move, for example with a label:
+
+```yaml
+on:
+  pull_request:
+    types: [labeled, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  moved-only:
+    if: contains(github.event.pull_request.labels.*.name, 'move-only')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - uses: Revengesuzuki/rsMovedOnly@main
+```
+
+`fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The report is in the log and in the summary of the run. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
+
 ## What a yes does not say
 
 The code is the same. Its behavior may still differ, because names can mean something else in another file and global variables may be initialized in another order. The tool does not compile anything and does not follow includes.
@@ -69,9 +93,19 @@ It does the same for a function that went back into its caller.
 
 The tests take a clean move and spoil it in one spot at a time: a letter, a digit, an operator, a space in a string, a line removed or added. None of the 832 spoiled versions gets a yes.
 
-It also ran on 1,097 commits from 12 public projects whose message says that code only moved, or that behavior did not change. 957 of them touch C or C++, and it could read all of those files. 259 got a yes. A second script that compares lines instead of pieces, and reading by hand where that script left something over, found no wrong yes among them.
+It also ran on commits of public projects whose message says that code only moved, or that behavior did not change, in two rounds with different commits:
 
-A no can still be a false alarm: the code only changed its place and the tool did not accept something around it. We read 100 of the no answers, picked at random, and 9 were false alarms. Six of those get a yes since then. The other three were an include of an outside library, an `#undef` line, and an include path inside a function. The count has not been repeated on other commits after the fix.
+| | First round | Second round |
+|---|---|---|
+| Commits that touch C or C++ | 957 | 1,041 |
+| Commits with a file it could not read | 0 | 0 |
+| Yes | 259 | 259, and 271 with the rules of today |
+| Wrong yes found | 0 | 0 |
+| False alarms in 100 random no answers | 9 | 2 |
+
+To look for a wrong yes, a second script compares statements instead of pieces, and we read what it leaves over.
+
+A no is a false alarm when the code only changed its place and the tool did not accept something around it. The second round counted them with the rules made after the first one. Its two were a `#define` line that both files need and a macro line that now ends its file. Both get a yes since then, so the next count on new commits may find other kinds. In four more of the 100, the moved code differs only by a namespace in front of a name, like `llvm::`. The tool calls that a change, and so did we.
 
 ## License
 

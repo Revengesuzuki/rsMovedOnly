@@ -128,4 +128,24 @@ std::vector<std::string> listFiles(const std::string& repo, const std::string& c
     return paths;
 }
 
+bool hasInclude(const std::string& repo, const std::string& commit, const std::string& directive) {
+    const size_t start = directive.find_first_of("<\"");
+    if (start == std::string::npos) return false;
+    if (runProcess({"git", "-C", repo, "config", "--get-regexp", "^remote\\..*\\.promisor$"}, {}, true).status == 0) return false;
+    std::string pattern = "^[[:space:]]*#[[:space:]]*include[[:space:]]*";
+    for (const char c : directive.substr(start)) {
+        const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '<' || c == '>' || c == '"' || c == '/' || c == '_' || c == '-';
+        if (plain) pattern += c;
+        else pattern += std::string("[") + c + "]";
+    }
+    const ProcessResult r = runProcess({"git", "-C", repo, "grep", "-I", "-E", "-l", "-z", "--full-name", "-e", pattern, commit, "--", ":/"}, {}, true);
+    if (r.status != 0) return false;
+    for (size_t at = 0; at < r.out.size();) {  // COMMIT:PATH
+        const size_t end = std::min(r.out.find('\0', at), r.out.size());
+        if (isSourcePath(r.out.substr(at, end - at))) return true;
+        at = end + 1;
+    }
+    return false;
+}
+
 }  // namespace rsmo

@@ -33,4 +33,7 @@ Change readChange(const std::string& repo, const std::string& base, const std::s
 // Every path of a commit.
 std::vector<std::string> listFiles(const std::string& repo, const std::string& commit);
 
+// Whether a C or C++ file of a commit has this #include line. Always false in a partial clone, which would download every file.
+bool hasInclude(const std::string& repo, const std::string& commit, const std::string& directive);
+
 }  // namespace rsmo

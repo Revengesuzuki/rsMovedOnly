@@ -62,6 +62,7 @@ struct Piece {
     int line = 0;
     std::string opened;       // using namespace NAME;
     int follower = -1;        // MacroLine: index of the next piece in the same scope
+    bool lastInScope = false; // only a closing bracket or the end of a source file comes after it
 
     std::string spaces() const;   // namespaces around it: a::b, without unnamed ones
     bool unnamedSpace() const;    // inside namespace { }
@@ -84,6 +85,9 @@ struct SourceFile {
 };
 
 SourceFile readSource(std::string path, std::string text);
+
+// A .c or .cpp file: a compiler starts here, so nothing comes after its last line.
+bool isMainFile(const std::string& path);
 
 std::string join(const Ids& ids);  // for people, with natural spacing
 
