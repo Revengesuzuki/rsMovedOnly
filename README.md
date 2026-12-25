@@ -91,7 +91,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v0.5.0
+      - uses: Revengesuzuki/rsMovedOnly@v0.6.0
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
@@ -108,11 +108,11 @@ Two kinds of spacing are ignored that can matter in rare code: spaces between to
 
 The tests take a clean move and spoil it in one spot at a time: a letter, a digit, an operator, a space in a string, a line removed or added. None of the 832 spoiled versions gets a yes.
 
-The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were six rounds with different commits, 5,302 of them with C or C++ in them, and 1,231 got a yes.
+The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were seven rounds with different commits, 7,902 of them with C or C++ in them, and 1,769 got a yes. The commits of the last round split a file or a class and do not claim that nothing else changed. Only 538 of these 2,600 got a yes.
 
-To look for a wrong yes, a second script compares statements instead of pieces, and we read what it leaves over. It found none. In the last round we also changed one word at a time in commits that had a yes, 2,430 times. Six of these got a yes again, each time because the word was the name of an Objective-C category, and the tool accepts another name there.
+To look for a wrong yes, a second script compares statements instead of pieces, and we read what it leaves over. It found none. In the last two rounds we also changed one word at a time in commits that had a yes, 4,522 times. Eleven of these got a yes again: six were the name of an Objective-C category, where the tool accepts another name, four stood under `#if 0`, and one was the parameter name of a template that is only declared.
 
-Many no answers are right, because "no functional change" is often more than a move. To see how many are not, we read 100 random ones in each round. Between 2 and 16 were false alarms, 4 in the last round: the code had only changed its place, and the tool did not accept something around it. The rules changed after each round, and what was found is fixed. New projects brought new kinds each time, so expect some in yours. [docs/status.md](docs/status.md) has the numbers of each round.
+Many no answers are right, because "no functional change" is often more than a move. To see how many are not, we read 100 random ones in each round. Between 1 and 16 were false alarms, 1 in the last round: the code had only changed its place, and the tool did not accept something around it. The rules changed after each round, and what was found is fixed. New projects brought new kinds each time, so expect some in yours. [docs/status.md](docs/status.md) has the numbers of each round.
 
 ## License
 
