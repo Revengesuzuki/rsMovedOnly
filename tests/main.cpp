@@ -1,0 +1,49 @@
+// rsMovedOnly - https://github.com/Revengesuzuki/rsMovedOnly
+// Copyright (C) 2026 Revengesuzuki
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include <iostream>
+#include <utility>
+#include <vector>
+
+#include "test.h"
+
+namespace {
+std::vector<std::pair<const char*, void (*)()>>& tests() {
+    static std::vector<std::pair<const char*, void (*)()>> all;
+    return all;
+}
+int failures = 0;
+int checks = 0;
+const char* current = "";
+}  // namespace
+
+Registered::Registered(const char* name, void (*run)()) { tests().emplace_back(name, run); }
+
+void expect(bool ok, const char* what, const char* file, int line) {
+    ++checks;
+    if (ok) return;
+    ++failures;
+    std::cout << file << ":" << line << ": " << current << ": " << what << "\n";
+}
+
+bool mentions(const std::vector<rsmo::Finding>& list, const std::string& text) {
+    for (const rsmo::Finding& x : list)
+        if (x.title.find(text) != std::string::npos) return true;
+    return false;
+}
+
+rsmo::Report check(const Files& before, const Files& after) {
+    std::vector<rsmo::SourceFile> a, b;
+    for (const auto& [path, text] : before) a.push_back(rsmo::readSource(path, text));
+    for (const auto& [path, text] : after) b.push_back(rsmo::readSource(path, text));
+    return rsmo::compare(a, b, [](const std::string& name) { return name == "present.h"; });
+}
+
+int main() {
+    for (const auto& [name, run] : tests()) {
+        current = name;
+        run();
+    }
+    std::cout << tests().size() << " tests, " << checks << " checks, " << failures << " failures\n";
+    return failures == 0 ? 0 : 1;
+}
