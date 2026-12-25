@@ -5,6 +5,7 @@
 #include <exception>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -68,14 +69,15 @@ std::string countOf(int n, const rsmo::Report& r) {
     return std::to_string(n) + " of " + std::to_string(all) + (n == 1 ? " differences is" : " differences are");
 }
 
-void explain(const rsmo::Report& r) {
+void explain(const rsmo::Report& r, int filesRead) {
     const auto count = [&](int n) { return countOf(n, r); };
     if (r.prefixOnly > 0) std::cout << count(r.prefixOnly) << " a prefix like std:: in front of names. The names may still mean the same.\n";
     if (r.namesOnly > 0) std::cout << count(r.namesOnly) << " the name of a parameter in a declaration. A compiler does not read it.\n";
     if (r.notLookedUp > 0)
         std::cout << count(r.notLookedUp) << (r.notLookedUp == 1 ? " an include" : " includes") << " that a partial clone cannot look up.\n"
-                  << "This repository was cloned with --filter, so most old files are not here. In a full clone the tool looks\n"
-                  << "for the same line in them, and accepts it when it finds one.\n";
+                  << "This repository was cloned with --filter, so most old files are not here. "
+                  << (filesRead > 0 ? "None of the " + std::to_string(filesRead) + " next to the changed\nfiles has the same line. " : "Those next to the changed files could not\nbe downloaded. ")
+                  << "In a full clone the tool looks in all of them, and accepts the include when it finds one.\n";
 }
 
 bool isBuildFile(const std::string& path) {
@@ -92,6 +94,17 @@ bool isCpp(const std::string& path) {
     const std::string end = dot == std::string::npos ? std::string() : name.substr(dot);
     for (const char* known : {".cpp", ".cc", ".cxx", ".c++", ".C", ".hpp", ".hh", ".hxx", ".h++", ".ipp", ".tcc", ".cppm", ".ixx", ".cu", ".mm", ".ino"})
         if (end == known) return true;
+    return false;
+}
+
+// Whether a line of a build file names x.c, as x.c, x.o, x.lo, x.cpp or as x alone between spaces.
+bool namesFile(const std::string& line, const std::string& stem, const std::string& file) {
+    for (size_t at = line.find(stem); at != std::string::npos; at = line.find(stem, at + 1)) {
+        const size_t end = at + stem.size();
+        const char before = at == 0 ? ' ' : line[at - 1], after = end == line.size() ? ' ' : line[end];
+        if (line.compare(at, file.size(), file) == 0 || line.compare(end, 2, ".o") == 0 || line.compare(end, 3, ".lo") == 0) return true;
+        if ((before == ' ' || before == '\t' || before == '/') && (after == ' ' || after == '\t' || after == ')')) return true;
+    }
     return false;
 }
 
@@ -122,15 +135,30 @@ void explainConditions(const rsmo::Report& r, const std::string& repo, const rsm
         for (size_t i = 0; i < left.included.size() && i < 3; ++i) std::cout << "    " << show(left.included[i]) << " includes it under that #if\n";
         const std::string file = left.file.substr(left.file.rfind('/') + 1);
         const std::string stem = file.substr(0, file.find('.'));
-        std::vector<std::string> naming, others;
+        const auto where = [&](const std::string& path, const rsmo::Line& line) { return "    " + path + ":" + std::to_string(line.number) + ": " + line.text + "\n"; };
+        std::vector<std::string> both, macroOnly, fileOnly;
         for (const std::string& path : change.others) {
             if (!isBuildFile(path)) continue;
+            std::map<int, rsmo::Line> withMacro, withFile;
             for (const std::string& macro : macrosIn(left.condition))
-                for (const rsmo::Line& line : rsmo::linesWith(repo, change.head, path, macro))
-                    (line.text.find(stem) != std::string::npos ? naming : others).push_back(path + ":" + std::to_string(line.number) + ": " + line.text);
+                for (const rsmo::Line& line : rsmo::linesWith(repo, change.head, path, macro)) withMacro[line.number] = line;
+            for (const rsmo::Line& line : rsmo::linesWith(repo, change.head, path, stem))
+                if (namesFile(line.text, stem, file)) withFile[line.number] = line;
+            for (const auto& [number, line] : withMacro) (line.text.find(stem) != std::string::npos ? both : macroOnly).push_back(where(path, line));
+            for (const auto& [number, line] : withFile) {
+                if (withMacro.count(number)) continue;
+                // if(X)  above  x.c:  the last line with the macro may be the one that decides
+                const auto next = withMacro.lower_bound(number);
+                fileOnly.push_back((next == withMacro.begin() ? std::string() : where(path, std::prev(next)->second)) + where(path, line));
+            }
         }
-        const auto& lines = naming.empty() ? others : naming;
-        for (size_t i = 0; i < lines.size() && i < 3; ++i) std::cout << "    " << lines[i] << "\n";
+        const auto& lines = !both.empty() ? both : !fileOnly.empty() ? fileOnly : macroOnly;
+        for (size_t i = 0; i < lines.size() && i < 3; ++i) std::cout << lines[i];
+        for (size_t i = 0; i < left.includedElse.size() && i < 3; ++i) {
+            const auto& [place, condition] = left.includedElse[i];
+            std::cout << "    " << show(place) << " includes it under " << (condition.empty() ? "no #if" : "'" + condition + "'") << "\n";
+        }
+        if (lines.empty() && left.included.empty() && left.includedElse.empty()) std::cout << "    no changed file includes it, and no changed build file has its name or the condition\n";
     }
 }
 
@@ -191,7 +219,10 @@ int run(int argc, char** argv) {
             if (tree.empty()) tree = rsmo::listFiles(repo, change.head);
             return std::any_of(tree.begin(), tree.end(), isCpp) || std::any_of(before.begin(), before.end(), [](const rsmo::SourceFile& f) { return isCpp(f.path); });
         };
-        repository.includedBefore = [&](const std::string& directive) { return rsmo::hasInclude(repo, change.base, directive); };
+        std::vector<std::string> near;
+        for (const rsmo::ChangedFile& f : change.sources) near.push_back(f.path);
+        rsmo::Includes includes(repo, change.base, near);
+        repository.includedBefore = [&](const std::string& directive) { return includes.has(directive); };
         const rsmo::Report r = rsmo::compare(before, after, repository);
         switch (r.verdict) {
             case rsmo::Verdict::Yes:
@@ -201,7 +232,7 @@ int run(int argc, char** argv) {
                 break;
             case rsmo::Verdict::No:
                 std::cout << "NO  " << range << "\nThis change does more than move code. " << r.moved << " of " << r.pieces << " pieces went to another file unchanged.\n";
-                explain(r);
+                explain(r, includes.filesRead());
                 explainConditions(r, repo, change);
                 code = kNo;
                 break;
@@ -215,6 +246,7 @@ int run(int argc, char** argv) {
         print("Accepted as part of the move", r.adjusted, all);
         if (r.comments > 0) std::cout << "\nComments differ in " << r.comments << (r.comments == 1 ? " place" : " places") << ". They do not change the answer.\n";
     }
+    if (change.commonAncestors > 1) std::cout << "\nThese two have " << change.commonAncestors << " common ancestors. Compared with the first, " << change.base.substr(0, 12) << ".\n";
     if (!change.others.empty()) {
         std::cout << "\nChanged but not read, these are not C or C++ files (" << change.others.size() << ")\n";
         const size_t limit = all ? change.others.size() : 20;
