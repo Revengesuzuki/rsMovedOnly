@@ -448,10 +448,23 @@ private:
             const Entity& oldE = isNew ? other->second : mine.at(key);
             const Entity& newE = isNew ? mine.at(key) : other->second;
             if (oldE.extras != newE.extras && reported.insert(key).second) {
-                for (const auto& [id, text] : oldE.extras)
-                    if (!newE.extras.count(id)) out_.differences.push_back({label(p) + " lost '" + text + "'", isNew ? Place() : placeOf(ref), isNew ? placeOf(ref) : Place(), {}});
-                for (const auto& [id, text] : newE.extras)
-                    if (!oldE.extras.count(id)) out_.differences.push_back({label(p) + " gained '" + text + "'", isNew ? Place() : placeOf(ref), isNew ? placeOf(ref) : Place(), {}});
+                auto say = [&](const std::string& what) {
+                    out_.differences.push_back({label(p) + what, isNew ? Place() : placeOf(ref), isNew ? placeOf(ref) : Place(), {}});
+                };
+                std::string wasAccess, nowAccess;
+                for (const auto& [id, text] : oldE.extras) {
+                    if (newE.extras.count(id)) continue;
+                    if (text.rfind("access ", 0) == 0) wasAccess = text.substr(7);
+                    else say(" lost '" + text + "'");
+                }
+                for (const auto& [id, text] : newE.extras) {
+                    if (oldE.extras.count(id)) continue;
+                    if (text.rfind("access ", 0) == 0) nowAccess = text.substr(7);
+                    else say(" gained '" + text + "'");
+                }
+                if (!wasAccess.empty() && !nowAccess.empty()) say(" access changed from " + wasAccess + " to " + nowAccess);
+                else if (!wasAccess.empty()) say(" is no longer declared in its class, where it was " + wasAccess);
+                else if (!nowAccess.empty()) say(" is now declared in a class as " + nowAccess);
             }
             if (p.kind == Kind::Declaration && ref.partner == -1 && other->second.conditions.count(p.condition) && (isNew ? newCrowd : oldCrowd).at(crowdKey(p)) == 1) {
                 ref.partner = kExplained;
