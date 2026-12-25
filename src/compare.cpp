@@ -172,7 +172,7 @@ Key variableDeclKey(const Piece& p) {
     for (int id : p.ids) {
         const std::string& s = textOf(id);
         if (ids.empty() && (s == "static" || s == "inline" || s == "extern")) continue;
-        if (s == "=" || s == ";" || s == "{") break;
+        if (s == "=" || s == ";" || s == "{" || (s == "(" && !ids.empty() && textOf(ids.back()) == p.name)) break;
         ids.push_back(id);
     }
     append(key, ids);
@@ -549,12 +549,14 @@ private:
 
         includePaths();
         std::unordered_set<std::string> gotCode;
-        std::unordered_map<std::string, std::unordered_set<std::string>> homes;  // file -> the namespaces its code stood in
+        std::unordered_map<std::string, std::unordered_set<std::string>> sources;  // file -> the old files its code came from
+        std::unordered_map<std::string, std::unordered_set<std::string>> homes;    // file -> the namespaces its code stood in
         for (const Ref& r : new_.refs) {
             if (r.partner < 0 || !counts(*r.piece)) continue;
             const Piece& was = *old_.refs[static_cast<size_t>(r.partner)].piece;
             if (was.file == r.piece->file) continue;
             gotCode.insert(r.piece->file);
+            sources[r.piece->file].insert(was.file);
             homes[r.piece->file].insert(was.spaces());
         }
         auto concerned = [&](const std::string& file) { return gotCode.count(file) || lostCode.count(file) || !find(before_, file) || includesOneOf(file, lostCode); };
@@ -576,9 +578,20 @@ private:
                 } else if (gotCode.count(p.file) && readsNdebug(p)) {
                     r.partner = kExplained;
                     out_.notes.push_back({label(p) + " is new here, assert depends on NDEBUG", {}, placeOf(r), {}});
-                } else if (concerned(p.file) && (!filesNamed(p.file, includeName(p.name)).empty() || (repository_.includedBefore && repository_.includedBefore(p.name)))) {
+                } else if (const Piece* was = sources.count(p.file) ? generatedBefore(p, sources.at(p.file)) : nullptr) {
                     r.partner = kExplained;
-                    out_.notes.push_back({label(p) + " was in none of the old files, what it brings is not checked", {}, placeOf(r), {}});
+                    out_.notes.push_back({label(p) + " was " + label(*was) + ". Neither is in the repository, so a tool may write it", {was->file, was->line}, placeOf(r), {}});
+                } else if (concerned(p.file)) {
+                    std::optional<bool> known = !filesNamed(p.file, includeName(p.name)).empty() || namesNewFile(includeName(p.name));
+                    if (!*known && repository_.includedBefore) known = repository_.includedBefore(p.name);
+                    if (known && !*known) continue;
+                    r.partner = kExplained;
+                    if (known) {
+                        out_.notes.push_back({label(p) + " was in none of the old files, what it brings is not checked", {}, placeOf(r), {}});
+                    } else {
+                        ++out_.notLookedUp;
+                        out_.differences.push_back({label(p) + " was in none of the old files, and a partial clone cannot tell whether unchanged files use it", {}, placeOf(r), {}});
+                    }
                 }
                 continue;
             }
@@ -590,6 +603,11 @@ private:
                 } else {
                     accept(r, true);
                 }
+            }
+            if (gotCode.count(p.file) && p.kind == Kind::MacroLine && p.alone && oldSoft.count(tokenKey(p))) accept(r, true);
+            if (gotCode.count(p.file) && !find(before_, p.file) && startsFile(p, newCrowd)) {
+                r.partner = kExplained;
+                out_.notes.push_back({label(p) + " is copied to the top of a new file", {}, placeOf(r), {}});
             }
             // using namespace N; in a source file whose code stood inside N before
             if (!p.opened.empty() && p.scopes.empty() && isMainFile(p.file) && homes.count(p.file)) {
@@ -625,6 +643,35 @@ private:
         return true;
     }
 
+    // A line like TRACE_MODULE(x) or #pragma x before all code of a file, and an old file had the same line.
+    // Further down it could be a second registration of something.
+    bool startsFile(const Piece& p, const Crowd& crowd) const {
+        const bool pragma = p.kind == Kind::Directive && p.name.rfind("#pragma ", 0) == 0 && p.name.rfind("#pragma pack", 0) != 0;
+        if ((!pragma && p.kind != Kind::MacroLine) || p.inClass() || crowd.at(crowdKey(p)) > 1) return false;
+        if (std::none_of(old_.refs.begin(), old_.refs.end(), [&](const Ref& r) { return r.piece->kind == p.kind && r.piece->ids == p.ids && r.piece->condition == p.condition; })) return false;
+        for (const Piece& q : find(after_, p.file)->pieces) {
+            if (&q == &p) return true;
+            const bool frame = preprocessor(q) || q.kind == Kind::Using || q.kind == Kind::ForwardClass || q.kind == Kind::MacroLine;
+            if (!frame) return false;
+        }
+        return false;
+    }
+
+    // The old #include that this one stands for, when both name a generated file and the code went from one file to the other.
+    const Piece* generatedBefore(const Piece& p, const std::unordered_set<std::string>& from) const {
+        for (const Ref& r : old_.refs)
+            if (r.piece->kind == Kind::Include && from.count(r.piece->file) && generated(*r.piece, includeName(r.piece->name), p, includeName(p.name))) return r.piece;
+        return nullptr;
+    }
+
+    // "one/ops.inc" and "two/ops.inc", and the repository has neither: a build step writes such files.
+    bool generated(const Piece& oldPiece, const std::string& oldName, const Piece& newPiece, const std::string& newName) const {
+        if (oldPiece.file == newPiece.file || !newName.ends_with(".inc") || oldName.substr(oldName.rfind('/') + 1) != newName.substr(newName.rfind('/') + 1)) return false;
+        if (!filesNamed(oldPiece.file, oldName).empty() || !filesNamed(newPiece.file, newName).empty()) return false;
+        const auto was = [&](const std::string& name) { return std::any_of(before_.begin(), before_.end(), [&](const SourceFile& f) { return pathEndsWith(f.path, plainTail(name)); }); };
+        return !was(oldName) && !was(newName);
+    }
+
     static bool uses(const Piece& p, const std::string& name) {
         return std::any_of(p.ids.begin(), p.ids.end(), [&](int id) {
             const std::string& s = textOf(id);
@@ -653,6 +700,12 @@ private:
             if (r.piece->file == p.file && uses(*r.piece, name)) return;
         ref.partner = kExplained;
         out_.notes.push_back({label(p) + " is gone, so macro " + name + " stays defined to the end of " + to->file, placeOf(ref), {to->file, to->line}, {}});
+    }
+
+    // <Module/x.h> for a new src/module/x.h: the build puts it there under another path.
+    bool namesNewFile(const std::string& name) const {
+        const std::string last = name.substr(name.rfind('/') + 1);
+        return std::any_of(after_.begin(), after_.end(), [&](const SourceFile& f) { return pathEndsWith(f.path, last) && !find(before_, f.path); });
     }
 
     // Did this file include one of these files before?
@@ -693,7 +746,7 @@ private:
         if (oldName == newName) return true;
         if (isStandardHeader(oldName) != isStandardHeader(newName)) return false;
         const std::vector<std::string> now = filesNamed(newPiece.file, newName);
-        if (now.empty()) return false;
+        if (now.empty()) return generated(oldPiece, oldName, newPiece, newName);
         const std::vector<std::string> was = filesNamed(oldPiece.file, oldName);
         return was.empty() || std::any_of(was.begin(), was.end(), [&](const std::string& path) { return std::find(now.begin(), now.end(), path) != now.end(); });
     }
@@ -814,6 +867,7 @@ private:
             changed.push_back({pair.a, pair.b});
         }
         splitFunctions(changed, gone, added);
+        std::unordered_set<Key> prefixed;
         for (const auto& [i, j] : changed) {
             const Ref& a = old_.refs[static_cast<size_t>(i)];
             const Ref& b = new_.refs[static_cast<size_t>(j)];
@@ -823,7 +877,23 @@ private:
             const std::string was = fullPath(*a.piece), now = fullPath(*b.piece);
             if (was != now) x.title += ", from " + (was.empty() ? "the global namespace" : was) + " to " + (now.empty() ? "the global namespace" : now);
             if (x.edits.empty() && was == now) x.title = label(*b.piece) + " changed its surroundings";
+            if (const std::string prefixes = onlyPrefixes(a, b); !prefixes.empty()) {
+                if (was == now) {
+                    x.title = label(*b.piece) + (moved ? " moved, " : ": ") + prefixes;
+                    ++out_.prefixOnly;
+                } else {
+                    x.title += ", and " + prefixes;
+                }
+                if (isFunction(*b.piece)) prefixed.insert(plainHead(*b.piece));
+            }
             out_.differences.push_back(std::move(x));
+        }
+        // A new declaration of such a function adds nothing to read.
+        for (int j : added) {
+            Ref& b = new_.refs[static_cast<size_t>(j)];
+            if (b.partner != -1 || b.piece->kind != Kind::Declaration || !b.piece->head.ok || !prefixed.count(plainHead(*b.piece))) continue;
+            b.partner = kPart;
+            out_.adjusted.push_back({label(*b.piece) + " added, it belongs to a function listed above", {}, placeOf(b), {}});
         }
         std::unordered_set<Key> known;
         for (const Ref& r : old_.refs) known.insert(tokenKey(*r.piece));
@@ -837,6 +907,95 @@ private:
             const char* what = known.count(tokenKey(*b.piece)) ? " is a second copy" : b.piece->kind == Kind::Include ? " was in none of the old files, what it brings is not checked" : " is new";
             out_.differences.push_back({label(*b.piece) + what, {}, placeOf(b), {}});
         }
+    }
+
+    // A piece as it reads in any place: no static or inline, no X:: in front of its own name.
+    static Ids placeless(const Piece& p) {
+        if (!isFunction(p)) return p.ids;
+        Ids ids = p.head.templ;
+        const auto add = [&](const Ids& part) { ids.insert(ids.end(), part.begin(), part.end()); };
+        add(bareType(p));
+        add(p.head.name);
+        for (const Ids& param : p.head.params) {
+            ids.push_back(intern(","));
+            add(param);
+        }
+        ids.push_back(intern(")"));
+        add(p.head.trail);
+        if (p.kind == Kind::Function) add(p.head.rest);
+        return ids;
+    }
+
+    // Path, name and parameters without any A:: in front of the types.
+    Key plainHead(const Piece& p) const {
+        Key key = home(p) + "\n";
+        const auto plain = [&](const Ids& ids) {
+            Ids out;
+            for (size_t i = 0; i < ids.size(); ++i) {
+                if (i + 1 < ids.size() && isWord(textOf(ids[i])) && textOf(ids[i + 1]) == "::") ++i;
+                else out.push_back(ids[i]);
+            }
+            append(key, out);
+        };
+        plain(p.head.templ);
+        plain(p.head.type);
+        plain(p.head.name);
+        for (const Ids& param : p.head.params) plain(param);
+        plain(p.head.trail);
+        return key;
+    }
+
+    // "only 'llvm::' was added in front of names" when that is all the difference, or nothing.
+    // Another prefix in the place of the old one is a real change, and so are both directions in one piece at the same name.
+    std::string onlyPrefixes(const Ref& a, const Ref& b) const {
+        if (a.piece->condition != b.piece->condition || a.piece->access() != b.piece->access()) return {};
+        const Ids x = placeless(*a.piece), y = placeless(*b.piece);
+        std::set<std::string> added, removed;
+        const auto prefix = [](const Ids& ids, size_t& at) {  // reads one A::
+            if (at + 2 >= ids.size() || !isWord(textOf(ids[at])) || textOf(ids[at + 1]) != "::") return std::string();
+            at += 2;
+            return textOf(ids[at - 2]);
+        };
+        size_t i = 0, j = 0;
+        while (i < x.size() || j < y.size()) {
+            if (i < x.size() && j < y.size() && x[i] == y[j]) {
+                ++i, ++j;
+                continue;
+            }
+            const auto skip = [&](const Ids& longer, size_t& at, const Ids& shorter, size_t other, std::set<std::string>& names) {
+                std::string path;
+                size_t k = at;
+                while (other < shorter.size() && k < longer.size() && longer[k] != shorter[other]) {
+                    const std::string name = prefix(longer, k);
+                    if (name.empty()) return false;
+                    path += (path.empty() ? "" : "::") + name;
+                }
+                if (path.empty() || k >= longer.size() || other >= shorter.size()) return false;
+                at = k;
+                names.insert(path);
+                return true;
+            };
+            if (!skip(y, j, x, i, added) && !skip(x, i, y, j, removed)) return {};
+        }
+        if (added.empty() && removed.empty()) return {};
+        const auto list = [](const std::set<std::string>& names) {
+            std::string all;
+            for (const std::string& name : names) all += (all.empty() ? "'" : ", '") + name + "::'";
+            return all;
+        };
+        const auto used = [&](const std::set<std::string>& names, const Ref& ref) {  // where the short name stands
+            const auto& open = opened_.at(ref.file);
+            return std::all_of(names.begin(), names.end(), [&](const std::string& name) {
+                return ("::" + ref.piece->spaces() + "::").find("::" + name + "::") != std::string::npos || std::find(open.begin(), open.end(), name) != open.end();
+            });
+        };
+        std::string text = "only ";
+        if (!added.empty()) text += list(added) + (added.size() > 1 ? " were" : " was") + " added";
+        if (!added.empty() && !removed.empty()) text += " and ";
+        if (!removed.empty()) text += list(removed) + (removed.size() > 1 ? " were" : " was") + " removed";
+        text += " in front of names";
+        if (used(added, a) && used(removed, b)) text += ", and the code without it stands where that namespace is open";
+        return text;
     }
 
     // The body of a function without its braces, and where it starts in the piece.

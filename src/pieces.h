@@ -62,6 +62,7 @@ struct Piece {
     int line = 0;
     std::string opened;       // using namespace NAME;
     int follower = -1;        // MacroLine: index of the next piece in the same scope
+    bool alone = false;       // MacroLine: a known one that never belongs to other code, like QT_BEGIN_NAMESPACE
     bool lastInScope = false; // only a closing bracket or the end of a source file comes after it
 
     std::string spaces() const;   // namespaces around it: a::b, without unnamed ones

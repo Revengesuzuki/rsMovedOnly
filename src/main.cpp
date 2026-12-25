@@ -61,6 +61,17 @@ void print(const char* heading, const std::vector<rsmo::Finding>& list, bool all
     if (list.size() > limit) std::cout << "  " << list.size() - limit << " more, see --all\n";
 }
 
+// Differences that a reader can judge at once.
+void explain(const rsmo::Report& r) {
+    const int all = static_cast<int>(r.differences.size());
+    const auto count = [&](int n) { return n == all ? std::string(n == 1 ? "The only difference is" : "All differences are") : std::to_string(n) + " of " + std::to_string(all) + (n == 1 ? " differences is" : " differences are"); };
+    if (r.prefixOnly > 0) std::cout << count(r.prefixOnly) << " a prefix like std:: in front of names. The names may still mean the same.\n";
+    if (r.notLookedUp > 0)
+        std::cout << count(r.notLookedUp) << (r.notLookedUp == 1 ? " an include" : " includes") << " that a partial clone cannot look up.\n"
+                  << "This repository was cloned with --filter, so most old files are not here. In a full clone the tool looks\n"
+                  << "for the same line in them, and accepts it when it finds one.\n";
+}
+
 int run(int argc, char** argv) {
     std::string repo = ".";
     std::vector<std::string> names;
@@ -127,6 +138,7 @@ int run(int argc, char** argv) {
                 break;
             case rsmo::Verdict::No:
                 std::cout << "NO  " << range << "\nThis change does more than move code. " << r.moved << " of " << r.pieces << " pieces went to another file unchanged.\n";
+                explain(r);
                 code = kNo;
                 break;
             case rsmo::Verdict::CannotTell:

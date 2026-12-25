@@ -61,9 +61,10 @@ bool isSourcePath(const std::string& path) {
     const size_t slash = path.rfind('/');
     const size_t dot = path.rfind('.');
     if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) return false;
-    std::string ext = path.substr(dot + 1);
-    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c); });
-    return known.count(ext) > 0;
+    std::string name = path.substr(slash == std::string::npos ? 0 : slash + 1);
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c); });
+    if (name == "makefile.inc" || name.ends_with(".mk.inc")) return false;
+    return known.count(name.substr(name.rfind('.') + 1)) > 0;
 }
 
 Change readChange(const std::string& repo, const std::string& base, const std::string& head, bool direct) {
@@ -128,10 +129,10 @@ std::vector<std::string> listFiles(const std::string& repo, const std::string& c
     return paths;
 }
 
-bool hasInclude(const std::string& repo, const std::string& commit, const std::string& directive) {
+std::optional<bool> hasInclude(const std::string& repo, const std::string& commit, const std::string& directive) {
     const size_t start = directive.find_first_of("<\"");
     if (start == std::string::npos) return false;
-    if (runProcess({"git", "-C", repo, "config", "--get-regexp", "^remote\\..*\\.promisor$"}, {}, true).status == 0) return false;
+    if (runProcess({"git", "-C", repo, "config", "--get-regexp", "^remote\\..*\\.promisor$"}, {}, true).status == 0) return std::nullopt;
     std::string pattern = "^[[:space:]]*#[[:space:]]*include[[:space:]]*";
     for (const char c : directive.substr(start)) {
         const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '<' || c == '>' || c == '"' || c == '/' || c == '_' || c == '-';
