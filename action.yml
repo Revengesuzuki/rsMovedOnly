@@ -1,0 +1,66 @@
+name: rsMovedOnly
+description: Checks whether a pull request only moved C or C++ code
+branding:
+  icon: move
+  color: gray-dark
+
+inputs:
+  base:
+    description: The commit to compare with. The comparison starts where HEAD left it.
+    default: ${{ github.event.pull_request.base.sha }}
+  head:
+    description: The commit to check
+    default: ${{ github.event.pull_request.head.sha || github.sha }}
+  directory:
+    description: The git repository
+    default: .
+
+outputs:
+  answer:
+    description: yes, no or cannot tell
+    value: ${{ steps.compare.outputs.answer }}
+
+runs:
+  using: composite
+  steps:
+    - name: Build rsMovedOnly
+      shell: bash
+      env:
+        SOURCE: ${{ github.action_path }}
+      run: |
+        cmake -S "$SOURCE" -B "$RUNNER_TEMP/rsmovedonly" -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release > "$RUNNER_TEMP/rsmovedonly.log" 2>&1 &&
+          cmake --build "$RUNNER_TEMP/rsmovedonly" --config Release --parallel >> "$RUNNER_TEMP/rsmovedonly.log" 2>&1 ||
+          { cat "$RUNNER_TEMP/rsmovedonly.log"; exit 2; }
+    - name: Compare
+      id: compare
+      shell: bash
+      env:
+        BASE: ${{ inputs.base }}
+        HEAD: ${{ inputs.head }}
+        DIRECTORY: ${{ inputs.directory }}
+      run: |
+        if [ -z "$BASE" ]; then
+          echo "::error::This is not a pull request, so the input 'base' is needed."
+          exit 2
+        fi
+        if [ "$(git -C "$DIRECTORY" rev-parse --is-shallow-repository)" = true ]; then
+          echo "::error::The history is cut off. Give actions/checkout 'fetch-depth: 0'."
+          exit 2
+        fi
+        tool="$RUNNER_TEMP/rsmovedonly/rsmovedonly"
+        [ -x "$tool" ] || tool="$RUNNER_TEMP/rsmovedonly/Release/rsmovedonly"
+        code=0
+        "$tool" -C "$DIRECTORY" "$BASE" "$HEAD" > "$RUNNER_TEMP/rsmovedonly.txt" || code=$?
+        cat "$RUNNER_TEMP/rsmovedonly.txt"
+        case $code in
+          0) answer=yes ;;
+          1) answer=no ;;
+          *) answer="cannot tell" ;;
+        esac
+        echo "answer=$answer" >> "$GITHUB_OUTPUT"
+        {
+          echo "### Only moved: $answer"
+          echo
+          sed 's/^/    /' "$RUNNER_TEMP/rsmovedonly.txt"
+        } >> "$GITHUB_STEP_SUMMARY"
+        exit $code
