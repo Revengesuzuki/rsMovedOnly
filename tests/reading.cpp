@@ -110,7 +110,8 @@ TEST(what_cannot_be_read) {
     EXPECT(outline("#if A\nint a;") == "error: an #if without #endif");
     EXPECT(outline("#if A\nint a;\n#endif~") == "error: a preprocessor line that makes no sense");
     EXPECT(outline("#if A\nint a;\n#endif A\n") == "variable a");
-    EXPECT(outline("@interface X") == "error: a character that C++ does not use here");
+    EXPECT(outline("int a = @ 1;") == "error: a character that C++ does not use here");
+    EXPECT(outline("@interface X") == "error: an @end is missing");
     EXPECT(outline("/* x") == "error: a comment never ends");
 }
 
@@ -161,4 +162,37 @@ TEST(raw_strings_with_quotes_in_the_mark) {
     const rsmo::SourceFile f = rsmo::readSource("a.cpp", "const char t[] = R\"\"\"(\nit's {\n)\"\"\";\nint a;");
     EXPECT(f.error.empty());
     EXPECT(f.pieces.size() == 2);
+}
+
+// ---- what the fourth count could not read
+
+TEST(objective_c_in_a_header) {
+    const std::string type = "@interface A : NSObject <B>\n{\n  int x;\n}\n#if NEW\n- (void)go:(int)a;\n#endif\n@end\n";
+    EXPECT(outline("#import <F/F.h>\n@class C;\n@protocol B;\n" + type + "NSString *name() { return @\"x\"; }\nint b;") ==
+           "include #import <F/F.h> | class declaration C | class declaration B | code @interface A | function name | variable b");
+    EXPECT(outline("@protocol B\n@property int a;\n@end\nid c = @[ @1, @(2) ];") == "code @protocol B | variable c");
+    EXPECT(outline("#if A\n@interface A : B\n#else\n@interface A : C\n#endif\n@end") == "error: an #if and an @end that cross each other");
+    EXPECT(outline("@interface A\n#if B\n@end\n#endif") == "error: an #if and an @end that cross each other");
+    const auto to = [&](const std::string& text) { return check({{"a.h", "#pragma once\nint f();\n" + type}}, {{"a.h", "#pragma once\nint f();"}, {"b.h", "#pragma once\n" + text}}).verdict; };
+    EXPECT(to(type) == rsmo::Verdict::Yes);
+    EXPECT(to("@interface A : NSObject <B>\n{\n  int x;\n}\n#if NEW\n- (void)go:(long)a;\n#endif\n@end\n") == rsmo::Verdict::No);
+    EXPECT(to("@interface A : NSObject <B>\n{\n  int x;\n}\n- (void)go:(int)a;\n@end\n") == rsmo::Verdict::No);
+}
+
+TEST(an_include_guard_with_a_value) {
+    EXPECT(rsmo::readSource("a.h", "#ifndef A_H\n#define A_H 1\nint a;\n#endif").guarded);
+    EXPECT(rsmo::readSource("a.h", "#ifndef A_H\n#define A_H 1\nint a;\n#endif").pieces.at(0).condition.empty());
+    EXPECT(!rsmo::readSource("a.h", "#ifndef SIZE\n#define SIZE 16\nint a[SIZE];\n#endif").guarded);
+}
+
+TEST(extern_c_with_an_else) {
+    const std::string top = "#ifdef __cplusplus\nextern \"C\" {\n", end = "#ifdef __cplusplus\n}\n#endif\n";
+    const rsmo::SourceFile f = rsmo::readSource("a.h", top + "#else\n#define static_assert _Static_assert\n#endif\nint f(void);\n" + end);
+    EXPECT(f.error.empty());
+    EXPECT(f.pieces.size() == 2);
+    EXPECT(f.pieces.at(1).scopes.size() == 1);
+    EXPECT(f.pieces.at(1).condition.empty());
+    // the way from there to a header without extern "C" is not free
+    EXPECT(check({{"a.h", top + "#else\nint c;\n#endif\nint f(void);\nint g(void);\n" + end}, {"b.h", "int h(void);"}},
+                 {{"a.h", top + "#else\nint c;\n#endif\nint f(void);\n" + end}, {"b.h", "int h(void);\nint g(void);"}}).verdict == rsmo::Verdict::No);
 }

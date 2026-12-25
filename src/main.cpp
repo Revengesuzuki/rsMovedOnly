@@ -62,14 +62,65 @@ void print(const char* heading, const std::vector<rsmo::Finding>& list, bool all
 }
 
 // Differences that a reader can judge at once.
-void explain(const rsmo::Report& r) {
+std::string countOf(int n, const rsmo::Report& r) {
     const int all = static_cast<int>(r.differences.size());
-    const auto count = [&](int n) { return n == all ? std::string(n == 1 ? "The only difference is" : "All differences are") : std::to_string(n) + " of " + std::to_string(all) + (n == 1 ? " differences is" : " differences are"); };
+    if (n == all) return n == 1 ? "The only difference is" : "All differences are";
+    return std::to_string(n) + " of " + std::to_string(all) + (n == 1 ? " differences is" : " differences are");
+}
+
+void explain(const rsmo::Report& r) {
+    const auto count = [&](int n) { return countOf(n, r); };
     if (r.prefixOnly > 0) std::cout << count(r.prefixOnly) << " a prefix like std:: in front of names. The names may still mean the same.\n";
     if (r.notLookedUp > 0)
         std::cout << count(r.notLookedUp) << (r.notLookedUp == 1 ? " an include" : " includes") << " that a partial clone cannot look up.\n"
                   << "This repository was cloned with --filter, so most old files are not here. In a full clone the tool looks\n"
                   << "for the same line in them, and accepts it when it finds one.\n";
+}
+
+bool isBuildFile(const std::string& path) {
+    const std::string name = path.substr(path.rfind('/') + 1);
+    const auto ends = [&](const char* end) { return name.ends_with(end); };
+    return name == "CMakeLists.txt" || name.starts_with("Makefile") || name.starts_with("makefile") || name == "GNUmakefile" || name == "Kbuild" || name == "meson.build" || name.starts_with("BUILD") ||
+           name == "SConscript" || name.starts_with("files") || ends(".cmake") || ends(".mk") || ends(".mk.inc") || ends(".am") || ends(".gn") || ends(".gni") || ends(".bzl") || ends(".pro") || ends(".pri");
+}
+
+// The words of an #if line that can be macros.
+std::vector<std::string> macrosIn(const std::string& condition) {
+    std::vector<std::string> words;
+    std::string word;
+    for (const char c : condition + " ") {
+        if (c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+            word += c;
+            continue;
+        }
+        const bool plain = word == "if" || word == "ifdef" || word == "ifndef" || word == "elif" || word == "else" || word == "defined" || word.empty() || (word[0] >= '0' && word[0] <= '9');
+        if (!plain && std::find(words.begin(), words.end(), word) == words.end()) words.push_back(word);
+        word.clear();
+    }
+    return words;
+}
+
+// Code that lost its #if on the way. Lines of changed build files that have the same name show where the condition may be now.
+void explainConditions(const rsmo::Report& r, const std::string& repo, const rsmo::Change& change) {
+    if (r.leftConditions.empty()) return;
+    int pieces = 0;
+    for (const auto& left : r.leftConditions) pieces += left.pieces;
+    std::cout << countOf(pieces, r) << " code that went to another file and left an #if behind.\n";
+    for (const auto& left : r.leftConditions) {
+        std::cout << "  " << left.file << " is without '" << left.condition << "'\n";
+        for (size_t i = 0; i < left.included.size() && i < 3; ++i) std::cout << "    " << show(left.included[i]) << " includes it under that #if\n";
+        const std::string file = left.file.substr(left.file.rfind('/') + 1);
+        const std::string stem = file.substr(0, file.find('.'));
+        std::vector<std::string> naming, others;
+        for (const std::string& path : change.others) {
+            if (!isBuildFile(path)) continue;
+            for (const std::string& macro : macrosIn(left.condition))
+                for (const rsmo::Line& line : rsmo::linesWith(repo, change.head, path, macro))
+                    (line.text.find(stem) != std::string::npos ? naming : others).push_back(path + ":" + std::to_string(line.number) + ": " + line.text);
+        }
+        const auto& lines = naming.empty() ? others : naming;
+        for (size_t i = 0; i < lines.size() && i < 3; ++i) std::cout << "    " << lines[i] << "\n";
+    }
 }
 
 int run(int argc, char** argv) {
@@ -121,11 +172,8 @@ int run(int argc, char** argv) {
         rsmo::Repository repository;
         repository.files = [&](const std::string& name) {
             if (tree.empty()) tree = rsmo::listFiles(repo, change.head);
-            std::string tail = name;
-            while (tail.rfind("../", 0) == 0) tail = tail.substr(3);
-            tail = "/" + tail;
             std::vector<std::string> found;
-            std::copy_if(tree.begin(), tree.end(), std::back_inserter(found), [&](const std::string& path) { return ("/" + path).ends_with(tail); });
+            std::copy_if(tree.begin(), tree.end(), std::back_inserter(found), [&](const std::string& path) { return rsmo::canMean(name, path); });
             return found;
         };
         repository.includedBefore = [&](const std::string& directive) { return rsmo::hasInclude(repo, change.base, directive); };
@@ -139,6 +187,7 @@ int run(int argc, char** argv) {
             case rsmo::Verdict::No:
                 std::cout << "NO  " << range << "\nThis change does more than move code. " << r.moved << " of " << r.pieces << " pieces went to another file unchanged.\n";
                 explain(r);
+                explainConditions(r, repo, change);
                 code = kNo;
                 break;
             case rsmo::Verdict::CannotTell:

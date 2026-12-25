@@ -186,6 +186,13 @@ private:
             return std::string(word);
         }
         if (c == '"' || c == '\'') return quoted(i, true);
+        if (c == '@' && i + 1 < buf_.size() && !blank(buf_[i + 1])) {  // Objective-C: @interface, @"text", @[ ]
+            ++i;
+            if (buf_[i] == '"') return "@" + quoted(i, true);
+            while (i < buf_.size() && wordChar(buf_[i])) ++i;
+            if (i - from > 1 || buf_[i] == '(' || buf_[i] == '[' || buf_[i] == '{') return buf_.substr(from, i - from);
+            i = from;
+        }
         if (c == '@' || c == '`') {
             fail(i, "a character that C++ does not use here");
             return {};

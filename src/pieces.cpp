@@ -432,7 +432,7 @@ void describe(Piece& piece) {
     const std::string& first = t[0];
     if (isDirective(first)) {
         piece.name = first;
-        piece.kind = first.rfind("#include ", 0) == 0 ? Kind::Include
+        piece.kind = first.rfind("#include ", 0) == 0 || first.rfind("#import ", 0) == 0 ? Kind::Include
                      : first.rfind("#define ", 0) == 0                                 ? Kind::Define
                                                                                        : Kind::Directive;
         if (piece.kind == Kind::Define) {
@@ -450,6 +450,11 @@ void describe(Piece& piece) {
     if (first == "using" || first == "typedef" || first == "namespace") {
         piece.kind = Kind::Using;
         piece.name = join(piece.ids);
+        return;
+    }
+    if (first[0] == '@') {  // Objective-C
+        piece.kind = (first == "@class" || first == "@protocol") && t.size() == 3 ? Kind::ForwardClass : Kind::Other;
+        piece.name = piece.kind == Kind::ForwardClass ? t[1] : first + " " + t[1];
         return;
     }
     if (plainForwardClass(piece.ids)) {
@@ -559,6 +564,7 @@ struct Condition {
     std::vector<Open> open;
     std::vector<char> brackets;
     bool branches = false;  // an #else or #elif was there
+    std::vector<Open> language;  // extern "C" { that an earlier branch opened and did not close
 };
 
 class Splitter {
@@ -604,7 +610,7 @@ private:
         std::string name;
         if (a.rfind("#ifndef ", 0) == 0) name = a.substr(8);
         if (a.rfind("#if !defined(", 0) == 0 && a.back() == ')') name = a.substr(13, a.size() - 14);
-        if (name.empty() || at(i + 1) != "#define " + name) return;
+        if (name.empty() || (at(i + 1) != "#define " + name && at(i + 1) != "#define " + name + " 1")) return;
         int depth = 0;
         for (size_t k = i; k < t_.size(); ++k) {
             if (!isDirective(at(k))) continue;
@@ -643,7 +649,7 @@ private:
                 ++i_;
                 return;
             }
-            if (openNamespace()) return;
+            if (openNamespace() || objectiveC()) return;
             if (accessLabel()) return;
             condition_ = condition();
         }
@@ -724,6 +730,11 @@ private:
         return !oneOf(next, {"{", ";", ":", ",", "=", "->", "const", "noexcept", "override", "final", "try", "&", "&&", ".", "(", "["});
     }
 
+    bool onlyLanguage(const Condition& c) const {
+        return open_.size() > c.open.size() && brackets_.size() == c.brackets.size() &&
+               std::all_of(open_.begin() + static_cast<std::ptrdiff_t>(c.open.size()), open_.end(), [](const Open& open) { return open.scope.what == Scope::What::Language; });
+    }
+
     void directive() {
         const std::string& s = at(i_);
         const std::string w = word(s);
@@ -731,12 +742,13 @@ private:
         const bool inside = !current_.empty();
         if ((w == "else" || w == "endif") && s.size() > w.size() + 1 && s[w.size() + 1] != ' ') return fail("a preprocessor line that makes no sense", line);
         if (w == "if" || w == "ifdef" || w == "ifndef") {
-            conditions_.push_back({guardIf_ == i_ ? std::string() : plainCondition(s), open_, brackets_});
+            conditions_.push_back({guardIf_ == i_ ? std::string() : plainCondition(s), open_, brackets_, false, {}});
         } else if (w == "elif" || w == "else" || w == "elifdef" || w == "elifndef") {
             if (conditions_.empty()) return fail("an #else without #if", line);
             Condition& c = conditions_.back();
             if (emptyElse_) weigh(c);
             c.branches = true;
+            if (onlyLanguage(c)) c.language = open_;
             open_ = c.open;
             brackets_ = c.brackets;
             c.text = withElse(c.text, s);
@@ -747,6 +759,8 @@ private:
                 open_ = conditions_.back().open;
                 brackets_ = conditions_.back().brackets;
             }
+            // #ifdef __cplusplus  extern "C" {  #else  ...  #endif   leaves it open like the same lines without #else
+            if (!conditions_.back().language.empty() && open_.size() == conditions_.back().open.size() && brackets_.size() == conditions_.back().brackets.size()) open_ = conditions_.back().language;
             conditions_.pop_back();
         } else if (!inside) {
             ++i_;
@@ -761,6 +775,29 @@ private:
         }
         if (inside) current_.push_back(t_[i_]);
         ++i_;
+    }
+
+    // From @interface to @end is one piece. Its inside is not C++, so it only moves as a whole.
+    bool objectiveC() {
+        const std::string& s = at(i_);
+        if (s != "@interface" && s != "@implementation" && (s != "@protocol" || at(i_ + 2) == ";" || at(i_ + 2) == ",")) return false;
+        const int line = t_[i_].line;
+        condition_ = condition();
+        int depth = 0;
+        for (; i_ < t_.size(); ++i_) {
+            const std::string w = isDirective(at(i_)) ? word(at(i_)) : std::string();
+            if (w == "if" || w == "ifdef" || w == "ifndef") ++depth;
+            if (w == "endif") --depth;
+            if (depth < 0 || (depth == 0 && w.rfind("el", 0) == 0)) break;
+            current_.push_back(t_[i_]);
+            if (at(i_) != "@end") continue;
+            if (depth != 0) break;
+            ++i_;
+            flush();
+            return true;
+        }
+        fail(i_ >= t_.size() ? "an @end is missing" : "an #if and an @end that cross each other", line);
+        return true;
     }
 
     bool openNamespace() {

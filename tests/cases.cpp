@@ -418,3 +418,93 @@ TEST(an_include_that_a_tool_generates) {
     EXPECT(no(check({{"a.cpp", "#include \"one/ops.h.inc\"\nint f();"}}, {{"a.cpp", "#include \"two/ops.h.inc\"\nint f();"}})));  // the file stayed where it was
     EXPECT(no(check({{"one/a.cpp", "#include \"lib/one/x.h\"\nint f();"}}, {{"two/a.cpp", "#include \"lib/two/x.h\"\nint f();"}})));  // not a generated name
 }
+
+// ---- false alarms of the fourth count
+
+TEST(an_old_header_that_says_where_the_code_went) {
+    const Files before = {{"x.h", "#pragma once\nint f();\n#define A 1"}};
+    auto after = [&](const std::string& old) { return check(before, {{"x.h", "#pragma once\n" + old}, {"new/x.h", "#pragma once\nint f();\n#define A 1"}}); };
+    const Report r = after("#ifndef QUIET\n#warning \"moved to new/x.h\"\n#endif\n#include \"new/x.h\"");
+    EXPECT(yes(r));
+    EXPECT(mentions(r.notes, "With -Werror it stops the build"));
+    EXPECT(yes(after("#pragma message(\"moved\")\n#include \"new/x.h\"")));
+    EXPECT(no(after("#warning \"moved\"")));                                    // nobody finds the code any more
+    EXPECT(no(after("#error \"moved\"\n#include \"new/x.h\"")));
+    EXPECT(no(after("#warning \"moved\"\n#include \"new/x.h\"\nint g();")));
+    EXPECT(no(check({{"x.h", "#pragma once\nint f();"}}, {{"x.h", "#pragma once\n#warning \"old\"\nint f();"}})));
+}
+
+TEST(version_control_ids) {
+    auto id = [](const std::string& rest) { return "__RCSID(\"$SomeOS" + rest + "$\");\n"; };
+    const Files before = {{"a.c", id(": a.c,v 1.5 2020/01/01 12:00:00 me Exp ") + "int g() { return 2; }\nint f() { return 1; }"}};
+    const std::string next = id(": a.c,v 1.6 2020/01/02 12:00:00 me Exp ") + "int g() { return 2; }";
+    const Report r = check(before, {{"a.c", next}, {"b.c", id(": b.c,v 1.1 2020/01/02 12:00:00 me Exp ") + "int f() { return 1; }"}});
+    EXPECT(yes(r));
+    EXPECT(mentions(r.adjusted, "variable __RCSID has another version control id"));
+    EXPECT(mentions(r.adjusted, "it is the version control id of the file"));
+    EXPECT(yes(check(before, {{"a.c", next}, {"b.c", id("") + "int f() { return 1; }"}})));
+    EXPECT(yes(check(before, {{"b.c", id(": b.c,v 1.1 2020/01/02 12:00:00 me Exp ") + "int g() { return 2; }\nint f() { return 1; }"}})));
+    EXPECT(no(check(before, {{"a.c", next + "\nint f() { return 1; }\n" + id(": a.c,v 1.1 x ")}})));  // a second one
+    const auto text = [](const std::string& s) { return Files{{"a.c", "const char t[] = \"" + s + "\";"}}; };
+    EXPECT(yes(check(text("v $Revision: 1.5 $"), text("v $Revision: 1.6 $"))));
+    EXPECT(no(check(text("v $Revision: 1.5 $"), text("w $Revision: 1.6 $"))));
+    EXPECT(no(check(text("$Revision: 1.5 $"), text("$Date: 1.5 $"))));
+    EXPECT(no(check(text("$cost: 5 $"), text("$cost: 6 $"))));
+    EXPECT(no(check(text("$a $b: 5"), text("$a $b: 6"))));
+}
+
+TEST(an_include_written_for_a_bigger_repository) {
+    const Files before = {{"lib/a.cc", "#include \"big/tree/lib/a.h\"\nint f() { return 1; }\nint g() { return 2; }"}, {"lib/b.h", "#pragma once\nint z();"}};
+    auto after = [&](const std::string& name) {
+        return check(before, {{"lib/a.cc", "#include \"big/tree/lib/a.h\"\n#include \"" + name + "\"\nint g() { return 2; }"}, {"lib/b.h", "#pragma once\nint z();\ninline int f() { return 1; }"}});
+    };
+    EXPECT(yes(after("big/tree/lib/b.h")));
+    EXPECT(no(after("big/tree/other/b.h")));
+    EXPECT(no(after("big/tree/xlib/b.h")));
+    EXPECT(rsmo::canMean("../lib/b.h", "src/lib/b.h"));
+    EXPECT(!rsmo::canMean("one/b.h", "b.h"));
+}
+
+TEST(a_main_for_each_program) {
+    const std::string main = "int main(int c, char** v) { return run(c, v); }";
+    const Files before = {{"a_test.cpp", "void f() { g(1); }\nvoid h() { g(2); }\n" + main}};
+    auto after = [&](const std::string& other) { return check(before, {{"a_test.cpp", "void h() { g(2); }\n" + main}, {"b_test.cpp", "void f() { g(1); }\n" + other}}); };
+    EXPECT(yes(after(main)));
+    EXPECT(mentions(after(main).notes, "a program of its own"));
+    EXPECT(no(after("int main(int c, char** v) { return run(v, c); }")));
+    EXPECT(no(after(main + "\nvoid h() { g(2); }")));
+}
+
+TEST(a_header_written_from_a_proto_file) {
+    auto change = [](const std::string& from, const std::string& to) { return check({{"a.cpp", "#include \"" + from + "\"\nint f();"}}, {{"a.cpp", "#include \"" + to + "\"\nint f();"}}); };
+    EXPECT(yes(change("one/x.pb.h", "proto/new/x.pb.h")));
+    EXPECT(yes(change("one/x.grpc.pb.h", "proto/new/x.grpc.pb.h")));
+    EXPECT(no(change("one/x.pb.h", "proto/other/x.pb.h")));   // no such x.proto
+    EXPECT(no(change("one/y.pb.h", "proto/new/x.pb.h")));
+    EXPECT(no(change("one/x.h", "proto/new/x.h")));
+    // new in a file that received code
+    const Files before = {{"a.cpp", "int f() { return 1; }\nint g() { return 2; }"}};
+    auto after = [&](const std::string& name) { return check(before, {{"a.cpp", "int g() { return 2; }"}, {"b.cpp", "#include \"" + name + "\"\nint f() { return 1; }"}}); };
+    const Report r = after("proto/new/x.pb.h");
+    EXPECT(yes(r));
+    EXPECT(mentions(r.notes, "what it brings is not checked"));
+    EXPECT(no(after("proto/new/z.pb.h")));
+}
+
+TEST(code_that_left_its_condition) {
+    const std::string rest = "int g() { return 2; }\n";
+    const Files before = {{"a.c", rest + "#ifdef CONFIG_X\nint f() { return 1; }\n#endif"}};
+    const Report r = check(before, {{"a.c", rest}, {"x.c", "int f() { return 1; }"}});
+    EXPECT(no(r));
+    EXPECT(r.leftConditions.size() == 1);
+    EXPECT(r.leftConditions[0].condition == "#ifdef CONFIG_X");
+    EXPECT(r.leftConditions[0].file == "x.c");
+    EXPECT(r.leftConditions[0].included.empty());
+    const Report header = check(before, {{"a.c", rest + "#ifdef CONFIG_X\n#include \"x.h\"\n#endif"}, {"x.h", "#pragma once\nint f() { return 1; }"}});
+    EXPECT(no(header));
+    EXPECT(header.leftConditions.at(0).included.size() == 1);
+    EXPECT(check(before, {{"a.c", rest + "int f() { return 1; }"}}).leftConditions.empty());                                       // same file
+    EXPECT(check(before, {{"a.c", rest}, {"x.c", "#ifdef CONFIG_Y\nint f() { return 1; }\n#endif"}}).leftConditions.empty());  // another condition
+    const Report inner = check({{"a.c", rest + "#if A\n#if B\nint f() { return 1; }\n#endif\n#endif"}}, {{"a.c", rest}, {"x.c", "#if A\nint f() { return 1; }\n#endif"}});
+    EXPECT(inner.leftConditions.at(0).condition == "#if B");
+}

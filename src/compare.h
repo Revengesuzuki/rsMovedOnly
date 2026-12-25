@@ -43,7 +43,20 @@ struct Report {
     int comments = 0;  // comments that differ between the two sides
     int prefixOnly = 0;  // differences that are only a namespace or class name in front of other names
     int notLookedUp = 0; // differences that are includes the repository had no answer for
+
+    // Code that left an #if behind when it went to another file. The build file may have the condition now.
+    struct LeftCondition {
+        std::string condition;  // the #if lines that are gone
+        std::string file;       // where the code is now
+        int pieces = 0;
+        std::vector<Place> included;  // #include lines for that file that stand under the same #if
+    };
+    std::vector<LeftCondition> leftConditions;
 };
+
+// Whether an #include with this name can mean this file. The name may be longer than the path, when the repository
+// is one directory of a bigger one and its files are written as if they still were there.
+bool canMean(const std::string& name, const std::string& path);
 
 // What the comparison may ask about the files that did not change. Both questions can cost time, so they are asked late.
 struct Repository {

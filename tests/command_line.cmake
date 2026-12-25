@@ -54,7 +54,7 @@ expect(2 "is not a commit" nothing)
 expect(2 "unknown option" first "--output=x")
 expect(2 "usage")
 expect(2 "unknown option" --what first)
-expect(0 "0\\.2\\.0" --version)
+expect(0 "0\\.3\\.0" --version)
 
 # HEAD is behind BASE: the common ancestor counts, unless --direct
 expect(2 "CANNOT TELL" changed moved)
@@ -76,6 +76,20 @@ file(WRITE "${WORK}/two.cpp" "#include <outside/known_h>\nint p() { return 1; }\
 git(add -A)
 git(commit -q -m "unknown include")
 expect(1 "^NO .*outside/known_h" before)
+
+# Code goes to its own file, and the #if around it goes to the build file. Rules of a firmware build are not C.
+file(WRITE "${WORK}/kernel.c" "int k() { return 1; }\n#ifdef CONFIG_X\nint x() { return 2; }\n#endif\n")
+file(WRITE "${WORK}/rules.dsc.inc" "!if x\n")
+git(add -A)
+git(commit -q -m "with a condition")
+git(tag condition)
+file(WRITE "${WORK}/kernel.c" "int k() { return 1; }\n")
+file(WRITE "${WORK}/x.c" "int x() { return 2; }\n")
+file(WRITE "${WORK}/Makefile" "obj-y += kernel.o\nobj-$(CONFIG_X) += x.o\nobj-$(CONFIG_XY) += x.o\n")
+file(WRITE "${WORK}/rules.dsc.inc" "!if y\n")
+git(add -A)
+git(commit -q -m "without it")
+expect(1 "The only difference is code that went to another file and left an #if behind.*x.c is without '#ifdef CONFIG_X'.*Makefile:2: obj-.\\(CONFIG_X\\) .= x.o\n[^ ].*rules.dsc.inc" condition)
 
 # A partial clone gives no answer to that question, and the report says so. This setting is what makes git call it one.
 git(config remote.origin.promisor true)

@@ -31,6 +31,13 @@ bool isSourcePath(const std::string& path);
 // direct: compare the two commits as they are, without going back to their common ancestor.
 Change readChange(const std::string& repo, const std::string& base, const std::string& head, bool direct);
 
+// The lines of a file that contain a word. Nothing when the file is not there.
+struct Line {
+    int number = 0;
+    std::string text;
+};
+std::vector<Line> linesWith(const std::string& repo, const std::string& commit, const std::string& path, const std::string& word);
+
 // Every path of a commit.
 std::vector<std::string> listFiles(const std::string& repo, const std::string& commit);
 

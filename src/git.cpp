@@ -63,7 +63,7 @@ bool isSourcePath(const std::string& path) {
     if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) return false;
     std::string name = path.substr(slash == std::string::npos ? 0 : slash + 1);
     std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c); });
-    if (name == "makefile.inc" || name.ends_with(".mk.inc")) return false;
+    if (name == "makefile.inc" || name.ends_with(".mk.inc") || name.ends_with(".dsc.inc") || name.ends_with(".fdf.inc")) return false;  // files of make and of firmware builds
     return known.count(name.substr(name.rfind('.') + 1)) > 0;
 }
 
@@ -116,6 +116,24 @@ Change readChange(const std::string& repo, const std::string& base, const std::s
         change.sources.push_back(std::move(f));
     }
     return change;
+}
+
+std::vector<Line> linesWith(const std::string& repo, const std::string& commit, const std::string& path, const std::string& word) {
+    const ProcessResult r = runProcess({"git", "-C", repo, "cat-file", "blob", commit + ":" + path}, {}, true);
+    std::vector<Line> found;
+    if (r.status != 0) return found;
+    std::istringstream text(r.out);
+    std::string line;
+    const auto part = [](char c) { return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+    for (int number = 1; std::getline(text, line); ++number)
+        for (size_t at = line.find(word); at != std::string::npos; at = line.find(word, at + 1)) {
+            const size_t end = at + word.size();
+            if ((at > 0 && part(line[at - 1])) || (end < line.size() && part(line[end]))) continue;
+            const size_t from = line.find_first_not_of(" \t"), to = line.find_last_not_of(" \t\r");
+            found.push_back({number, line.substr(from, to - from + 1)});
+            break;
+        }
+    return found;
 }
 
 std::vector<std::string> listFiles(const std::string& repo, const std::string& commit) {
