@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 25 December 2026. The version in `CMakeLists.txt` is 0.1.0.
+Last change to this page: 25 December 2026. The version in `CMakeLists.txt` is 0.1.0, released on the same day in this private repository.
 
 ## Done
 
@@ -14,9 +14,12 @@ Last change to this page: 25 December 2026. The version in `CMakeLists.txt` is 0
 
 ## Next, in this order
 
-1. Release 0.1.0 with a Linux build, after `systems` was green for that commit.
-2. Say in the report when moved code differs only by a namespace in front of a name (4 of 100 in the second round). It stays a no.
-3. A third count on commits from neither round. The two false alarms of the second round are fixed, so its number is too kind now.
+1. Say in the report when moved code differs only by a namespace in front of a name (4 of 100 in the second round). It stays a no.
+2. A third count on commits from neither round. The two false alarms of the second round are fixed, so its number is too kind now.
+
+## How to release
+
+Run `systems` for the commit and wait until it is green. Build with `cmake -S . -B build -DBUILD_TESTING=OFF -DCMAKE_EXE_LINKER_FLAGS=-static`, strip the program, and pack it with `README.md`, `LICENSE` and `NOTICE` as `rsmovedonly-VERSION-linux-x86_64.tar.gz`. Make the tag `vVERSION` on the release page. The README names the tag in the example for the action, so change it there before the release.
 
 ## Dates
 
