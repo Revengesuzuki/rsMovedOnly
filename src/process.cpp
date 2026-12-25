@@ -1,7 +1,7 @@
 // rsMovedOnly - https://github.com/Revengesuzuki/rsMovedOnly
 // Copyright (C) 2026 Revengesuzuki
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "process.h"
+#include "run_process.h"
 
 #include <thread>
 
