@@ -67,6 +67,7 @@ TEST(functions) {
     EXPECT(outline("bool X::operator()(int a) const { return a; }") == "function X::operator()");
     EXPECT(outline("template <> int get<char*>() { return [](int a) { return a; }(1); } int b;") == "function get<char*> | variable b");
     EXPECT(outline("template <class T> requires requires(T t) { t.x; } void f(T) {} int a;") == "function f | variable a");
+    EXPECT(outline("template <> inline A<B<1>> read<A<B<1>>>(P& p) { A<B<1>> x = p; return x; } int a;") == "function read<A<B<1>>> | variable a");
     EXPECT(outline("void f() try { } catch (...) { } int a;") == "function f | variable a");
     EXPECT(outline("X::~X() = default; int a = 1;") == "function X::~X | variable a");
     EXPECT(outline("struct point make(int x) { return {x}; } int a;") == "function make | variable a");

@@ -107,6 +107,14 @@ TEST(into_another_namespace) {
     EXPECT(mentions(r.differences, "from namespace a to namespace b"));
 }
 
+TEST(a_namespace_the_file_already_used) {
+    const Files before = {{"a.cpp", "using namespace n;\nstatic int f(int a) { return a; }\nvoid X::g() { f(1); }\nint h() { return 1; }"}};
+    const Report r = check(before, {{"a.cpp", "using namespace n;\nint h() { return 1; }"}, {"b.h", "#pragma once\nnamespace n { int f(int a); }"}, {"b.cpp", "#include \"b.h\"\nnamespace n {\nint f(int a) { return a; }\nvoid X::g() { f(1); }\n}"}});
+    EXPECT(yes(r));
+    EXPECT(mentions(r.adjusted, "is now written in namespace n"));
+    EXPECT(no(check(before, {{"a.cpp", "using namespace n;\nint h() { return 1; }"}, {"b.cpp", "namespace m {\nstatic int f(int a) { return a; }\nvoid X::g() { f(1); }\n}"}})));
+}
+
 TEST(under_another_condition) {
     const Report r = check({{"a.cpp", "#ifdef WIN\nint f() { return 1; }\n#endif\nint g() { return 2; }"}}, {{"a.cpp", "#ifdef WIN\n#endif\nint f() { return 1; }\nint g() { return 2; }"}});
     EXPECT(no(r));
@@ -157,6 +165,51 @@ TEST(preprocessor_lines) {
 TEST(macro_line_keeps_its_neighbour) {
     EXPECT(no(check({{"a.cpp", "SECTION(fast)\nint a;\nint b;"}}, {{"a.cpp", "int a;\nSECTION(fast)\nint b;"}})));
     EXPECT(yes(check({{"a.cpp", "SECTION(fast)\nint a;\nint b;"}}, {{"a.cpp", "int b;\nSECTION(fast)\nint a;"}})));
+}
+
+// ---- a part of a function becomes a function
+
+namespace {
+const char* const kWhole = "int f(int a) {\n  int sum = 0;\n  for (int i = 0; i < a; ++i) {\n    if (i % 3 == 0) continue;\n    sum += table[i] * weight(i);\n  }\n  report(sum);\n  return sum;\n}";
+const char* const kRest = "int f(int a) {\n  int sum = 0;\n  add_all(a, sum);\n  report(sum);\n  return sum;\n}";
+const char* const kPart = "void add_all(int a, int& sum) {\n  for (int i = 0; i < a; ++i) {\n    if (i % 3 == 0) continue;\n    sum += table[i] * weight(i);\n  }\n}\n";
+}  // namespace
+
+TEST(part_becomes_a_function) {
+    const Report r = check({{"a.cpp", kWhole}}, {{"a.cpp", std::string("#include \"b.h\"\n") + kRest}, {"b.cpp", kPart}, {"b.h", "#pragma once\nvoid add_all(int a, int& sum);"}});
+    EXPECT(no(r));  // f did change
+    EXPECT(r.differences.size() == 2);
+    EXPECT(mentions(r.differences, "function add_all is new, its body is lines 3-6 of function f, nothing changed"));
+    EXPECT(mentions(r.differences, "function f gave away the lines below"));
+    EXPECT(r.differences[0].edits.size() == 1);
+    EXPECT(r.differences[0].edits[0].oldCode.empty());
+    EXPECT(r.differences[0].edits[0].newCode == "add_all(a, sum);");
+    EXPECT(mentions(r.adjusted, "declaration add_all added, it belongs to a function listed above"));
+}
+
+TEST(part_becomes_a_function_with_one_edit) {
+    std::string part = kPart;
+    part.replace(part.find("% 3"), 3, "% 4");
+    const Report r = check({{"a.cpp", kWhole}}, {{"a.cpp", part + kRest}});
+    EXPECT(no(r));
+    EXPECT(!mentions(r.differences, "nothing changed"));
+    bool shown = false;
+    for (const rsmo::Finding& x : r.differences)
+        for (const rsmo::Edit& e : x.edits) shown = shown || (e.oldCode == "3" && e.newCode == "4");
+    EXPECT(shown);
+}
+
+TEST(function_goes_back_into_its_caller) {
+    const Report r = check({{"a.cpp", std::string(kPart) + kRest}}, {{"a.cpp", kWhole}});
+    EXPECT(no(r));
+    EXPECT(mentions(r.differences, "function add_all is gone, its body is now lines 3-6 of function f, nothing changed"));
+}
+
+TEST(an_unrelated_new_function_is_no_part) {
+    const Report r = check({{"a.cpp", kWhole}}, {{"a.cpp", std::string(kRest) + "\nvoid add_all(int a, int& sum) { while (a-- > 0) sum = combine(sum, load(a), store(a), flags, mode); }"}});
+    EXPECT(no(r));
+    EXPECT(mentions(r.differences, "function add_all is new"));
+    EXPECT(!mentions(r.differences, "its body is"));
 }
 
 // ---- things that only look the same
