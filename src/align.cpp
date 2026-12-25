@@ -1,0 +1,166 @@
+// rsMovedOnly - https://github.com/Revengesuzuki/rsMovedOnly
+// Copyright (C) 2026 Revengesuzuki
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "align.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <unordered_map>
+
+namespace rsmo {
+
+namespace {
+
+constexpr size_t kLargest = 25'000'000;  // cells in the alignment table
+constexpr size_t kGram = 5;              // tokens in a row that count as the same code
+constexpr size_t kSmallestPart = 12;     // shorter bodies fit everywhere
+
+std::uint64_t gramAt(const Ids& ids, size_t i) {
+    std::uint64_t h = 1469598103934665603ull;
+    for (size_t k = 0; k < kGram; ++k) h = (h ^ static_cast<std::uint64_t>(ids[i + k])) * 1099511628211ull;
+    return h;
+}
+
+Ids range(const Ids& ids, size_t from, size_t to) {
+    return Ids(ids.begin() + static_cast<std::ptrdiff_t>(from), ids.begin() + static_cast<std::ptrdiff_t>(to));
+}
+
+}  // namespace
+
+std::vector<Run> differences(const Ids& a, const Ids& b) {
+    size_t head = 0;
+    while (head < a.size() && head < b.size() && a[head] == b[head]) ++head;
+    size_t tail = 0;
+    while (tail < a.size() - head && tail < b.size() - head && a[a.size() - 1 - tail] == b[b.size() - 1 - tail]) ++tail;
+    const size_t n = a.size() - head - tail;
+    const size_t m = b.size() - head - tail;
+    std::vector<Run> runs;
+    if (n == 0 && m == 0) return runs;
+    if (n == 0 || m == 0 || n * m > kLargest) {
+        runs.push_back({head, head + n, head, head + m});
+        return runs;
+    }
+    std::vector<int> table((n + 1) * (m + 1), 0);
+    auto cell = [&](size_t i, size_t j) -> int& { return table[i * (m + 1) + j]; };
+    for (size_t i = n; i-- > 0;)
+        for (size_t j = m; j-- > 0;)
+            cell(i, j) = a[head + i] == b[head + j] ? cell(i + 1, j + 1) + 1 : std::max(cell(i + 1, j), cell(i, j + 1));
+    size_t i = 0, j = 0, i0 = 0, j0 = 0;
+    auto flush = [&] {
+        if (i > i0 || j > j0) runs.push_back({head + i0, head + i, head + j0, head + j});
+    };
+    while (i < n || j < m) {
+        if (i < n && j < m && a[head + i] == b[head + j]) {
+            flush();
+            ++i, ++j;
+            i0 = i, j0 = j;
+        } else if (j >= m || (i < n && cell(i + 1, j) >= cell(i, j + 1))) {
+            ++i;
+        } else {
+            ++j;
+        }
+    }
+    flush();
+    return runs;
+}
+
+std::vector<Run> tidy(std::vector<Run> runs) {
+    std::vector<Run> out;
+    for (const Run& r : runs) {
+        if (!out.empty()) {
+            Run& p = out.back();
+            const size_t between = r.a0 - p.a1;
+            const size_t around = std::min((p.a1 - p.a0) + (p.b1 - p.b0), (r.a1 - r.a0) + (r.b1 - r.b0));
+            if (between < 3 && around > between) {
+                p.a1 = r.a1, p.b1 = r.b1;
+                continue;
+            }
+        }
+        out.push_back(r);
+    }
+    return out;
+}
+
+size_t runTokens(const std::vector<Run>& runs) {
+    size_t all = 0;
+    for (const Run& r : runs) all += (r.a1 - r.a0) + (r.b1 - r.b0);
+    return all;
+}
+
+Part findPart(const Ids& big, const Ids& small) {
+    Part part;
+    if (small.size() < kSmallestPart || big.size() < kGram) return part;
+
+    std::unordered_map<std::uint64_t, int> grams;
+    for (size_t j = 0; j + kGram <= small.size(); ++j) ++grams[gramAt(small, j)];
+    std::vector<size_t> hits;
+    for (size_t i = 0; i + kGram <= big.size(); ++i)
+        if (grams.count(gramAt(big, i))) hits.push_back(i);
+    const size_t wanted = std::max<size_t>(4, (small.size() - kGram + 1) * 3 / 10);
+    if (hits.size() < wanted) return part;
+
+    // the stretch of the big list, not much longer than the small one, with the most hits
+    const size_t width = small.size() * 3 / 2 + 20;
+    size_t best = 0, bestCount = 0;
+    for (size_t i = 0, k = 0; i < hits.size(); ++i) {
+        while (k < hits.size() && hits[k] < hits[i] + width) ++k;
+        if (k - i > bestCount) bestCount = k - i, best = i;
+    }
+    if (bestCount < wanted) return part;
+    const size_t slack = 15;
+    size_t from = hits[best] > slack ? hits[best] - slack : 0;
+    size_t to = std::min(big.size(), hits[best + bestCount - 1] + kGram + slack);
+
+    // Cut the slack back. A few equal tokens far away from the rest are chance, not a beginning.
+    std::vector<Run> runs = differences(range(big, from, to), small);
+    const size_t length = to - from;
+    struct Block {
+        size_t a = 0, b = 0, n = 0;
+    };
+    std::vector<Block> blocks;
+    size_t a = 0, b = 0;
+    for (const Run& r : runs) {
+        if (r.a0 > a) blocks.push_back({a, b, r.a0 - a});
+        a = r.a1, b = r.b1;
+    }
+    if (length > a) blocks.push_back({a, b, length - a});
+    if (blocks.empty()) return part;
+    const size_t solid = std::min<size_t>(8, std::max<size_t>(3, small.size() / 4));
+    const auto isSolid = [&](const Block& x) { return x.n >= solid; };
+    size_t lo = static_cast<size_t>(std::find_if(blocks.begin(), blocks.end(), isSolid) - blocks.begin());
+    if (lo == blocks.size()) return part;
+    size_t hi = static_cast<size_t>(blocks.rend() - std::find_if(blocks.rbegin(), blocks.rend(), isSolid)) - 1;
+    // keep the thin blocks outside only where most of the tokens agree
+    for (size_t k = lo, equal = 0; k-- > 0;) {
+        equal += blocks[k].n;
+        if (equal * 10 >= 7 * std::max(blocks[lo].a - blocks[k].a, blocks[lo].b - blocks[k].b)) lo = k, equal = 0;
+    }
+    for (size_t k = hi + 1, equal = 0; k < blocks.size(); ++k) {
+        equal += blocks[k].n;
+        const size_t aEnd = blocks[hi].a + blocks[hi].n, bEnd = blocks[hi].b + blocks[hi].n;
+        if (equal * 10 >= 7 * std::max(blocks[k].a + blocks[k].n - aEnd, blocks[k].b + blocks[k].n - bEnd)) hi = k, equal = 0;
+    }
+    size_t first = blocks[lo].a, last = blocks[hi].a + blocks[hi].n;
+    size_t skipFront = blocks[lo].b, skipBack = blocks[hi].b + blocks[hi].n;
+    runs.erase(std::remove_if(runs.begin(), runs.end(), [&](const Run& r) { return r.a1 <= first && r.b1 <= skipFront; }), runs.end());
+    runs.erase(std::remove_if(runs.begin(), runs.end(), [&](const Run& r) { return r.a0 >= last && r.b0 >= skipBack; }), runs.end());
+    // the alignment may have looked for the outermost tokens too far away
+    while (first > 0 && skipFront > 0 && big[from + first - 1] == small[skipFront - 1]) --first, --skipFront;
+    while (from + last < big.size() && skipBack < small.size() && big[from + last] == small[skipBack]) ++last, ++skipBack;
+    if (skipFront > 0) runs.insert(runs.begin(), {first, first, 0, skipFront});
+    if (skipBack < small.size()) runs.push_back({last, last, skipBack, small.size()});
+    to = from + last;
+    from += first;
+    for (Run& r : runs) r.a0 -= first, r.a1 -= first;
+
+    size_t own = 0;
+    for (const Run& r : runs) own += r.b1 - r.b0;
+    if (own * 10 > small.size() * 4) return part;  // less than 60 % of it came from there
+    part.found = true;
+    part.from = from;
+    part.to = to;
+    part.runs = tidy(std::move(runs));
+    return part;
+}
+
+}  // namespace rsmo

@@ -176,15 +176,15 @@ HeadShape shapeOf(const View& t) {
             continue;
         }
         const size_t after = skipGroup(t, i);
-        const bool named = i > shape.begin && (isWord(t[i - 1]) || t[i - 1] == ">") && !neverAName(t[i - 1]);
+        const bool named = i > shape.begin && (isWord(t[i - 1]) || t[i - 1] == ">" || t[i - 1] == ">>") && !neverAName(t[i - 1]);
         if (named && afterParams(t[after])) {
             HeadShape hit = shape;
             hit.params = i;
             hit.after = after;
             hit.found = true;
             size_t n = i - 1;
-            if (t[n] == ">") {  // f<int>(...)
-                int depth = 1;
+            if (t[n] == ">" || t[n] == ">>") {  // f<int>(...), f<A<int>>(...)
+                int depth = t[n] == ">" ? 1 : 2;
                 while (n > shape.begin && depth > 0) {
                     --n;
                     if (t[n] == ">") ++depth;
@@ -406,7 +406,8 @@ std::string className(const Ids& ids) {
 
 bool plainForwardClass(const Ids& ids) {
     const View t{ids};
-    size_t i = 0;
+    size_t i = skipTemplate(t, 0);
+    if (i > 0 && std::find(ids.begin(), ids.end(), intern("=")) != ids.end()) return false;  // default arguments mean something
     if (t[i] == "enum") ++i;
     if (!classKey(t[i])) return false;
     ++i;
@@ -428,6 +429,12 @@ void describe(Piece& piece) {
             const size_t end = first.find_first_of(" (", 8);
             piece.name = first.substr(8, end == std::string::npos ? end : end - 8);
         }
+        return;
+    }
+    if (first == "using" && t[1] == "namespace") {
+        piece.kind = Kind::Using;
+        piece.name = join(piece.ids);
+        for (size_t i = 2; i < t.size() && t[i] != ";"; ++i) piece.opened += t[i];
         return;
     }
     if (first == "using" || first == "typedef" || first == "namespace") {
@@ -896,8 +903,8 @@ std::string join(const Ids& ids) {
             continue;
         }
         const bool words = i && (isWord(p) || p.back() == '"' || (p[0] >= '0' && p[0] <= '9')) && (isWord(s) || (s[0] >= '0' && s[0] <= '9') || s[0] == '"');
-        const bool spaced = i && (words || p == "," || oneOf(s, {"=", "{", "}", "&&", "||", "==", "!=", "->", "?", "+", "-", "<<", ":"}) ||
-                                  oneOf(p, {"=", "{", "}", "&&", "||", "==", "!=", ";", "?", "+", "<<", ":", ">", "->"}) || (p == ")" && isWord(s)));
+        const bool spaced = i && (words || p == "," || oneOf(s, {"=", "{", "}", "&&", "||", "==", "!=", "?", "+", "-", "<<", ":"}) ||
+                                  oneOf(p, {"=", "{", "}", "&&", "||", "==", "!=", ";", "?", "+", "<<", ":", ">"}) || (p == ")" && isWord(s)));
         if (spaced && s != ";" && s != ")" && s != "," && s != "::" && !(p == ">" && (s == "(" || s == ">")) && p != "::" ) out += ' ';
         out += s;
     }
