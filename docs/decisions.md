@@ -7,25 +7,30 @@ These differences are accepted, and the answer lists each of them:
 
 | Difference | Accepted when |
 |---|---|
-| `static`, `inline`, `extern` in front of a function or variable outside a class | everything else is equal |
+| `static`, `inline`, `extern` in front of a function or variable outside a class, `G_GNUC_INTERNAL` in front of a function | everything else is equal |
 | `Class::` in front of the name, or the same path spelled as a namespace block | the full path is equal |
 | A declaration added or removed | the function is on both sides, with the same types, defaults, `virtual`, `noexcept`, access label and macros. It stands under the same `#if`, or the function itself is defined under the same `#if` on both sides. A new declaration outside a class may leave parameter names out, and one that goes away may have had any names |
-| `class A::B { };` behind `A` for `class B { };` inside it, or the other way round | `class B;` stands in `A` under the same access label |
+| A declaration removed from a `.c` file, however its types are written | the function is in the same file and is still there. In C one name is one function, so a compiler has compared the two |
+| `class A::B { };` behind `A` for `class B { };` inside it, or the other way round | `class B;` stands in `A` under the same access label. A base class from inside `A` may get `A::` in front of it |
 | `f` in the global namespace becomes `N::f`, or the other way round | the file with the short name says `using namespace N;` |
 | Leaving or entering an unnamed namespace | the namespaces around it are equal |
-| An `#include` added | an old file had it, it is a standard header, or it names a file of this change. If it names another file of the repository, or an outside header that some unchanged file includes with the same line, the file has to be new, give or receive code, or have included a file that gave code away. The answer then asks you to look |
+| An `#include` added | an old file had it, it is a standard header, or it names a file of this change. If it names another file of the repository, or an outside header that some unchanged file includes with the same line, the file has to be new, give or receive code, get the declaration of a function that moved, or have included a file that gave code away. The answer then asks you to look |
 | An `#include` removed | code left that file, or the line is still used elsewhere in the change |
 | `class X;` or `template <class T> class X;` added or removed | the old code already used the name, and the line has no default arguments |
-| Another path in an `#include`, also inside a function or an enum | the last part is equal, the new path exists (for `x.pb.h` or `x.grpc.pb.h` it is enough that `x.proto` does, for `x_generated.h` `x.fbs`, for `x.capnp.h` `x.capnp`, for `x.mojom.h` and its relatives `x.mojom`), and the old path is gone or means the same file. For a name that ends in `.inc` it is enough that the repository has neither path and the code went from one file to the other. A build step writes such files, and the answer asks you to look |
+| Another path in an `#include`, also inside a function or an enum | `a//b.h` is `a/b.h`. Otherwise the last part is equal, the new path exists (for `x.pb.h` or `x.grpc.pb.h` it is enough that `x.proto` does, for `x_generated.h` `x.fbs`, for `x.capnp.h` `x.capnp`, for `x.mojom.h` and its relatives `x.mojom`), and the old path is gone or means the same file. For a name that ends in `.inc` it is enough that the repository has neither path and the code went from one file to the other. A build step writes such files, and the answer asks you to look |
 | `using` lines | they are copies of lines that were there, or a source file says `using namespace N;` for code that stood in `N` |
 | A `#define` copied | the file received code, the line and its `#if` are equal, and nothing that was in that file uses the name |
 | A macro line without a semicolon or a `#pragma` copied | it stands before all code of a new file that received code, and an old file had the same line. The answer asks you to look. `#pragma pack` is not accepted. Frames like `QT_BEGIN_NAMESPACE` or `NS_ASSUME_NONNULL_BEGIN` may stand anywhere |
+| `X_DECLARE_Y(a)` added, or `DECLARE_y(a)` | `X_DEFINE_Y(a)` with the same first arguments is on both sides. It is the `extern` line of a macro. The answer asks you to look |
+| `extern "C"` added or removed around a declaration | the repository has no C++ file, or the function is in a `.c` file on both sides. When it is removed, the answer asks you to look, because a C++ file that uses the function would not link |
 | An `extern` line for a variable | the variable is on the other side with the same type |
 | A `#warning` or `#pragma message` in an old header | the header gave its code away and has only includes left. The answer asks you to look, because `-Werror` makes an error of it. `#error` is not accepted |
 | Another version control id, `$Id: ...$` or the same with another word, in a string | everything else is equal. The text between the dollar signs has to look like one that CVS writes. A line with nothing but such an id may also come with a new file and go with an old one |
 | A copy of `main` | it stands in a new source file that received code, and an old file had the same one. The answer asks you to look |
 | Code under `#if 0` changed | always, it is never compiled and counts as a comment |
 | An `#undef` removed | the `#define` went to another file and the old file no longer uses the name. The answer asks you to look |
+| `#pragma mark`, `#pragma region` and `#pragma endregion` | always, they are for an editor and count as comments |
+| `#if 1` around code, or `#ifdef A` when its `#else` has nothing but an `#error` | always. Without `A` nothing was built. The `#error` itself is a line like others and may not come or go |
 | `#ifdef A ... #else` for `#ifndef A`, `#if defined(A)` for `#ifdef A`, other spaces in the condition | always, they are the same condition |
 | `friend` and `static_assert` under another access label | always, access means nothing for them |
 
@@ -44,7 +49,13 @@ An `#include` may name a file with a longer path than the repository has, `big/t
 
 A declaration that moved and has another parameter name now, `f(int)` for `f(int size)`, stays a no when the function itself is not in the change. A new declaration with another name than the function has stays a no too, because the name may be a slip. A compiler reads none of these names, so the report counts such declarations. Names that changed places, `f(int h, int w)` for `f(int w, int h)`, are not counted as such.
 
-In Objective-C, `@interface`, `@implementation` and `@protocol` are scopes like a class. Methods and properties are pieces, and their order means nothing. The instance variables in braces are one piece. A method that goes to another class or category is a no. C code between two methods counts as outside, but a macro line stays with its class, because it may stand for a method. `extern "C"` around a type or a macro means nothing.
+In Objective-C, `@interface`, `@implementation` and `@protocol` are scopes like a class. Methods and properties are pieces, and their order means nothing. The instance variables in braces are one piece. A method that goes to another class is a no. C code between two methods counts as outside, but a macro line stays with its class, because it may stand for a method. `extern "C"` around a type or a macro means nothing, but around a function type it does.
+
+A method may go from the class to a category of it, back, or from one category to another, and a category may get another name. This is how a big Objective-C file is taken apart, and the runtime puts all of them into one class. The answer lists it under "look at these yourself". Two things are left to look at: a linker leaves a category in a static library out unless it is told `-ObjC`, and an unchanged file may have the same method in another category. When the change itself shows two methods with one name in one class, the answer is no, because the loading order decides which one runs. `+load` and `+initialize` stay a no for the same reason. A property may go between the class and its extension `A ()`, but not to a named category, where the compiler makes no variable for it. A category that names a protocol says more than its methods do, so it may not come or go.
+
+An include guard may have includes in front of it and behind it in a header, and it may stand inside an `#ifdef` whose `#else` has only an `#error`.
+
+A macro alone on its line, without brackets, usually belongs to the code after it, like `MY_EXPORT`. When a namespace, an `#include` or the end of the file follows, it stands for itself. If it has `BEGIN`, `END`, `PUSH` or `POP` in its name, a file that received code may get a copy.
 
 A macro line without a semicolon has to stay before the same code. An `#include` or `#define` that came or went in between does not count.
 

@@ -65,6 +65,8 @@ struct Repository {
     std::function<std::vector<std::string>(const std::string& name)> files;
     // Whether some file of the old side has this #include line, for example "#include <a/b.h>". Nothing when nobody can tell.
     std::function<std::optional<bool>(const std::string& directive)> includedBefore;
+    // Whether either side has a C++ source file. Without one, extern "C" means nothing.
+    std::function<bool()> hasCpp;
 };
 
 Report compare(const std::vector<SourceFile>& before, const std::vector<SourceFile>& after, const Repository& repository = {});

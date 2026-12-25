@@ -42,10 +42,11 @@ Key tokenKey(const Piece& p) {
     return key;
 }
 
-// extern "C" around the piece. It means nothing for macros, types and members.
+// extern "C" around the piece. It means nothing for macros, members and types that are no function types.
 std::string languages(const Piece& p) {
     std::string all;
     if (p.inClass() || p.kind == Kind::Enum || p.kind == Kind::Class || p.kind == Kind::ForwardClass || p.kind == Kind::Define) return all;
+    if (p.kind == Kind::Using && std::none_of(p.ids.begin(), p.ids.end(), [](int id) { return textOf(id) == "("; })) return all;  // but a function type has a language
     for (const Scope& scope : p.scopes)
         if (scope.what == Scope::What::Language) all += scope.name + " ";
     return all;
@@ -190,6 +191,7 @@ struct Entity {
     std::map<int, std::string> extras;
     std::set<std::string> conditions;
     std::set<std::string> defined;  // the conditions of the definitions alone
+    bool inC = false;               // defined in a .c file
 
     // The function itself stands under the same #if on both sides, so an #if around a declaration changes nothing.
     bool definedLike(const Entity& other) const {
@@ -269,6 +271,8 @@ public:
 
         findHomes();
         matchExact();
+        matchLanguages();
+        matchCategories();
         matchFunctions();
         matchVariables();
         matchVersionIds();
@@ -421,6 +425,102 @@ private:
               });
     }
 
+    // extern "C" came or went, in a repository that has no C++ or around the declaration of a function in a .c file.
+    // A C++ file that still used it without extern "C" would not link.
+    void matchLanguages() {
+        std::set<std::string> was, now;  // functions in .c files, where one name is one function
+        for (const bool isNew : {false, true})
+            for (const Ref& r : (isNew ? new_ : old_).refs)
+                if (r.piece->kind == Kind::Function && r.piece->file.ends_with(".c")) (isNew ? now : was).insert(r.piece->name);
+        match([&](const Piece& p) { return preprocessor(p) ? Key() : p.spaces() + (p.unnamedSpace() ? "u\n" : "\n") + p.classes() + "\n" + p.access() + "\n" + p.condition + "\n" + tokenKey(p); },
+              [&](Ref& a, Ref& b) {
+                  const bool inC = a.piece->kind == Kind::Declaration && was.count(a.piece->name) && now.count(a.piece->name);
+                  if (!inC && !onlyC()) {
+                      a.partner = b.partner = -1;
+                      return;
+                  }
+                  if (a.piece->file != b.piece->file) ++out_.moved;
+                  const bool leaves = languages(*b.piece).empty();
+                  (leaves ? out_.notes : out_.adjusted).push_back({label(*b.piece) + (leaves ? " left" : " is now inside") + " extern \"C\", which means nothing for C" + (inC ? " and its function is in a .c file" : ""), placeOf(a), placeOf(b), {}});
+              });
+    }
+
+    bool onlyC() {
+        if (!onlyC_) onlyC_ = repository_.hasCpp && !repository_.hasCpp();
+        return *onlyC_;
+    }
+
+    // "@implementation A (B)" is { "@implementation", "A", "(B)" }
+    struct ObjectiveC {
+        std::string kind, name, category;
+    };
+    static ObjectiveC objectiveC(const std::string& scope) {
+        const size_t a = scope.find(' ');
+        if (scope[0] != '@' || a == std::string::npos) return {};
+        const size_t b = scope.find(' ', a + 1);
+        return {scope.substr(0, a), scope.substr(a + 1, b == std::string::npos ? b : b - a - 1), b == std::string::npos ? std::string() : scope.substr(b + 1)};
+    }
+
+    // A method that went to another category of its class. The runtime puts them all into one class.
+    void matchCategories() {
+        const auto method = [](const Piece& p) {
+            if (!p.inClass()) return false;
+            const std::string& first = textOf(p.ids[0]);
+            return (first == "-" || first == "+") && p.name != "+load" && p.name != "+initialize";
+        };
+        // Two categories with the same method: which one runs depends on the order of loading.
+        std::map<std::string, int> bodies[2];
+        const auto known = [](const Piece& p) { return objectiveC(p.classes()).name + "\n" + p.name; };
+        for (const bool isNew : {false, true})
+            for (const Ref& r : (isNew ? new_ : old_).refs)
+                if (r.piece->kind == Kind::Function && r.piece->inClass()) ++bodies[isNew][known(*r.piece)];
+        struct Change {
+            int count = 0;
+            Finding first;
+        };
+        std::map<std::pair<std::string, std::string>, Change> changes;
+        match(
+            [&](const Piece& p) -> Key {
+                const ObjectiveC at = objectiveC(p.classes());
+                if (at.kind != "@implementation" && at.kind != "@interface") return {};
+                const bool property = textOf(p.ids[0]) == "@property" && (at.category.empty() || at.category == "()");  // in a category it has no variable
+                if (!method(p) && !property) return {};
+                return at.kind + at.name + "\n" + p.condition + "\n" + tokenKey(p);
+            },
+            [&](Ref& a, Ref& b) {
+                if (a.piece->kind == Kind::Function && (bodies[0][known(*a.piece)] > 1 || bodies[1][known(*b.piece)] > 1)) {
+                    a.partner = b.partner = -1;
+                    return;
+                }
+                if (a.piece->file != b.piece->file) ++out_.moved;
+                Change& change = changes[{a.piece->classes(), b.piece->classes()}];
+                if (++change.count == 1) change.first = {label(*a.piece), placeOf(a), placeOf(b), {}};
+            });
+        std::set<std::pair<std::string, std::string>> left, entered;  // class and category
+        const auto shell = [](const std::string& scope) {
+            const ObjectiveC at = objectiveC(scope);
+            return std::pair(at.name, at.category);
+        };
+        for (auto& [names, change] : changes) {
+            left.insert(shell(names.first));
+            entered.insert(shell(names.second));
+            Finding x = std::move(change.first);
+            if (change.count > 1) x.title += " and " + std::to_string(change.count - 1) + " more";
+            x.title += (change.count > 1 ? " are now in " : " is now in ") + names.second + ", the class is the same";
+            (names.second[2] == 'm' ? out_.notes : out_.adjusted).push_back(std::move(x));
+        }
+        // The empty shell of such a category. With a protocol behind its name it says more than that.
+        for (const bool isNew : {false, true})
+            for (Ref& r : (isNew ? new_ : old_).refs) {
+                const Piece& p = *r.piece;
+                if (r.partner != -1 || p.kind != Kind::Class || objectiveC(p.name).category.empty() || !(isNew ? entered : left).count(shell(p.name)) || hasWord(p, "<")) continue;
+                r.partner = kExplained;
+                Finding x{p.name + (isNew ? " added" : " removed"), {}, {}, {}};
+                (isNew ? x.newAt : x.oldAt) = placeOf(r);
+                out_.adjusted.push_back(std::move(x));
+            }
+    }
+
     void matchFunctions() {
         match(
             [&](const Piece& p) -> Key {
@@ -454,12 +554,20 @@ private:
             [&](const Piece& p) -> Key {
                 if (p.kind != Kind::Class || path(p).find("::") == std::string::npos) return {};
                 Key key = p.condition + "\n" + p.spaces() + "\n" + path(p) + "\n";
+                const std::string own = path(p);
+                const std::string outer = own.substr(0, own.rfind("::") + 2);
                 Ids ids;
                 bool head = true;
                 for (size_t i = 0; i < p.ids.size(); ++i) {
                     if (textOf(p.ids[i]) == ":" || textOf(p.ids[i]) == "{") head = false;
+                    if (!head) {  // : public A::Base   is   : public Base   inside A
+                        std::string spelled;
+                        size_t k = i;
+                        while (spelled.size() < outer.size() && k < p.ids.size() && (i == 0 || textOf(p.ids[i - 1]) != "::")) spelled += textOf(p.ids[k++]);
+                        if (spelled == outer) i = k;
+                    }
                     if (head && i + 1 < p.ids.size() && textOf(p.ids[i + 1]) == "::") ++i;
-                    else ids.push_back(p.ids[i]);
+                    else if (i < p.ids.size()) ids.push_back(p.ids[i]);
                 }
                 append(key, ids);
                 return key;
@@ -588,7 +696,7 @@ private:
         return crowd;
     }
 
-    Entities entitiesOf(const Side& side) const {
+    Entities entitiesOf(const Side& side) {
         Entities all;
         for (const Ref& ref : side.refs) {
             if (!isFunction(*ref.piece)) continue;
@@ -597,9 +705,10 @@ private:
             auto extra = [&](const std::string& text) { e.extras[intern(text)] = text; };
             e.extras.insert(p.head.extras.begin(), p.head.extras.end());
             if (p.inClass()) extra("access " + p.access());
-            if (languages(p).find("\"C\"") != std::string::npos) extra("extern \"C\"");
+            if (languages(p).find("\"C\"") != std::string::npos && !onlyC()) extra("extern \"C\"");
             e.conditions.insert(p.condition);
             if (p.kind == Kind::Function) e.defined.insert(p.condition);
+            if (p.kind == Kind::Function && p.file.ends_with(".c")) e.inC = true;
         }
         return all;
     }
@@ -617,7 +726,9 @@ private:
             auto other = theirs.find(key);
             if (other == theirs.end()) return;  // stays a leftover
             const Entity& oldE = isNew ? other->second : mine.at(key);
-            const Entity& newE = isNew ? mine.at(key) : other->second;
+            Entity newE = isNew ? mine.at(key) : other->second;
+            // A function in a .c file got its line in a header that C++ may include too.
+            if (oldE.inC && newE.inC && !oldE.extras.count(intern("extern \"C\""))) newE.extras.erase(intern("extern \"C\""));
             if (oldE.extras != newE.extras && reported.insert(key).second) {
                 auto say = [&](const std::string& what) {
                     out_.differences.push_back({label(p) + what, isNew ? Place() : placeOf(ref), isNew ? placeOf(ref) : Place(), {}});
@@ -663,6 +774,11 @@ private:
             for (Ref& ref : (isNew ? new_ : old_).refs) {
                 const Piece& p = *ref.piece;
                 if (ref.partner != -1 || p.kind != Kind::Declaration || !isFunction(p) || p.inClass() || (isNew ? newCrowd : oldCrowd).at(crowdKey(p)) > 1) continue;
+                if (!isNew && writtenTwice(p)) {
+                    ref.partner = kExplained;
+                    out_.adjusted.push_back({label(p) + " removed, the function in the same file is enough", placeOf(ref), {}, {}});
+                    continue;
+                }
                 const auto theirs = functions[!isNew].find(nameOf(p));
                 if (theirs == functions[!isNew].end()) continue;
                 std::set<std::string> known;  // defaults, macros and the like that the function had on the other side
@@ -684,6 +800,19 @@ private:
                 (isNew ? x.newAt : x.oldAt) = placeOf(ref);
                 out_.adjusted.push_back(std::move(x));
             }
+    }
+
+    // One name is one function in C. A compiler has compared this line with the function in the same .c file, however both are written.
+    bool writtenTwice(const Piece& p) const {
+        if (!p.file.ends_with(".c") || !p.scopes.empty()) return false;
+        const auto body = [&](const Side& side, bool sameFile) {
+            return std::any_of(side.refs.begin(), side.refs.end(), [&](const Ref& r) {
+                const Piece& q = *r.piece;
+                const auto has = [&](const auto& extra) { return q.head.extras.count(extra.first) > 0; };
+                return q.kind == Kind::Function && q.head.name == p.head.name && (!sameFile || q.file == p.file) && std::all_of(p.head.extras.begin(), p.head.extras.end(), has);
+            });
+        };
+        return body(old_, true) && body(new_, false);
     }
 
     static bool headChanged(const Ref& ref, const Side& other) {
@@ -759,7 +888,10 @@ private:
             sources[r.piece->file].insert(was.file);
             homes[r.piece->file].insert(was.spaces());
         }
-        auto concerned = [&](const std::string& file) { return gotCode.count(file) || lostCode.count(file) || !find(before_, file) || includesOneOf(file, lostCode); };
+        std::unordered_set<std::string> gotLine;  // only a declaration of a function that is on both sides
+        for (const Ref& r : new_.refs)
+            if (r.partner == kExplained && r.piece->kind == Kind::Declaration) gotLine.insert(r.piece->file);
+        auto concerned = [&](const std::string& file) { return gotCode.count(file) || gotLine.count(file) || lostCode.count(file) || !find(before_, file) || includesOneOf(file, lostCode); };
 
         const Crowd oldCrowd = crowdOf(old_), newCrowd = crowdOf(new_);
         auto accept = [&](Ref& ref, bool isNew) {
@@ -809,7 +941,11 @@ private:
                 out_.notes.push_back({label(p) + " is new in a header that only includes others now. With -Werror it stops the build", {}, placeOf(r), {}});
             }
             if (gotCode.count(p.file) && p.kind == Kind::MacroLine && p.alone && oldSoft.count(tokenKey(p))) accept(r, true);
-            if (gotCode.count(p.file) && !find(before_, p.file) && startsFile(p, newCrowd)) {
+            if (declares(p) && newCrowd.at(crowdKey(p)) == 1) {
+                r.partner = kExplained;
+                out_.notes.push_back({label(p) + " is new, and the line that defines it is on both sides", {}, placeOf(r), {}});
+            }
+            if (r.partner == -1 && gotCode.count(p.file) && !find(before_, p.file) && startsFile(p, newCrowd)) {
                 r.partner = kExplained;
                 out_.notes.push_back({label(p) + " is copied to the top of a new file", {}, placeOf(r), {}});
             }
@@ -833,8 +969,28 @@ private:
             if (p.kind == Kind::Include && (lostCode.count(p.file) || newSoft.count(tokenKey(p)) || knownInclude(p))) accept(r, false);
             if (p.kind == Kind::Using && newSoft.count(tokenKey(p))) accept(r, false);
             if (p.kind == Kind::Directive && p.name.rfind("#undef ", 0) == 0) undefLeft(r);
+            if (p.kind == Kind::MacroLine && p.alone && !find(after_, p.file) && newSoft.count(tokenKey(p))) accept(r, false);
             if (p.kind == Kind::Variable && hasWord(p, "extern") && !hasWord(p, "=") && newVars.count(variableDeclKey(p))) accept(r, false);
         }
+    }
+
+    // DECLARE_X(a) when DEFINE_X(a) or DEFINE_X(a, b) stands on both sides. It is an extern line in a macro.
+    bool declares(const Piece& p) const {
+        const std::string& word = textOf(p.ids[0]);
+        const size_t at = word.find("DECLARE");
+        if (at == std::string::npos || p.inClass() || (at > 0 && word[at - 1] != '_') || (at + 7 < word.size() && word[at + 7] != '_') || p.ids.size() < 4 || textOf(p.ids[1]) != "(") return false;
+        const int defines = intern(word.substr(0, at) + "DEFINE" + word.substr(at + 7));
+        size_t end = p.ids.size() - 1;
+        if (textOf(p.ids[end]) == ";") --end;
+        if (textOf(p.ids[end]) != ")") return false;
+        const auto on = [&](const Side& side) {
+            return std::any_of(side.refs.begin(), side.refs.end(), [&](const Ref& r) {
+                const Ids& ids = r.piece->ids;
+                return ids[0] == defines && ids.size() > end && std::equal(p.ids.begin() + 1, p.ids.begin() + static_cast<std::ptrdiff_t>(end), ids.begin() + 1) &&
+                       (textOf(ids[end]) == "," || textOf(ids[end]) == ")");
+            });
+        };
+        return on(old_) && on(new_);
     }
 
     // #warning "this header has moved" in an old header that has nothing left but includes.
@@ -1499,6 +1655,7 @@ private:
     std::map<const SourceFile*, std::vector<std::string>> opened_;
     std::unordered_map<const Piece*, std::string> homes_;
     std::map<std::pair<std::string, std::string>, SpaceChange> namespaceChanges_;
+    std::optional<bool> onlyC_;
     std::set<int> told_;  // changed functions that splitFunctions already reported
     Report out_;
 };

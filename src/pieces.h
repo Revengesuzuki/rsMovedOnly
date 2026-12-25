@@ -41,7 +41,7 @@ struct Head {
     std::map<int, std::string> extras; // see addExtra in pieces.cpp
     Ids trail;       // const, noexcept, -> type
     Ids rest;        // constructor initializers and the body
-    std::vector<std::string> linkage;  // static, inline, extern
+    std::vector<std::string> linkage;  // static, inline, extern, G_GNUC_INTERNAL
 };
 
 struct Scope {

@@ -32,7 +32,7 @@ bool mentions(const std::vector<rsmo::Finding>& list, const std::string& text) {
     return false;
 }
 
-rsmo::Report check(const Files& before, const Files& after) {
+rsmo::Report check(const Files& before, const Files& after, bool onlyC) {
     std::vector<rsmo::SourceFile> a, b;
     for (const auto& [path, text] : before) a.push_back(rsmo::readSource(path, text));
     for (const auto& [path, text] : after) b.push_back(rsmo::readSource(path, text));
@@ -50,6 +50,7 @@ rsmo::Report check(const Files& before, const Files& after) {
         if (directive == "#include <outside/unknown.h>") return std::nullopt;
         return directive == "#include <outside/known.h>";
     };
+    repository.hasCpp = [&] { return !onlyC; };
     return rsmo::compare(a, b, repository);
 }
 

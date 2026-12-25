@@ -601,3 +601,163 @@ TEST(a_macro_line_before_an_include) {
     EXPECT(yes(check({{"a.c", line + "#include \"a.h\"\n#include <vector>\n" + rest + "int f() { return 1; }"}, {"b.c", "int b;"}}, {{"a.c", line + "#include <vector>\n" + rest}, {"b.c", "int b;\nint f() { return 1; }"}})));
     EXPECT(no(check({{"a.c", "A_LINE(1)\n#include <vector>\n" + rest + "int f() { return 1; }"}}, {{"a.c", "A_LINE(1)\n#include <map>\nint f() { return 1; }\n" + rest}})));
 }
+
+// ---- false alarms of the sixth count
+
+TEST(a_guard_that_is_not_the_first_line) {
+    const std::string f = "int f();\n", g = "int g();\n";
+    const auto moved = [&](const std::string& top, const std::string& end) {
+        return check({{"a.h", top + f + g + end}, {"b.h", "#pragma once\nint h();"}}, {{"a.h", top + g + end}, {"b.h", "#pragma once\nint h();\n" + f}});
+    };
+    const std::string guard = "#ifndef A_H\n#define A_H\n";
+    EXPECT(yes(moved("#include <x.h>\n" + guard, "#endif\n#include <y.h>\n")));
+    EXPECT(yes(moved("#ifdef BIG_H\n" + guard, "#endif\n#else\n#error \"use big.h\"\n#endif\n")));
+    EXPECT(no(moved("#ifndef A_H\n#define B_H\n", "#endif\n")));
+    EXPECT(no(moved(guard, "#endif\nint z;\n")));
+    EXPECT(no(moved("#ifdef BIG_H\n" + guard, "#endif\n#else\nint z;\n#endif\n")));
+    // in a source file it is no include guard
+    EXPECT(no(check({{"a.c", "#include <x.h>\n" + guard + "int f() { return 1; }\n#endif"}, {"b.c", "int b;"}}, {{"a.c", "#include <x.h>\n" + guard + "#endif"}, {"b.c", "int b;\nint f() { return 1; }"}})));
+}
+
+TEST(conditions_that_are_always_true) {
+    const std::string f = "int f() { return 1; }\n";
+    const auto now = [&](const std::string& code) { return check({{"a.c", f + "int a;"}}, {{"a.c", "int a;\n" + code}}); };
+    EXPECT(yes(now("#if 1\n" + f + "#endif")));
+    EXPECT(yes(now("#if 1\n" + f + "#else\n#endif")));
+    EXPECT(no(now("#if 1\n#else\n" + f + "#endif")));
+    EXPECT(no(now("#if 2\n" + f + "#endif")));
+    // without A nothing was built before either
+    const auto was = [&](const std::string& code) { return check({{"a.c", code + "int a;"}, {"b.c", "int b;"}}, {{"a.c", "#ifdef A\n#else\n#error \"no A\"\n#endif\nint a;"}, {"b.c", "int b;\n" + f}}); };
+    EXPECT(yes(check({{"a.c", "#ifdef A\n" + f + "#else\n#error \"no A\"\n#endif\nint a;"}}, {{"a.c", "int a;\n" + f + "#ifdef A\n#else\n#error \"no A\"\n#endif"}})));
+    EXPECT(yes(was("#ifdef A\n" + f + "#else\n#error \"no A\"\n#endif\n")));
+    EXPECT(no(was("#ifdef A\n" + f + "#else\nint c;\n#endif\n")));
+    EXPECT(no(was("#ifdef A\n" + f + "#elif B\nint c;\n#else\n#error \"no A\"\n#endif\n")));
+}
+
+TEST(lines_for_an_editor) {
+    EXPECT(yes(check({{"a.c", "#pragma mark - One\nint f() { return 1; }"}}, {{"a.c", "int f() { return 1; }\n#pragma mark Two\n#pragma region x\n#pragma endregion"}})));
+    EXPECT(no(check({{"a.c", "int f() { return 1; }"}}, {{"a.c", "int f() { return 1; }\n#pragma marker"}})));
+}
+
+TEST(two_slashes_in_an_include) {
+    EXPECT(yes(check({{"a.c", "#include \"dir//a.h\"\nint a;"}}, {{"a.c", "#include \"dir/a.h\"\nint a;"}})));
+    EXPECT(no(check({{"a.c", "#include \"dir//gone.h\"\nint a;"}}, {{"a.c", "#include \"dir/gonn.h\"\nint a;"}})));
+}
+
+TEST(a_macro_that_frames_a_namespace) {
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n";
+    const std::string top = "#include <x.h>\nMY_SECTION_BEGIN\nnamespace n {\n", end = "}\nMY_SECTION_END\n";
+    const auto moved = [&](const std::string& code) { return check({{"a.cc", top + f + g + end}, {"b.cc", top + "int h;\n" + end}}, {{"a.cc", top + g + end}, {"b.cc", top + "int h;\n" + code + end}}); };
+    EXPECT(yes(moved(f)));
+    EXPECT(no(moved("int f() { return 3; }\n")));
+    EXPECT(yes(check({{"a.cc", top + f + g + end}}, {{"a.cc", top + g + end}, {"b.cc", top + f + end}})));
+    // before a function it may belong to the function
+    EXPECT(no(check({{"a.cc", "MY_EXPORT\n" + f + g}}, {{"a.cc", "MY_EXPORT\n" + g + f}})));
+}
+
+TEST(tests_that_end_in_a_macro) {
+    const std::string one = "START_TEST(one)\n{\n  a();\n}\nEND_TEST\n", help = "static int help(int x)\n{\n  return x;\n}\n";
+    EXPECT(yes(check({{"a.c", one + help}}, {{"a.c", help + one}})));
+    EXPECT(no(check({{"a.c", one + help}}, {{"a.c", help + "START_TEST(one)\n{\n  a();\n}\n"}})));
+}
+
+TEST(extern_c_where_nothing_is_cpp) {
+    const std::string open = "#pragma once\nextern \"C\" {\nint g();\n", close = "}\n";
+    const auto change = [&](bool leaves, bool onlyC) {
+        const Files plain = {{"a.h", "#pragma once\nint h();\nint f();\n"}, {"b.h", open + close}}, inside = {{"a.h", "#pragma once\nint h();\n"}, {"b.h", open + "int f();\n" + close}};
+        return leaves ? check(inside, plain, onlyC) : check(plain, inside, onlyC);
+    };
+    EXPECT(yes(change(true, true)));
+    EXPECT(mentions(change(true, true).notes, "left extern \"C\""));
+    EXPECT(yes(change(false, true)));
+    EXPECT(no(change(true, false)));
+    EXPECT(no(change(false, false)));
+    // a static function of a .c file gets a line in such a header
+    const auto shared = [&](const std::string& end) {
+        return check({{"a" + end, "static int f() { return 1; }\nint a;"}, {"b.h", open + close}}, {{"a" + end, "int a;"}, {"b" + end, "#include \"b.h\"\nint f() { return 1; }"}, {"b.h", open + "int f();\n" + close}});
+    };
+    EXPECT(yes(shared(".c")));
+    EXPECT(no(shared(".cpp")));
+    // and the line leaves it, while the function stays in its .c file
+    const auto left = [&](const std::string& end) {
+        const std::string body = "int f() { return 1; }\nint a;";
+        return check({{"a" + end, body}, {"b.h", open + "MY_API\nint f();\n" + close}, {"c.h", "#pragma once\nint h();\n"}}, {{"a" + end, body}, {"b.h", open + close}, {"c.h", "#pragma once\nint h();\nMY_API\nint f();"}});
+    };
+    EXPECT(yes(left(".c")) && mentions(left(".c").notes, "left extern \"C\""));
+    EXPECT(no(left(".cpp")));
+    EXPECT(yes(check({{"a.h", "#pragma once\nint h();\ntypedef int num;"}, {"b.h", open + close}}, {{"a.h", "#pragma once\nint h();"}, {"b.h", open + "typedef int num;\n" + close}})));
+}
+
+TEST(a_forward_declaration_in_c) {
+    const std::string body = "static int f(struct big *b, int n)\n{\n  return n;\n}\n", user = "int g(big_t *b) { return f(b, 1); }\n";
+    const auto change = [&](const std::string& line, const std::string& end) { return check({{"a" + end, line + user + body}}, {{"a" + end, body + user}}); };
+    EXPECT(yes(change("static int f(big_t *, int);\n", ".c")));
+    EXPECT(no(change("static int f(big_t *, int);\n", ".cpp")));  // may be another function there
+    EXPECT(no(change("static int f(big_t *, int) __attribute__((noreturn));\n", ".c")));
+    EXPECT(no(change("static int e(big_t *, int);\n", ".c")));
+    EXPECT(no(check({{"a.c", body + user}}, {{"a.c", "static int f(big_t *, int);\n" + user + body}})));  // a new line is something to read
+}
+
+TEST(a_declaring_macro_for_a_defining_one) {
+    const auto change = [](const std::string& line) {
+        return check({{"a.cpp", "LOG_DEFINE(One)\nint g() { return 2; }\nint f() { return 1; }"}}, {{"a.cpp", "LOG_DEFINE(One)\nint g() { return 2; }"}, {"b.cpp", line + "\nint f() { return 1; }"}});
+    };
+    EXPECT(yes(change("LOG_DECLARE(One)")));
+    EXPECT(mentions(change("LOG_DECLARE(One)").notes, "the line that defines it is on both sides"));
+    EXPECT(no(change("LOG_DECLARE(Two)")));
+    EXPECT(no(change("LOG_PRINT(One)")));
+    EXPECT(yes(check({{"a.cc", "DEFINE_int32(n, 3, \"text\");\nint f() { return FLAGS_n; }\nint g;"}}, {{"a.cc", "DEFINE_int32(n, 3, \"text\");\nint g;"}, {"b.cc", "DECLARE_int32(n);\nint f() { return FLAGS_n; }"}})));
+}
+
+TEST(a_nested_class_with_a_base_from_its_class) {
+    const std::string members = " {\n  int x;\n};";
+    const auto change = [&](const std::string& now) {
+        return check({{"a.h", "#pragma once\nclass A {\npublic:\n  class Base;\n  class B : public Base, public Shared<B>" + members + "\n};"}}, {{"a.h", "#pragma once\nclass A {\npublic:\n  class Base;\n  class B;\n};\n" + now + members}});
+    };
+    EXPECT(yes(change("class A::B : public A::Base, public Shared<A::B>")));
+    EXPECT(no(change("class A::B : public C::Base, public Shared<A::B>")));
+    EXPECT(no(change("class A::B : public N::A::Base, public Shared<A::B>")));
+}
+
+TEST(a_function_that_only_its_library_sees) {
+    const auto change = [](const std::string& word) {
+        return check({{"a.c", "static int f(int a) { return a; }\nint g() { return 2; }"}}, {{"a.c", "int g() { return 2; }"}, {"b.c", "#include \"b.h\"\nint f(int a) { return a; }"}, {"b.h", "#pragma once\n" + word + "int f(int a);"}});
+    };
+    EXPECT(yes(change("G_GNUC_INTERNAL\n")));
+    EXPECT(no(change("G_GNUC_NORETURN\n")));
+}
+
+TEST(an_include_for_a_new_declaration) {
+    const Files before = {{"a.c", "static int f(int a) { return a; }"}, {"b.c", "int b;"}, {"b.h", "#pragma once\nint g();"}};
+    const auto after = [&](const std::string& include, const std::string& line) { return check(before, {{"a.c", ""}, {"b.c", "int b;\nint f(int a) { return a; }"}, {"b.h", "#pragma once\n" + include + "\nint g();\n" + line}}); };
+    EXPECT(yes(after("#include <outside/known.h>", "int f(int a);")));
+    EXPECT(no(after("#include <outside/new.h>", "int f(int a);")));
+    EXPECT(no(after("#include <outside/known.h>", "")));
+}
+
+// ---- methods and categories
+
+TEST(a_method_in_another_category) {
+    const std::string f = "- (void)f { [self g]; }\n", g = "- (void)g { h(1); }\n", end = "@end\n", a = "@implementation A\n", b = "@implementation A (B)\n";
+    const Report r = check({{"a.m", a + f + g + end}}, {{"a.m", a + g + end}, {"b.m", b + f + end}});
+    EXPECT(yes(r));
+    EXPECT(mentions(r.notes, "function -f of @implementation A is now in @implementation A (B), the class is the same"));
+    EXPECT(mentions(r.adjusted, "@implementation A (B) added"));
+    EXPECT(yes(check({{"a.m", a + g + end}, {"b.m", b + f + end}}, {{"a.m", a + f + g + end}})));
+    EXPECT(yes(check({{"a.m", b + f + g + end}}, {{"a.m", "@implementation A (C)\n" + f + g + end}})));
+    EXPECT(yes(check({{"a.h", "@interface A : O\n- (void)f;\n- (void)g;\n@end"}}, {{"a.h", "@interface A : O\n- (void)g;\n@end\n@interface A (B)\n- (void)f;\n@end"}})));
+    EXPECT(yes(check({{"a.m", a + "- (void)f;\n{ [self g]; }\n" + g + end}}, {{"a.m", a + g + end + b + "- (void)f;\n{ [self g]; }\n" + end}})));
+    // no, because there is more to it
+    EXPECT(no(check({{"a.m", a + f + g + end}}, {{"a.m", a + g + end}, {"b.m", "@implementation C (B)\n" + f + end}})));
+    EXPECT(no(check({{"a.m", a + f + g + end}}, {{"a.m", a + g + end}, {"b.m", b + "- (void)f { [self h]; }\n" + end}})));
+    EXPECT(no(check({{"a.m", a + f + g + end}}, {{"a.m", a + g + end}, {"b.m", "#if X\n" + b + f + end + "#endif"}})));
+    EXPECT(no(check({{"a.m", a + f + g + end + "@implementation A (C)\n" + f + end}}, {{"a.m", a + g + end + "@implementation A (C)\n" + f + end}, {"b.m", b + f + end}})));  // two of them, and one wins
+    EXPECT(no(check({{"a.m", a + "+ (void)load { x(); }\n" + g + end}}, {{"a.m", a + g + end + b + "+ (void)load { x(); }\n" + end}})));
+    EXPECT(no(check({{"a.h", "@interface A : O\n- (void)f;\n@end"}}, {{"a.h", "@interface A : O\n@end\n@interface A (B) <P>\n- (void)f;\n@end"}})));
+}
+
+TEST(a_property_in_another_category) {
+    const std::string p = "@property int x;\n", end = "@end\n";
+    EXPECT(yes(check({{"a.h", "@interface A : O\n" + end}, {"a.m", "@interface A ()\n" + p + end}}, {{"a.h", "@interface A : O\n" + p + end}, {"a.m", ""}})));
+    EXPECT(no(check({{"a.h", "@interface A : O\n" + p + end}}, {{"a.h", "@interface A : O\n" + end + "@interface A (B)\n" + p + end}})));
+}
