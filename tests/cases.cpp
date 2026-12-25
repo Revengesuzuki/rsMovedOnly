@@ -886,3 +886,26 @@ TEST(an_error_line_with_the_name_of_the_header) {
     EXPECT(no(after("#ifndef NEW_INL_H\n#define NEW_INL_H\n" + f + "#endif\n")));
     EXPECT(no(check({{"old.h", old}, {"new_inl.h", "int x;"}}, {{"new_inl.h", header("NEW_INL_H", "NEW_INSIDE", "new_inl.h") + "int x;"}})));  // it was there before
 }
+
+// ---- whole pull requests and code that left its #if
+
+TEST(headers_that_qapi_writes) {
+    const std::string f = "int f(void) { return 1; }\n", g = "int g(void) { return 2; }\n";
+    const auto after = [&](const std::string& name) { return check({{"a.c", "#include \"qapi/qapi-commands-misc.h\"\n" + f + g}}, {{"a.c", g}, {"b.c", "#include \"qapi/" + name + "\"\n" + f}}); };
+    EXPECT(yes(after("qapi-commands-dump.h")));
+    EXPECT(yes(after("qapi-types-dump.h")));
+    EXPECT(no(after("qapi-commands-dumps.h")));
+    EXPECT(no(after("qapi-other-dump.h")));
+}
+
+TEST(who_includes_a_header_without_its_if) {
+    const std::string f = "int f(void);\n", g = "int g(void);\n";
+    const Report r = check({{"a.h", "#pragma once\n" + g + "#ifdef X\n" + f + "#endif"}, {"a.c", "#include \"a.h\""}, {"c.c", "#include \"a.h\""}},
+                           {{"a.h", "#pragma once\n" + g}, {"b.h", "#pragma once\n" + f}, {"a.c", "#include \"a.h\"\n#ifdef X\n#include \"b.h\"\n#endif"}, {"c.c", "#include \"b.h\""}});
+    EXPECT(no(r));
+    EXPECT(r.leftConditions.size() == 1);
+    EXPECT(r.leftConditions.at(0).included.size() == 1);
+    EXPECT(r.leftConditions.at(0).includedElse.size() == 1);
+    EXPECT(r.leftConditions.at(0).includedElse.at(0).place.file == "c.c");
+    EXPECT(r.leftConditions.at(0).includedElse.at(0).condition.empty());
+}
