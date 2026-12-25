@@ -21,7 +21,9 @@ One space went into a string, and the command now deletes something else. `git d
 
 It reads C and C++. Version 0.1 is an early version.
 
-## Build it
+## Get it
+
+The release page has a build for Linux on x86-64. It is one static file and needs only git. On other systems, build it yourself.
 
 You need CMake 3.20, a C++20 compiler and git. There are no other dependencies.
 
@@ -68,7 +70,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@main
+      - uses: Revengesuzuki/rsMovedOnly@v0.1.0
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The report is in the log and in the summary of the run. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
