@@ -241,3 +241,99 @@ TEST(comments_and_spacing) {
     EXPECT(yes(r));
     EXPECT(r.comments == 1);
 }
+
+// ---- lines around the code that have to follow it
+
+TEST(an_outside_include_that_other_files_use) {
+    const Files before = {{"a.cpp", "int f() { return 1; }\nint g() { return 2; }"}};
+    auto after = [&](const std::string& include) { return check(before, {{"a.cpp", "int g() { return 2; }"}, {"b.cpp", include + "\nint f() { return 1; }"}}); };
+    const Report r = after("#include <outside/known.h>");
+    EXPECT(yes(r));
+    EXPECT(mentions(r.notes, "'#include <outside/known.h>' was in none of the old files"));
+    EXPECT(no(after("#include <outside/new.h>")));
+    EXPECT(no(check({{"a.cpp", "int f();"}}, {{"a.cpp", "#include <outside/known.h>\nint f();"}})));  // nothing moved
+}
+
+TEST(an_include_for_a_file_that_lost_its_header) {
+    const char* const old = "#pragma once\nint f();\nint g();";
+    const Files after = {{"a.h", "#pragma once\nint g();"}, {"b.h", "#pragma once\nint f();"}, {"c.cpp", "#include \"a.h\"\n#include \"present.h\"\nint h() { return 1; }"}};
+    EXPECT(yes(check({{"a.h", old}, {"c.cpp", "#include \"a.h\"\nint h() { return 1; }"}}, after)));
+    EXPECT(no(check({{"a.h", old}, {"c.cpp", "#include \"other.h\"\nint h() { return 1; }"}}, after)));
+}
+
+TEST(an_include_path_that_only_looks_moved) {
+    auto change = [](const std::string& from, const std::string& to) { return check({{"a.cpp", "#include \"" + from + "\"\nint f();"}}, {{"a.cpp", "#include \"" + to + "\"\nint f();"}}); };
+    EXPECT(no(change("one/twin.h", "two/twin.h")));  // both exist, so this is another header
+    EXPECT(yes(change("gone/twin.h", "two/twin.h")));
+    EXPECT(no(change("gone/string.h", "string.h")));
+}
+
+TEST(an_include_inside_a_piece) {
+    auto change = [](const std::string& from, const std::string& to) {
+        return check({{"a.cpp", "enum E {\n#include \"" + from + "\"\n};\nvoid f() {\n#include \"" + from + "\"\n  g();\n}"}},
+                     {{"a.cpp", "enum E {\n#include \"" + to + "\"\n};\nvoid f() {\n#include \"" + to + "\"\n  g();\n}"}});
+    };
+    const Report r = change("gone/twin.h", "two/twin.h");
+    EXPECT(yes(r));
+    EXPECT(mentions(r.adjusted, "an include inside function f has another path"));
+    EXPECT(no(change("one/twin.h", "two/twin.h")));
+    EXPECT(no(change("gone/twin.h", "two/twins.h")));
+    EXPECT(no(check({{"a.cpp", "void f() {\n#include \"gone/twin.h\"\n  g();\n}"}}, {{"a.cpp", "void f() {\n#include \"two/twin.h\"\n  h();\n}"}})));
+}
+
+TEST(undef_leaves_with_its_define) {
+    const Files before = {{"a.cpp", "#define N 4\nint f() { return N; }\n#undef N\nint g() { return 2; }"}};
+    const Report r = check(before, {{"a.cpp", "int g() { return 2; }"}, {"b.cpp", "#define N 4\nint f() { return N; }"}});
+    EXPECT(yes(r));
+    EXPECT(mentions(r.notes, "macro N stays defined to the end of b.cpp"));
+    EXPECT(no(check(before, {{"a.cpp", "#define N 4\nint f() { return N; }\nint g() { return 2; }"}})));
+    const Files used = {{"a.cpp", "#define N 4\nint f() { return N; }\n#undef N\nint g() { return N; }"}};
+    EXPECT(no(check(used, {{"a.cpp", "int g() { return N; }"}, {"b.cpp", "#define N 4\nint f() { return N; }"}})));
+}
+
+TEST(a_define_that_both_files_need) {
+    const Files before = {{"a.cpp", "#define TYPE \"x\"\nvoid f() { log(TYPE); }\nvoid g() { log(TYPE); }"}, {"b.cpp", "int h() { return 1; }"}};
+    const std::string rest = "#define TYPE \"x\"\nvoid g() { log(TYPE); }";
+    EXPECT(yes(check(before, {{"a.cpp", rest}, {"b.cpp", "#define TYPE \"x\"\nint h() { return 1; }\nvoid f() { log(TYPE); }"}})));
+    EXPECT(no(check(before, {{"a.cpp", rest}, {"b.cpp", "#define TYPE \"y\"\nint h() { return 1; }\nvoid f() { log(TYPE); }"}})));
+    EXPECT(no(check(before, {{"a.cpp", before.at("a.cpp")}, {"b.cpp", "#define TYPE \"x\"\nint h() { return 1; }"}})));  // no code came here
+    const Files busy = {{"a.cpp", before.at("a.cpp")}, {"b.cpp", "int h() { return TYPE[0]; }"}};
+    EXPECT(no(check(busy, {{"a.cpp", rest}, {"b.cpp", "#define TYPE \"x\"\nint h() { return TYPE[0]; }\nvoid f() { log(TYPE); }"}})));
+    EXPECT(mentions(check(before, {{"a.cpp", rest}, {"b.cpp", "int h() { return 1; }"}, {"c.h", "#pragma once\n#define TYPE \"x\"\nvoid f() { log(TYPE); }"}}).notes, "copied into a file that others include"));
+}
+
+TEST(using_the_namespace_the_code_came_from) {
+    const Files before = {{"a.h", "#pragma once\nnamespace n { struct X { int f() { return 1; } }; }"}};
+    const std::string header = "#pragma once\nnamespace n { struct X { int f(); }; }";
+    EXPECT(yes(check(before, {{"a.h", header}, {"a.cpp", "#include \"a.h\"\nusing namespace n;\nint X::f() { return 1; }"}})));
+    EXPECT(no(check(before, {{"a.h", header}, {"a.cpp", "#include \"a.h\"\nusing namespace n;\nusing namespace m;\nint X::f() { return 1; }"}})));
+    EXPECT(no(check(before, {{"a.h", header}, {"b.h", "#pragma once\n#include \"a.h\"\nusing namespace n;\ninline int X::f() { return 1; }"}})));
+}
+
+TEST(a_macro_line_that_needs_nothing_after_it) {
+    const Files before = {{"a.cpp", "PARSER(x, y)\nint a;\nint b;"}, {"b.cpp", "int c;"}};
+    const Report r = check(before, {{"a.cpp", "int a;\nint b;"}, {"b.cpp", "int c;\nPARSER(x, y)"}});
+    EXPECT(yes(r));
+    EXPECT(mentions(r.notes, "macro line PARSER(x, y) now stands before nothing"));
+    EXPECT(no(check(before, {{"a.cpp", "int a;\nint b;"}, {"b.cpp", "PARSER(x, y)\nint c;"}})));
+    EXPECT(no(check({{"a.h", "#pragma once\nPARSER(x, y)\nint a;\nint b;"}}, {{"a.h", "#pragma once\nint a;\nint b;\nPARSER(x, y)"}})));  // the file that includes a.h goes on
+}
+
+TEST(a_function_after_a_registration_line) {
+    EXPECT(yes(check({{"a.c", "int f(void) { return 1; }\ntype_init(things)\nint g(void) { return 2; }"}, {"b.c", "int h(void) { return 3; }"}},
+                     {{"a.c", "int f(void) { return 1; }\ntype_init(things)"}, {"b.c", "int h(void) { return 3; }\nint g(void) { return 2; }"}})));
+    EXPECT(yes(check({{"a.c", "int x_init(void)\n{ return 1; }\nint g(void) { return 2; }"}}, {{"a.c", "int g(void) { return 2; }\nint x_init(void) { return 1; }"}})));
+}
+
+TEST(two_ways_to_write_one_condition) {
+    const Files before = {{"a.cpp", "#ifndef ONE\nint f() { return 1; }\n#endif\nint g() { return 2; }"}};
+    EXPECT(yes(check(before, {{"a.cpp", "#ifdef ONE\n#else\nint f() { return 1; }\n#endif\nint g() { return 2; }"}})));
+    EXPECT(yes(check(before, {{"a.cpp", "#if !defined(ONE)\nint f() { return 1; }\n#endif\nint g() { return 2; }"}})));
+    EXPECT(no(check(before, {{"a.cpp", "#ifdef ONE\nint f() { return 1; }\n#endif\nint g() { return 2; }"}})));
+    EXPECT(no(check(before, {{"a.cpp", "#ifndef ONE\n#else\nint f() { return 1; }\n#endif\nint g() { return 2; }"}})));
+    EXPECT(no(check(before, {{"a.cpp", "#ifdef ONE\n#elif TWO\n#else\nint f() { return 1; }\n#endif\nint g() { return 2; }"}})));
+}
+
+TEST(friends_have_no_access) {
+    EXPECT(yes(check({{"a.h", "class A {\npublic:\n  friend class B;\n  int f();\nprivate:\n  int x;\n};"}}, {{"a.h", "class A {\npublic:\n  int f();\nprivate:\n  friend class B;\n  int x;\n};"}})));
+}
