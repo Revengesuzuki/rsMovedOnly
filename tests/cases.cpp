@@ -479,6 +479,7 @@ TEST(a_header_written_from_a_proto_file) {
     auto change = [](const std::string& from, const std::string& to) { return check({{"a.cpp", "#include \"" + from + "\"\nint f();"}}, {{"a.cpp", "#include \"" + to + "\"\nint f();"}}); };
     EXPECT(yes(change("one/x.pb.h", "proto/new/x.pb.h")));
     EXPECT(yes(change("one/x.grpc.pb.h", "proto/new/x.grpc.pb.h")));
+    EXPECT(yes(change("one/y.mojom-blink.h", "proto/new/y.mojom-blink.h")));
     EXPECT(no(change("one/x.pb.h", "proto/other/x.pb.h")));   // no such x.proto
     EXPECT(no(change("one/y.pb.h", "proto/new/x.pb.h")));
     EXPECT(no(change("one/x.h", "proto/new/x.h")));
@@ -507,4 +508,96 @@ TEST(code_that_left_its_condition) {
     EXPECT(check(before, {{"a.c", rest}, {"x.c", "#ifdef CONFIG_Y\nint f() { return 1; }\n#endif"}}).leftConditions.empty());  // another condition
     const Report inner = check({{"a.c", rest + "#if A\n#if B\nint f() { return 1; }\n#endif\n#endif"}}, {{"a.c", rest}, {"x.c", "#if A\nint f() { return 1; }\n#endif"}});
     EXPECT(inner.leftConditions.at(0).condition == "#if B");
+}
+
+// ---- names of parameters that only a declaration has
+
+TEST(a_parameter_name_in_a_declaration) {
+    auto change = [](const std::string& was, const std::string& now) { return check({{"a.h", "#pragma once\nint g();\n" + was}, {"b.h", "#pragma once\nint h();"}}, {{"a.h", "#pragma once\nint g();"}, {"b.h", "#pragma once\nint h();\n" + now}}); };
+    const Report r = change("int f(const T& size, int);", "int f(const T&, int);");
+    EXPECT(no(r));
+    EXPECT(r.namesOnly == 1);
+    EXPECT(mentions(r.differences, "declaration f moved, only a parameter name differs"));
+    EXPECT(change("void f(char a[4], int (*done)(int));", "void f(char b[4], int (*ready)(int));").namesOnly == 1);
+    EXPECT(change("int f(int w, int h);", "int f(int h, int w);").namesOnly == 0);  // the names changed places
+    EXPECT(change("int f(const A);", "int f(const B);").namesOnly == 0);             // these are types
+    EXPECT(change("int f(struct a);", "int f(struct b);").namesOnly == 0);
+    EXPECT(change("int f(n::a);", "int f(n::b);").namesOnly == 0);
+    EXPECT(change("int f(unsigned int);", "int f(unsigned);").namesOnly == 0);
+    EXPECT(change("int f(int a);", "int f(int a, int b);").namesOnly == 0);
+    EXPECT(change("int f(int a);", "long f(int);").namesOnly == 0);
+    EXPECT(change("int f(int a = 1);", "int f(int b = 2);").namesOnly == 0);
+    EXPECT(change("int f(int a) { return 1; }", "int f(int b) { return 1; }").namesOnly == 0);  // a body can use it
+}
+
+// ---- false alarms of the fifth count
+
+TEST(a_new_declaration_with_other_names) {
+    const std::string body = "int f(T* sa, int n) { return sa->x; }", rest = "#pragma once\nint n();";
+    auto after = [&](const std::string& line, const std::string& now) {
+        return check({{"a.h", "#pragma once\nint f(T* sa, int n);\nint g();"}, {"a.c", body + "\nint g() { return 2; }"}, {"n.h", rest}}, {{"a.h", "#pragma once\nint g();"}, {"a.c", "int g() { return 2; }"}, {"n.h", rest + "\n" + line}, {"u.c", now}});
+    };
+    const Report r = after("int f(T*, int);", body);
+    EXPECT(yes(r));
+    EXPECT(r.namesOnly == 0);
+    EXPECT(mentions(r.adjusted, "declaration f added, with other parameter names than the function"));
+    EXPECT(after("int f(T* sb, int);", body).namesOnly == 1);  // no is the answer, another name may be a slip
+    EXPECT(no(after("int f(T* sb, int);", body)));
+    EXPECT(no(after("int f(T* n, int sa);", body)));     // the names changed places
+    EXPECT(no(after("int f(U*, int);", body)));
+    EXPECT(no(after("int f(T*, int = 3);", body)));      // a new default
+    EXPECT(no(after("int f(T*, int);", "int f(T* sa, int n) { return sa->y; }")));
+    EXPECT(yes(check({{"a.c", "static int f(int b);\nint g() { return f(1); }\nstatic int f(int a) { return a; }"}}, {{"a.c", "static int f(int a) { return a; }\nint g() { return f(1); }"}})));
+}
+
+TEST(a_declaration_under_an_if_of_its_header) {
+    const std::string body = "void f(int a) { go(a); }";
+    const Files before = {{"a.h", "#pragma once\n#ifndef ASM\nvoid f(int a);\nvoid g();\n#endif"}, {"a.c", body + "\nvoid g() { go(2); }"}, {"b.c", "int b;"}};
+    const std::string header = "#pragma once\n#ifndef ASM\nvoid g();\n#endif";
+    EXPECT(yes(check(before, {{"a.h", header}, {"a.c", "void g() { go(2); }"}, {"b.c", "int b;\nstatic " + body}})));
+    EXPECT(no(check(before, {{"a.h", header}, {"a.c", "void g() { go(2); }"}, {"b.c", "int b;\n#ifdef B\nstatic " + body + "\n#endif"}})));
+}
+
+TEST(macros_that_frame_a_file) {
+    const std::string top = "#pragma once\nNS_ASSUME_NONNULL_BEGIN\n", end = "\nNS_ASSUME_NONNULL_END\n";
+    const Report r = check({{"a.h", top + "int f(void);\nint g(void);" + end}}, {{"a.h", top + "int g(void);" + end}, {"b.h", top + "int f(void);" + end}});
+    EXPECT(yes(r));
+    EXPECT(no(check({{"a.h", "#pragma once\nMY_PACKED\nstruct A { int x; };\nstruct B { int y; };"}}, {{"a.h", "#pragma once\nMY_PACKED\nstruct B { int y; };\nstruct A { int x; };"}})));
+}
+
+TEST(spaces_in_a_condition) {
+    auto change = [](const std::string& was, const std::string& now) { return check({{"a.c", "int g;\n" + was + "\nint f;\n#endif"}}, {{"a.c", "int g;"}, {"b.c", now + "\nint f;\n#endif"}}); };
+    EXPECT(yes(change("#if defined( A )", "#if defined(A)")));
+    EXPECT(yes(change("#if defined A", "#ifdef A")));
+    EXPECT(yes(change("#if defined(A)&&(B>1)", "#if defined( A ) && ( B > 1 )")));
+    EXPECT(no(change("#if defined(A) && B", "#if defined(A) || B")));
+    EXPECT(no(change("#if A B", "#if AB")));
+}
+
+TEST(a_nested_class_that_leaves_its_class) {
+    const std::string inner = " {\n  int x;\n public:\n  int y();\n};";
+    auto change = [&](const std::string& line, const std::string& head) {
+        return check({{"a.h", "#pragma once\nclass A {\npublic:\n  int a;\n  class B" + inner + "\n};"}}, {{"a.h", "#pragma once\nclass A {\npublic:\n  int a;\n" + line + "\n};\nclass " + head + inner}});
+    };
+    const Report r = change("  class B;", "A::B");
+    EXPECT(yes(r));
+    EXPECT(mentions(r.adjusted, "class A::B is now written outside its class"));
+    EXPECT(no(change("private:\n  class B;", "A::B")));
+    EXPECT(no(change("  class B;", "A::B : C")));
+    EXPECT(no(change("  class C;", "A::C")));
+}
+
+TEST(extern_c_means_nothing_for_types) {
+    const std::string open = "#pragma once\nextern \"C\" {\nint g();\n", close = "\n}";
+    auto change = [&](const std::string& code) { return check({{"a.h", "#pragma once\nint h();\n" + code}, {"b.h", open + close}}, {{"a.h", "#pragma once\nint h();"}, {"b.h", open + code + close}}); };
+    EXPECT(yes(change("enum E { x, y };")));
+    EXPECT(yes(change("struct S { int x; int f(); };")));
+    EXPECT(no(change("int f();")));
+    EXPECT(no(change("typedef int (*F)(int);")));
+}
+
+TEST(a_macro_line_before_an_include) {
+    const std::string line = "FILE_VERSION(\"1\")\n", rest = "int g() { return 2; }\n";
+    EXPECT(yes(check({{"a.c", line + "#include \"a.h\"\n#include <vector>\n" + rest + "int f() { return 1; }"}, {"b.c", "int b;"}}, {{"a.c", line + "#include <vector>\n" + rest}, {"b.c", "int b;\nint f() { return 1; }"}})));
+    EXPECT(no(check({{"a.c", "A_LINE(1)\n#include <vector>\n" + rest + "int f() { return 1; }"}}, {{"a.c", "A_LINE(1)\n#include <map>\nint f() { return 1; }\n" + rest}})));
 }

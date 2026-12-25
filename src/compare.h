@@ -42,6 +42,7 @@ struct Report {
     int moved = 0;
     int comments = 0;  // comments that differ between the two sides
     int prefixOnly = 0;  // differences that are only a namespace or class name in front of other names
+    int namesOnly = 0;   // declarations that differ only in the names of parameters
     int notLookedUp = 0; // differences that are includes the repository had no answer for
 
     // Code that left an #if behind when it went to another file. The build file may have the condition now.

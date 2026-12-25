@@ -186,6 +186,16 @@ HeadShape shapeOf(const View& t) {
                 return shape;
             }
         }
+        if (i > shape.begin && isWord(t[i + 1]) && !isShouting(t[i - 1]) && !neverAName(t[i - 1]) && after == i + 3 && t[after] == "(") {
+            const size_t end = skipGroup(t, after);  // T *(f)(int a) { }   keeps a macro f away
+            if (t[end] == "{" || t[end] == ";") {
+                shape.name = i;
+                shape.params = after;
+                shape.after = end;
+                shape.found = true;
+                return shape;
+            }
+        }
         const bool named = i > shape.begin && (isWord(t[i - 1]) || t[i - 1] == ">" || t[i - 1] == ">>") && !neverAName(t[i - 1]);
         if (named && afterParams(t[after])) {
             HeadShape hit = shape;
@@ -311,6 +321,7 @@ Head readHead(const Ids& ids, bool inClass) {
     }
     if (lastScope > shape.name) head.qualifier = slice(ids, shape.name, lastScope - 1);
     head.name = slice(ids, lastScope, nameEnd);
+    if (head.name.size() == 3 && textOf(head.name[0]) == "(") head.name = {head.name[1]};
 
     int number = 0;
     for (Ids& param : splitCommas(slice(ids, shape.params + 1, shape.after - 1))) {
@@ -453,9 +464,29 @@ void describe(Piece& piece) {
         return;
     }
     if (first[0] == '@') {  // Objective-C
-        piece.kind = (first == "@class" || first == "@protocol") && t.size() == 3 ? Kind::ForwardClass : Kind::Other;
-        piece.name = piece.kind == Kind::ForwardClass ? t[1] : first + " " + t[1];
+        piece.kind = (first == "@class" || first == "@protocol") && t.size() == 3 ? Kind::ForwardClass : first == "@import" ? Kind::Using : Kind::Other;
+        size_t last = t.size() - 1;
+        while (last > 1 && !isWord(t[last])) --last;
+        piece.name = first == "@property" ? first + " " + t[last] : piece.kind == Kind::ForwardClass ? t[1] : first + " " + (piece.kind == Kind::Using ? join(slice(piece.ids, 1, piece.ids.size())) : t[1]);
         return;
+    }
+    if (piece.inClass() && piece.scopes.back().name[0] == '@') {
+        if (first == "{") {
+            piece.name = "instance variables";
+            return;
+        }
+        if (first == "-" || first == "+") {
+            piece.kind = t[t.size() - 1] == "}" ? Kind::Function : Kind::Declaration;
+            piece.name = first;
+            size_t i = t[1] == "(" ? skipGroup(t, 1) : 1;
+            const size_t name = i;
+            for (; i < t.size() && t[i] != "{" && t[i] != ";"; ++i) {
+                if (t[i] == "(") i = skipGroup(t, i) - 1;
+                else if (t[i] == ":") piece.name += (i > name && isWord(t[i - 1]) ? t[i - 1] : "") + ":";
+            }
+            if (piece.name.size() == 1) piece.name += t[name];
+            return;
+        }
     }
     if (plainForwardClass(piece.ids)) {
         piece.kind = Kind::ForwardClass;
@@ -517,8 +548,11 @@ void describe(Piece& piece) {
         }
     }
     piece.name = end > start ? t[end - 1] : first;
-    for (size_t i = start; i + 3 < t.size() && t[i] != "=" && t[i] != "{"; ++i)  // int (*hook)(int)
-        if (t[i] == "(" && t[i + 1] == "*" && isWord(t[i + 2]) && t[i + 3] == ")") piece.name = t[i + 2];
+    for (size_t i = start; i + 3 < t.size() && t[i] != "=" && t[i] != "{"; ++i) {  // int (*hook)(int), int (*const hooks[2])(int)
+        if (t[i] != "(" || t[i + 1] != "*") continue;
+        const size_t at = t[i + 2] == "const" ? i + 3 : i + 2;
+        if (isWord(t[at]) && (t[at + 1] == ")" || t[at + 1] == "[")) piece.name = t[at];
+    }
 }
 
 // Macros that stand alone and never belong to the code after them.
@@ -526,7 +560,8 @@ bool standsAlone(const std::string& t) {
     return oneOf(t, {"Q_OBJECT", "Q_GADGET", "Q_NAMESPACE", "BOOST_AUTO_TEST_SUITE", "BOOST_FIXTURE_TEST_SUITE", "BOOST_AUTO_TEST_SUITE_END"}) ||
            t.find("BEGIN_NAMESPACE") != std::string::npos || t.find("END_NAMESPACE") != std::string::npos ||
            t.find("NAMESPACE_BEGIN") != std::string::npos || t.find("NAMESPACE_END") != std::string::npos ||
-           t.find("BEGIN_DECLS") != std::string::npos || t.find("END_DECLS") != std::string::npos;
+           t.find("ASSUME_NONNULL") != std::string::npos || t.find("DEPRECATIONS") != std::string::npos || t.find("DEPRECATED_DECLARATIONS") != std::string::npos ||
+           t.find("UNSAFE_BUFFER_USAGE") != std::string::npos || t.find("BEGIN_DECLS") != std::string::npos || t.find("END_DECLS") != std::string::npos;
 }
 
 // type_init(x) and module_init(x) are such lines too, although they are not written in capitals.
@@ -541,8 +576,40 @@ std::string withElse(const std::string& condition, const std::string& directive)
     return condition + " " + directive;
 }
 
+// #if defined( A )&&B   and   #if defined A && B   are both   #if defined(A) && B
+std::string tidyCondition(const std::string& directive) {
+    const size_t start = directive.find(' ');
+    if (start == std::string::npos) return directive;
+    const auto part = [](char c) { return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+    std::string out = directive.substr(0, start + 1);
+    bool bare = false;  // after "defined" without a bracket
+    for (size_t i = start; i < directive.size();) {
+        const char c = directive[i];
+        if (c == ' ') {
+            ++i;
+        } else if (part(c)) {
+            size_t end = i;
+            while (end < directive.size() && part(directive[end])) ++end;
+            const std::string word = directive.substr(i, end - i);
+            if (part(out.back()) && !bare) out += ' ';
+            out += bare ? "(" + word + ")" : word;
+            i = end;
+            bare = word == "defined" && directive.find_first_not_of(' ', i) != directive.find('(', i);
+        } else {
+            const std::string two = directive.substr(i, 2);
+            const bool both = oneOf(two, {"&&", "||", "==", "!=", "<=", ">="});
+            if (both && out.back() != ' ') out += ' ';
+            out += both ? two + " " : std::string(1, c);
+            i += both ? 2 : 1;
+        }
+    }
+    while (out.back() == ' ') out.pop_back();
+    return out;
+}
+
 // #if defined(A)   is   #ifdef A
-std::string plainCondition(const std::string& directive) {
+std::string plainCondition(const std::string& raw) {
+    const std::string directive = raw.rfind("#if ", 0) == 0 || raw.rfind("#elif ", 0) == 0 ? tidyCondition(raw) : raw;
     for (const bool negated : {false, true}) {
         const std::string from = negated ? "#if !defined(" : "#if defined(";
         if (directive.rfind(from, 0) != 0 || directive.back() != ')') continue;
@@ -579,6 +646,7 @@ public:
         if (!conditions_.empty()) return fail("an #if without #endif", lastLine());
         for (const auto& [text, open] : weight_)
             if (open != 0) return fail("a bracket under an #if has no partner", lastLine());
+        if (inObjectiveC() && brackets_.empty()) return fail("an @end is missing", lastLine());
         if (!open_.empty() || !brackets_.empty()) return fail("a bracket is never closed", current_.empty() ? lastLine() : current_[0].line);
         if (!current_.empty()) flush();
         linkMacroLines();
@@ -606,7 +674,7 @@ private:
             file_.guarded = true;
             ++i;
         }
-        const std::string& a = at(i);
+        const std::string a = tidyCondition(at(i));
         std::string name;
         if (a.rfind("#ifndef ", 0) == 0) name = a.substr(8);
         if (a.rfind("#if !defined(", 0) == 0 && a.back() == ')') name = a.substr(13, a.size() - 14);
@@ -653,6 +721,8 @@ private:
             if (accessLabel()) return;
             condition_ = condition();
         }
+        if (brackets_.empty() && s == "@end") return flush();
+        if (brackets_.empty() && opensObjectiveC(s) && objectiveC()) return;  // EXPORT @interface
         current_.push_back(t_[i_]);
         if (opens(s)) {
             if (s == "{" && brackets_.empty() && !isClass_ && opensClass(currentIds(1))) {
@@ -701,7 +771,8 @@ private:
     }
 
     bool bodyEnds() const {
-        if (current_[0].text() == "{") return true;
+        const std::string& first = current_[0].text();
+        if (first == "{" || (inObjectiveC() && (first == "-" || first == "+"))) return true;
         const std::string& next = at(i_);
         if (next == "," || next == "{" || next == "catch" || next == "(" || next == "...") return false;
         const Ids ids = currentIds();
@@ -751,7 +822,7 @@ private:
             if (onlyLanguage(c)) c.language = open_;
             open_ = c.open;
             brackets_ = c.brackets;
-            c.text = withElse(c.text, s);
+            c.text = withElse(c.text, plainCondition(s));
         } else if (w == "endif") {
             if (conditions_.empty()) return fail("an #endif without #if", line);
             if (emptyElse_ && !conditions_.back().branches && !conditions_.back().text.empty()) {
@@ -777,26 +848,67 @@ private:
         ++i_;
     }
 
-    // From @interface to @end is one piece. Its inside is not C++, so it only moves as a whole.
+    static bool opensObjectiveC(const std::string& s) { return s == "@interface" || s == "@implementation" || s == "@protocol"; }
+    bool inObjectiveC() const { return !open_.empty() && open_.back().scope.name[0] == '@'; }
+
+    // @interface A (B) : C <D> { int x; }   opens a scope that ends at @end. Its head is a piece, like the head of a class.
     bool objectiveC() {
         const std::string& s = at(i_);
-        if (s != "@interface" && s != "@implementation" && (s != "@protocol" || at(i_ + 2) == ";" || at(i_ + 2) == ",")) return false;
-        const int line = t_[i_].line;
-        condition_ = condition();
-        int depth = 0;
-        for (; i_ < t_.size(); ++i_) {
-            const std::string w = isDirective(at(i_)) ? word(at(i_)) : std::string();
-            if (w == "if" || w == "ifdef" || w == "ifndef") ++depth;
-            if (w == "endif") --depth;
-            if (depth < 0 || (depth == 0 && w.rfind("el", 0) == 0)) break;
-            current_.push_back(t_[i_]);
-            if (at(i_) != "@end") continue;
-            if (depth != 0) break;
-            ++i_;
+        if (s == "@end") {
+            if (!inObjectiveC()) {
+                fail("an @end without its beginning", t_[i_].line);
+                return true;
+            }
+            closeScope();
             flush();
             return true;
         }
-        fail(i_ >= t_.size() ? "an @end is missing" : "an #if and an @end that cross each other", line);
+        if (inObjectiveC() && (s == "@optional" || s == "@required")) {
+            open_.back().scope.access = s;
+            ++i_;
+            return true;
+        }
+        if (!opensObjectiveC(s) || !isWord(at(i_ + 1)) || (s == "@protocol" && (at(i_ + 2) == ";" || at(i_ + 2) == ","))) return false;
+        if (inObjectiveC()) {
+            fail("an @end is missing", t_[i_].line);
+            return true;
+        }
+        Open open;
+        open.condition = condition();
+        open.scope.what = Scope::What::Class;
+        open.scope.name = s + " " + at(i_ + 1);
+        open.scope.access = "@required";
+        size_t k = i_ + 2;
+        while (k < t_.size()) {
+            if (at(k) == ":" && isWord(at(k + 1))) {
+                k += 2;
+            } else if (at(k) == "(" || at(k) == "<") {
+                const bool category = at(k) == "(";
+                const size_t from = k;
+                int depth = 0;
+                for (; k < t_.size(); ++k) {
+                    const std::string& c = at(k);
+                    if (c == "(" || c == "<") ++depth;
+                    if (c == ")" || c == ">") --depth;
+                    if (c == ">>") depth -= 2;
+                    if (depth <= 0) break;
+                }
+                ++k;
+                if (category) {
+                    Ids ids;
+                    for (size_t n = from; n < k && n < t_.size(); ++n) ids.push_back(t_[n].id);
+                    open.scope.name += " " + join(ids);
+                }
+            } else {
+                break;
+            }
+        }
+        k = std::min(k, t_.size());
+        current_.insert(current_.end(), t_.begin() + static_cast<std::ptrdiff_t>(i_), t_.begin() + static_cast<std::ptrdiff_t>(k));
+        open.head = std::move(current_);
+        current_.clear();
+        open_.push_back(std::move(open));
+        i_ = k;
         return true;
     }
 
@@ -859,6 +971,7 @@ private:
         if (open_.empty()) return fail("a closing bracket without its opening one", t_[i_].line);
         Open open = std::move(open_.back());
         open_.pop_back();
+        if ((t_[i_].text() == "@end") != (open.scope.name[0] == '@')) return fail(open.scope.name[0] == '@' ? "an @end is missing" : "an @end without its beginning", t_[i_].line);
         if (open.scope.what == Scope::What::Class) {
             // the head goes on after the body: } name;
             current_ = std::move(open.head);
@@ -883,6 +996,15 @@ private:
         const bool wasClass = isClass_;
         isClass_ = false;
         if (piece.tokens.empty()) return;
+        // C code between two methods means the same as outside. A macro may stand for a method, so it stays inside.
+        for (size_t i = 0; i < piece.scopes.size(); ++i) {
+            if (piece.scopes[i].name.rfind("@implementation", 0) != 0) continue;
+            const std::string& first = piece.tokens[0].text();
+            const std::string& last = piece.tokens.back().text();
+            const bool inside = i + 1 == piece.scopes.size() && (std::string("-+{@").find(first[0]) != std::string::npos || isShouting(first) || (!isDirective(first) && last != ";" && last != "}"));
+            if (!inside) piece.scopes.erase(piece.scopes.begin() + static_cast<std::ptrdiff_t>(i));
+            break;
+        }
         if (wasClass) {
             piece.kind = Kind::Class;
             piece.name = className_;
@@ -988,7 +1110,7 @@ std::string SourceFile::lineText(int line) const {
 bool isMainFile(const std::string& path) {
     const size_t dot = path.rfind('.');
     const std::string ext = dot == std::string::npos ? std::string() : path.substr(dot);
-    return oneOf(ext, {".c", ".cc", ".cpp", ".cxx", ".c++", ".cppm", ".ixx", ".cu"});
+    return oneOf(ext, {".c", ".cc", ".cpp", ".cxx", ".c++", ".cppm", ".ixx", ".cu", ".m", ".mm"});
 }
 
 SourceFile readSource(std::string path, std::string text) {

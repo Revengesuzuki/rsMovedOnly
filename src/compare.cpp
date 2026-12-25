@@ -42,8 +42,10 @@ Key tokenKey(const Piece& p) {
     return key;
 }
 
+// extern "C" around the piece. It means nothing for macros, types and members.
 std::string languages(const Piece& p) {
     std::string all;
+    if (p.inClass() || p.kind == Kind::Enum || p.kind == Kind::Class || p.kind == Kind::ForwardClass || p.kind == Kind::Define) return all;
     for (const Scope& scope : p.scopes)
         if (scope.what == Scope::What::Language) all += scope.name + " ";
     return all;
@@ -54,7 +56,8 @@ Place placeOf(const Ref& ref) { return {ref.piece->file, ref.piece->line}; }
 std::string label(const Piece& p) {
     std::string name = p.name;
     const std::string outer = p.classes();
-    if (!outer.empty() && p.kind != Kind::Directive && p.kind != Kind::Using) name = outer + "::" + name;
+    if (outer.rfind('@', 0) == 0 && p.kind != Kind::Directive && p.kind != Kind::Using) name += " of " + outer;
+    else if (!outer.empty() && p.kind != Kind::Directive && p.kind != Kind::Using) name = outer + "::" + name;
     if (p.kind == Kind::Using || p.kind == Kind::Directive || p.kind == Kind::Include) return "'" + p.name + "'";
     return std::string(kindName(p.kind)) + " " + name;
 }
@@ -186,6 +189,12 @@ bool hasWord(const Piece& p, const char* word) { return std::find(p.ids.begin(),
 struct Entity {
     std::map<int, std::string> extras;
     std::set<std::string> conditions;
+    std::set<std::string> defined;  // the conditions of the definitions alone
+
+    // The function itself stands under the same #if on both sides, so an #if around a declaration changes nothing.
+    bool definedLike(const Entity& other) const {
+        return std::any_of(defined.begin(), defined.end(), [&](const std::string& c) { return other.defined.count(c) > 0; });
+    }
 };
 
 using Entities = std::unordered_map<Key, Entity>;
@@ -206,7 +215,9 @@ bool pathEndsWith(std::string_view path, std::string_view tail) {
 
 // x.pb.h is written by a tool from x.proto. Nothing for a name that does not say so.
 std::string writtenFrom(const std::string& name) {
-    static const std::pair<std::string, std::string> kinds[] = {{".grpc.pb.h", ".proto"}, {".pb.h", ".proto"}, {"_generated.h", ".fbs"}, {".capnp.h", ".capnp"}};
+    static const std::pair<std::string, std::string> kinds[] = {{".grpc.pb.h", ".proto"}, {".pb.h", ".proto"}, {"_generated.h", ".fbs"}, {".capnp.h", ".capnp"},
+                                                                {".mojom.h", ".mojom"},     {".mojom-forward.h", ".mojom"}, {".mojom-shared.h", ".mojom"}, {".mojom-blink.h", ".mojom"},
+                                                                {".mojom-blink-forward.h", ".mojom"}, {".mojom-test-utils.h", ".mojom"}};
     for (const auto& [end, source] : kinds)
         if (name.size() > end.size() && name.ends_with(end)) return name.substr(0, name.size() - end.size()) + source;
     return {};
@@ -261,6 +272,7 @@ public:
         matchFunctions();
         matchVariables();
         matchVersionIds();
+        matchNestedClasses();
         matchInnerIncludes();
         matchMisplaced();
         findConditions();
@@ -435,6 +447,39 @@ private:
             });
     }
 
+    // class A { class B { ... }; };   and   class A { class B; }; class A::B { ... };
+    void matchNestedClasses() {
+        const auto path = [](const Piece& p) { return p.classes().empty() ? p.name : p.classes() + "::" + p.name; };
+        match(
+            [&](const Piece& p) -> Key {
+                if (p.kind != Kind::Class || path(p).find("::") == std::string::npos) return {};
+                Key key = p.condition + "\n" + p.spaces() + "\n" + path(p) + "\n";
+                Ids ids;
+                bool head = true;
+                for (size_t i = 0; i < p.ids.size(); ++i) {
+                    if (textOf(p.ids[i]) == ":" || textOf(p.ids[i]) == "{") head = false;
+                    if (head && i + 1 < p.ids.size() && textOf(p.ids[i + 1]) == "::") ++i;
+                    else ids.push_back(p.ids[i]);
+                }
+                append(key, ids);
+                return key;
+            },
+            [&](Ref& a, Ref& b) {
+                const bool leaves = a.piece->inClass();
+                const Piece& inner = leaves ? *a.piece : *b.piece;
+                const Side& outside = leaves ? new_ : old_;
+                const bool declared = std::any_of(outside.refs.begin(), outside.refs.end(), [&](const Ref& r) {
+                    return r.piece->kind == Kind::ForwardClass && r.piece->name == inner.name && r.piece->spaces() == inner.spaces() && r.piece->classes() == inner.classes() && r.piece->access() == inner.access();
+                });
+                if (a.piece->inClass() == b.piece->inClass() || !declared) {
+                    a.partner = b.partner = -1;
+                    return;
+                }
+                if (a.piece->file != b.piece->file) ++out_.moved;
+                out_.adjusted.push_back({"class " + path(*b.piece) + (leaves ? " is now written outside its class" : " is now written inside its class"), placeOf(a), placeOf(b), {}});
+            });
+    }
+
     // The piece with its version control ids cut short, or nothing when it has none.
     static Key plainId(const Piece& p) {
         Ids ids = p.ids;
@@ -554,6 +599,7 @@ private:
             if (p.inClass()) extra("access " + p.access());
             if (languages(p).find("\"C\"") != std::string::npos) extra("extern \"C\"");
             e.conditions.insert(p.condition);
+            if (p.kind == Kind::Function) e.defined.insert(p.condition);
         }
         return all;
     }
@@ -591,7 +637,7 @@ private:
                 else if (!wasAccess.empty()) say(" is no longer declared in its class, where it was " + wasAccess);
                 else if (!nowAccess.empty()) say(" is now declared in a class as " + nowAccess);
             }
-            if (p.kind == Kind::Declaration && ref.partner == -1 && other->second.conditions.count(p.condition) && (isNew ? newCrowd : oldCrowd).at(crowdKey(p)) == 1) {
+            if (p.kind == Kind::Declaration && ref.partner == -1 && (other->second.conditions.count(p.condition) || oldE.definedLike(newE)) && (isNew ? newCrowd : oldCrowd).at(crowdKey(p)) == 1) {
                 ref.partner = kExplained;
                 Finding x{label(p) + (isNew ? " added" : " removed"), {}, {}, {}};
                 (isNew ? x.newAt : x.oldAt) = placeOf(ref);
@@ -602,11 +648,58 @@ private:
             if (ref.partner == -1 || headChanged(ref, new_)) judge(ref, before, after, false);
         for (Ref& ref : new_.refs)
             if (ref.partner == -1) judge(ref, after, before, true);
+        otherwiseNamed(before, after, oldCrowd, newCrowd);
+    }
+
+    // A declaration came or went, and its parameters have other names than those of the function, which is on both sides.
+    // Names that are gone do not matter. A new declaration may leave names out, but another name may be a slip.
+    void otherwiseNamed(const Entities& before, const Entities& after, const Crowd& oldCrowd, const Crowd& newCrowd) {
+        std::unordered_map<Key, std::vector<const Piece*>> functions[2];
+        const auto nameOf = [&](const Piece& p) { return home(p) + "::" + join(p.head.name) + "/" + std::to_string(p.head.params.size()); };
+        for (const bool isNew : {false, true})
+            for (const Ref& r : (isNew ? new_ : old_).refs)
+                if (isFunction(*r.piece)) functions[isNew][nameOf(*r.piece)].push_back(r.piece);
+        for (const bool isNew : {false, true})
+            for (Ref& ref : (isNew ? new_ : old_).refs) {
+                const Piece& p = *ref.piece;
+                if (ref.partner != -1 || p.kind != Kind::Declaration || !isFunction(p) || p.inClass() || (isNew ? newCrowd : oldCrowd).at(crowdKey(p)) > 1) continue;
+                const auto theirs = functions[!isNew].find(nameOf(p));
+                if (theirs == functions[!isNew].end()) continue;
+                std::set<std::string> known;  // defaults, macros and the like that the function had on the other side
+                bool there = false;
+                for (const Piece* q : theirs->second) {
+                    if (!otherNames(p, *q, false) && functionKey(p, home(p)) != functionKey(*q, home(*q))) continue;
+                    for (const auto& [id, text] : q->head.extras) known.insert(text);
+                    if (languages(*q).find("\"C\"") != std::string::npos) known.insert("extern \"C\"");
+                    if (q->kind != Kind::Function || (isNew && !namesNothingElse(p, *q))) continue;
+                    const Key key = functionKey(*q, home(*q));
+                    const auto was = before.find(key), now = after.find(key);
+                    there = there || (was != before.end() && now != after.end() && was->second.definedLike(now->second));
+                }
+                const bool sameWords = std::all_of(p.head.extras.begin(), p.head.extras.end(), [&](const auto& extra) { return known.count(extra.second) > 0; }) &&
+                                       (languages(p).find("\"C\"") == std::string::npos || known.count("extern \"C\""));
+                if (!there || !sameWords) continue;
+                ref.partner = kExplained;
+                Finding x{label(p) + (isNew ? " added" : " removed") + ", with other parameter names than the function", {}, {}, {}};
+                (isNew ? x.newAt : x.oldAt) = placeOf(ref);
+                out_.adjusted.push_back(std::move(x));
+            }
     }
 
     static bool headChanged(const Ref& ref, const Side& other) {
         if (ref.partner < 0 || !ref.piece->head.ok) return false;
         return ref.piece->ids != other.refs[static_cast<size_t>(ref.partner)].piece->ids;
+    }
+
+    // The first piece after a macro line in its scope that is not an #include, a #define or the like.
+    static const Piece* codeAfter(const Ref& ref) {
+        const auto& all = ref.file->pieces;
+        for (int i = ref.piece->follower; i >= 0 && i < static_cast<int>(all.size()); ++i) {
+            const Piece& p = all[static_cast<size_t>(i)];
+            if (p.scopes.size() != ref.piece->scopes.size()) return nullptr;
+            if (!preprocessor(p)) return &p;
+        }
+        return nullptr;
     }
 
     // An unknown macro line may belong to the code after it, so it has to stay in front of the same code.
@@ -625,6 +718,9 @@ private:
             const Piece* x = follower(a);
             const Piece* y = follower(b);
             if ((!x && !y) || (x && y && x->ids == y->ids)) continue;
+            // An #include that came or went in between does not separate the line from its code.
+            const Piece* code = codeAfter(a);
+            if (const Piece* now = codeAfter(b); code && now && code->ids == now->ids) continue;
             Finding finding{"macro line " + a.piece->name + " now stands before " + (y ? label(*y) : "nothing") + ", was before " + (x ? label(*x) : "nothing"), placeOf(a), placeOf(b), {}};
             (whole.count(a.piece->ids[0]) ? out_.notes : out_.differences).push_back(std::move(finding));
         }
@@ -989,6 +1085,11 @@ private:
             const Ref& a = old_.refs[static_cast<size_t>(i)];
             const Ref& b = new_.refs[static_cast<size_t>(j)];
             if (told_.count(i)) continue;
+            if (a.piece->condition == b.piece->condition && otherNames(*a.piece, *b.piece)) {
+                ++out_.namesOnly;
+                out_.differences.push_back({label(*b.piece) + (a.piece->file != b.piece->file ? " moved, only a parameter name differs" : ": only a parameter name differs"), placeOf(a), placeOf(b), editsBetween(a, b)});
+                continue;
+            }
             const bool moved = a.piece->file != b.piece->file;
             Finding x{label(*b.piece) + (moved ? " moved and changed" : " changed"), placeOf(a), placeOf(b), editsBetween(a, b)};
             const std::string was = fullPath(*a.piece), now = fullPath(*b.piece);
@@ -1015,15 +1116,82 @@ private:
         std::unordered_set<Key> known;
         for (const Ref& r : old_.refs) known.insert(tokenKey(*r.piece));
         for (int i : gone) {
-            const Ref& a = old_.refs[static_cast<size_t>(i)];
-            if (a.partner == -1) out_.differences.push_back({label(*a.piece) + " is gone", placeOf(a), {}, {}});
+            Ref& a = old_.refs[static_cast<size_t>(i)];
+            if (a.partner != -1 || againWithOtherNames(a, new_, false)) continue;
+            out_.differences.push_back({label(*a.piece) + " is gone", placeOf(a), {}, {}});
         }
         for (int j : added) {
-            const Ref& b = new_.refs[static_cast<size_t>(j)];
-            if (b.partner != -1) continue;
+            Ref& b = new_.refs[static_cast<size_t>(j)];
+            if (b.partner != -1 || againWithOtherNames(b, old_, true)) continue;
             const char* what = known.count(tokenKey(*b.piece)) ? " is a second copy" : b.piece->kind == Kind::Include ? " was in none of the old files, what it brings is not checked" : " is new";
             out_.differences.push_back({label(*b.piece) + what, {}, placeOf(b), {}});
         }
+    }
+
+    // The name in  T a  or  T a[4]  or  T (*a)(int), and the parameter without it.
+    static std::pair<int, Ids> splitName(const Ids& param) {
+        static const std::unordered_set<std::string> words = {"void", "bool", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "auto", "wchar_t", "char8_t", "char16_t", "char32_t"};
+        static const std::unordered_set<std::string> before = {"const", "volatile", "struct", "class", "union", "enum", "typename", "register", "restrict", "__restrict"};
+        size_t at = param.size();
+        for (size_t i = 0; i + 3 < param.size() && at == param.size(); ++i)
+            if (textOf(param[i]) == "(" && textOf(param[i + 1]) == "*" && isWord(textOf(param[i + 2])) && textOf(param[i + 3]) == ")") at = i + 2;
+        if (at == param.size()) {
+            size_t end = param.size();
+            for (size_t i = 0; i < param.size(); ++i)
+                if (textOf(param[i]) == "[") {
+                    end = i;
+                    break;
+                }
+            if (end < 2) return {-1, param};
+            at = end - 1;
+            const std::string& name = textOf(param[at]);
+            if (!isWord(name) || words.count(name) || before.count(name) || textOf(param[at - 1]) == "::") return {-1, param};
+            const bool typed = std::any_of(param.begin(), param.begin() + static_cast<std::ptrdiff_t>(at), [&](int id) { return isWord(textOf(id)) && !before.count(textOf(id)); });
+            if (!typed) return {-1, param};
+        }
+        Ids rest = param;
+        rest.erase(rest.begin() + static_cast<std::ptrdiff_t>(at));
+        return {param[at], rest};
+    }
+
+    // The declaration names each parameter like the function or not at all.
+    static bool namesNothingElse(const Piece& declaration, const Piece& function) {
+        for (size_t i = 0; i < declaration.head.params.size(); ++i) {
+            const int name = splitName(declaration.head.params[i]).first;
+            if (name >= 0 && name != splitName(function.head.params[i]).first) return false;
+        }
+        return true;
+    }
+
+    // Two heads that differ only in the names of parameters. Names that changed places are more than that.
+    bool otherNames(const Piece& p, const Piece& q, bool sameKind = true) const {
+        if (!isFunction(p) || !isFunction(q) || p.head.params.size() != q.head.params.size() || p.access() != q.access() || home(p) != home(q)) return false;
+        if (sameKind && (p.kind != Kind::Declaration || q.kind != Kind::Declaration || p.head.extras != q.head.extras || p.head.rest != q.head.rest)) return false;
+        if (p.head.templ != q.head.templ || bareType(p) != bareType(q) || p.head.name != q.head.name || p.head.trail != q.head.trail) return false;
+        std::vector<int> was, now;
+        for (size_t i = 0; i < p.head.params.size(); ++i) {
+            const auto [a, x] = splitName(p.head.params[i]);
+            const auto [b, y] = splitName(q.head.params[i]);
+            if (x != y) return false;
+            was.push_back(a);
+            now.push_back(b);
+        }
+        for (size_t i = 0; i < was.size(); ++i)
+            for (size_t k = 0; k < now.size(); ++k)
+                if (i != k && was[i] >= 0 && was[i] == now[k]) return false;
+        return was != now;
+    }
+
+    // A declaration of a function that is on the other side, written with other parameter names.
+    bool againWithOtherNames(Ref& ref, const Side& others, bool isNew) {
+        const Piece& p = *ref.piece;
+        if (p.kind != Kind::Declaration || std::none_of(others.refs.begin(), others.refs.end(), [&](const Ref& r) { return otherNames(p, *r.piece, false); })) return false;
+        ref.partner = kPart;
+        ++out_.namesOnly;
+        Finding x{label(p) + (isNew ? " added" : " removed") + ", it is there with other parameter names", {}, {}, {}};
+        (isNew ? x.newAt : x.oldAt) = placeOf(ref);
+        out_.differences.push_back(std::move(x));
+        return true;
     }
 
     // A piece as it reads in any place: no static or inline, no X:: in front of its own name.

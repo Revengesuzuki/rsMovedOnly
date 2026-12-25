@@ -186,9 +186,15 @@ private:
             return std::string(word);
         }
         if (c == '"' || c == '\'') return quoted(i, true);
+        if (const size_t next = c == '@' ? buf_.find_first_not_of(" \t", i + 1) : i; next > i + 1 && next < buf_.size() && buf_[next] == '(') {  // @ (count)
+            ++i;
+            return "@";
+        }
         if (c == '@' && i + 1 < buf_.size() && !blank(buf_[i + 1])) {  // Objective-C: @interface, @"text", @[ ]
             ++i;
-            if (buf_[i] == '"') return "@" + quoted(i, true);
+            if (buf_[i] == '"' || buf_[i] == '\'') return "@" + quoted(i, true);
+            if (buf_.compare(i, 2, "R\"") == 0 && rawOpens(i + 1)) return "@" + rawString(i, i + 1);
+            if ((buf_[i] == '-' || buf_[i] == '+') && i + 1 < buf_.size() && digit(buf_[i + 1])) ++i;
             while (i < buf_.size() && wordChar(buf_[i])) ++i;
             if (i - from > 1 || buf_[i] == '(' || buf_[i] == '[' || buf_[i] == '{') return buf_.substr(from, i - from);
             i = from;

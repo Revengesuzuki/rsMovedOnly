@@ -169,14 +169,19 @@ TEST(raw_strings_with_quotes_in_the_mark) {
 TEST(objective_c_in_a_header) {
     const std::string type = "@interface A : NSObject <B>\n{\n  int x;\n}\n#if NEW\n- (void)go:(int)a;\n#endif\n@end\n";
     EXPECT(outline("#import <F/F.h>\n@class C;\n@protocol B;\n" + type + "NSString *name() { return @\"x\"; }\nint b;") ==
-           "include #import <F/F.h> | class declaration C | class declaration B | code @interface A | function name | variable b");
-    EXPECT(outline("@protocol B\n@property int a;\n@end\nid c = @[ @1, @(2) ];") == "code @protocol B | variable c");
-    EXPECT(outline("#if A\n@interface A : B\n#else\n@interface A : C\n#endif\n@end") == "error: an #if and an @end that cross each other");
-    EXPECT(outline("@interface A\n#if B\n@end\n#endif") == "error: an #if and an @end that cross each other");
+           "include #import <F/F.h> | class declaration C | class declaration B | code @interface A/instance variables | declaration @interface A/-go: | class @interface A | function name | variable b");
+    EXPECT(outline("@protocol B\n@property int a;\n@end\nid c = @[ @1, @(2) ];") == "code @protocol B/@property a | class @protocol B | variable c");
+    EXPECT(outline("#if A\n@interface A : B\n#else\n@interface A : C\n#endif\n@end") == "class @interface A");
     const auto to = [&](const std::string& text) { return check({{"a.h", "#pragma once\nint f();\n" + type}}, {{"a.h", "#pragma once\nint f();"}, {"b.h", "#pragma once\n" + text}}).verdict; };
     EXPECT(to(type) == rsmo::Verdict::Yes);
     EXPECT(to("@interface A : NSObject <B>\n{\n  int x;\n}\n#if NEW\n- (void)go:(long)a;\n#endif\n@end\n") == rsmo::Verdict::No);
     EXPECT(to("@interface A : NSObject <B>\n{\n  int x;\n}\n- (void)go:(int)a;\n@end\n") == rsmo::Verdict::No);
+}
+
+TEST(a_function_with_brackets_around_its_name) {
+    EXPECT(outline("T *(f)(int a)\n{\n  return g(a);\n}\nint (h)(int);\nint b;") == "function f | declaration h | variable b");
+    EXPECT(outline("int (*p)(int);\nvoid (*const table[N])(int a) = { x, y };\nint c;") == "variable p | variable table | variable c");
+    EXPECT(check({{"a.h", "#pragma once\nT* f(int a);"}, {"a.c", "T* (f)(int a) { return 0; }\nint b;"}}, {{"a.h", "#pragma once"}, {"a.c", "static T* (f)(int a) { return 0; }\nint b;"}}).verdict == rsmo::Verdict::Yes);
 }
 
 TEST(an_include_guard_with_a_value) {
@@ -195,4 +200,37 @@ TEST(extern_c_with_an_else) {
     // the way from there to a header without extern "C" is not free
     EXPECT(check({{"a.h", top + "#else\nint c;\n#endif\nint f(void);\nint g(void);\n" + end}, {"b.h", "int h(void);"}},
                  {{"a.h", top + "#else\nint c;\n#endif\nint f(void);\n" + end}, {"b.h", "int h(void);\nint g(void);"}}).verdict == rsmo::Verdict::No);
+}
+
+// ---- .m and .mm files
+
+TEST(objective_c_methods) {
+    EXPECT(outline("@implementation A (B)\n{\n  int x;\n}\n@synthesize y = _y;\n- (void)go:(int)a with:(id)b { [b go]; }\n+ (id)make\n{\n  return @{ @1 : @\"a\" };\n}\n"
+                   "static int f(int a) { return a; }\nenum { K };\n@end\nint z;") ==
+           "code @implementation A (B)/instance variables | code @implementation A (B)/@synthesize y | function @implementation A (B)/-go:with: | function @implementation A (B)/+make | "
+           "function f | enum without a name | class @implementation A (B) | variable z");
+    EXPECT(outline("@interface A<T : id> : C<T> <P, Q>\n@property (copy, nonatomic) NSString *name;\n- (T)first NS_X(1);\n@end") ==
+           "code @interface A/@property name | declaration @interface A/-first | class @interface A");
+    EXPECT(outline("WK_EXPORT\n@interface A : C\n- (void)a;\n@end\n@import F;") == "declaration @interface A/-a | class @interface A | using @import F;");
+    EXPECT(outline("@implementation A\nstruct S { int x; };\nEXPORT_METHOD(go:(int)a) { f(a); }\n@end") ==
+           "variable S/x | class S | function @implementation A/EXPORT_METHOD | class @implementation A");
+    EXPECT(outline("id a = @-1, b = @R\"(it's)\", c = @+2, d = @'x', e = @ (2);") == "variable a");
+    EXPECT(outline("@implementation A\n- (void)a { }") == "error: an @end is missing");
+    EXPECT(outline("- (void)a { }\n@end").rfind("error", 0) == 0);
+}
+
+TEST(objective_c_methods_that_move) {
+    const auto yes = [](const Files& a, const Files& b) { return check(a, b).verdict == rsmo::Verdict::Yes; };
+    const std::string f = "- (void)f { [self g]; }\n", g = "- (void)g { h(1); }\n", top = "#import \"A.h\"\n@implementation A\n", other = "#import \"A.h\"\n@implementation B\n", end = "@end\n";
+    EXPECT(yes({{"a.mm", top + f + g + end}}, {{"a.mm", top + g + f + end}}));
+    EXPECT(!yes({{"a.mm", top + f + g + end}}, {{"a.mm", top + g + "- (void)f { [self h]; }\n" + end}}));
+    EXPECT(!yes({{"a.mm", top + f + g + end}, {"b.mm", other + end}}, {{"a.mm", top + g + end}, {"b.mm", other + f + end}}));  // another class
+    // a C function means the same inside and outside
+    const std::string c = "static void h(int a) { k(a); }\n";
+    EXPECT(yes({{"a.mm", top + c + g + end}}, {{"a.mm", "#import \"A.h\"\n" + c + "@implementation A\n" + g + end}}));
+    EXPECT(yes({{"a.mm", top + g + end + "int z() { return 1; }"}, {"c.cpp", "int y;"}}, {{"a.mm", top + g + end}, {"c.cpp", "int y;\nint z() { return 1; }"}}));
+    // methods of a protocol under another label
+    const std::string p = "#pragma once\n@protocol P\n";
+    EXPECT(yes({{"p.h", p + "- (void)a;\n@optional\n- (void)b;\n@end"}}, {{"p.h", p + "@optional\n- (void)b;\n@required\n- (void)a;\n@end"}}));
+    EXPECT(!yes({{"p.h", p + "- (void)a;\n@optional\n- (void)b;\n@end"}}, {{"p.h", p + "- (void)a;\n- (void)b;\n@end"}}));
 }

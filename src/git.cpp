@@ -57,7 +57,7 @@ std::map<std::string, std::string> readBlobs(const std::string& repo, const std:
 
 bool isSourcePath(const std::string& path) {
     static const std::unordered_set<std::string> known = {"c",  "cc",  "cpp", "cxx", "c++", "h",   "hh",  "hpp",  "hxx", "h++",
-                                                          "inl", "ipp", "tpp", "txx", "inc", "ixx", "cppm", "cu", "cuh"};
+                                                          "inl", "ipp", "tpp", "txx", "inc", "ixx", "cppm", "cu", "cuh", "m",   "mm"};
     const size_t slash = path.rfind('/');
     const size_t dot = path.rfind('.');
     if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) return false;
@@ -65,6 +65,16 @@ bool isSourcePath(const std::string& path) {
     std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c); });
     if (name == "makefile.inc" || name.ends_with(".mk.inc") || name.ends_with(".dsc.inc") || name.ends_with(".fdf.inc")) return false;  // files of make and of firmware builds
     return known.count(name.substr(name.rfind('.') + 1)) > 0;
+}
+
+// MATLAB and others use .m too. Objective-C code has at least one of these lines.
+bool isObjectiveC(const std::string& text) {
+    for (size_t at = 0; at < text.size(); at = std::min(text.find('\n', at), text.size() - 1) + 1) {
+        const size_t from = text.find_first_not_of(" \t", at);
+        for (const char* start : {"#import", "#include", "@import", "@interface", "@implementation", "@protocol", "@class"})
+            if (from != std::string::npos && text.compare(from, std::char_traits<char>::length(start), start) == 0) return true;
+    }
+    return false;
 }
 
 Change readChange(const std::string& repo, const std::string& base, const std::string& head, bool direct) {
@@ -113,6 +123,10 @@ Change readChange(const std::string& repo, const std::string& base, const std::s
         f.hasNew = !absent(row.newId);
         if (f.hasOld) f.oldText = blobs.at(row.oldId);
         if (f.hasNew) f.newText = blobs.at(row.newId);
+        if (f.path.ends_with(".m") && !isObjectiveC(f.oldText) && !isObjectiveC(f.newText)) {
+            change.others.push_back(f.path);
+            continue;
+        }
         change.sources.push_back(std::move(f));
     }
     return change;
@@ -151,7 +165,7 @@ std::optional<bool> hasInclude(const std::string& repo, const std::string& commi
     const size_t start = directive.find_first_of("<\"");
     if (start == std::string::npos) return false;
     if (runProcess({"git", "-C", repo, "config", "--get-regexp", "^remote\\..*\\.promisor$"}, {}, true).status == 0) return std::nullopt;
-    std::string pattern = "^[[:space:]]*#[[:space:]]*include[[:space:]]*";
+    std::string pattern = "^[[:space:]]*#[[:space:]]*(include|import)[[:space:]]*";
     for (const char c : directive.substr(start)) {
         const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '<' || c == '>' || c == '"' || c == '/' || c == '_' || c == '-';
         if (plain) pattern += c;
