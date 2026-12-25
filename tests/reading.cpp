@@ -234,3 +234,14 @@ TEST(objective_c_methods_that_move) {
     EXPECT(yes({{"p.h", p + "- (void)a;\n@optional\n- (void)b;\n@end"}}, {{"p.h", p + "@optional\n- (void)b;\n@required\n- (void)a;\n@end"}}));
     EXPECT(!yes({{"p.h", p + "- (void)a;\n@optional\n- (void)b;\n@end"}}, {{"p.h", p + "- (void)a;\n- (void)b;\n@end"}}));
 }
+
+// ---- names for the report
+
+TEST(pieces_without_a_plain_name) {
+    const std::string call = "FEATURE(a, \"b\",\n#if X\n 1)\n#else\n 2)\n#endif\n";
+    const std::string both = "macro line FEATURE(a, \"b\", ...) | code end of FEATURE(a, \"b\", ...) after #else";
+    EXPECT(outline(call + "FEATURE(c, 1)\nint d;") == both + " | macro line FEATURE(c, 1) | variable d");
+    EXPECT(outline("int a[] = { 1,\n#if X\n 2 };\n#else\n 3 };\n#endif\nint d;") == "variable a | code end of a after #else | variable d");
+    EXPECT(outline("void *out __attribute__((used));\nint a ALIGNED(8) = 3;\nstatic __attribute__((used)) int b;") == "variable out | variable a | variable b");
+    EXPECT(outline("switch (op[0]) {\n  case 1: break;\n}\nint a;") == "code switch");
+}

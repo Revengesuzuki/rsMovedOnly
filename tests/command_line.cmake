@@ -54,7 +54,7 @@ expect(2 "is not a commit" nothing)
 expect(2 "unknown option" first "--output=x")
 expect(2 "usage")
 expect(2 "unknown option" --what first)
-expect(0 "0\\.4\\.0" --version)
+expect(0 "0\\.5\\.0" --version)
 
 # HEAD is behind BASE: the common ancestor counts, unless --direct
 expect(2 "CANNOT TELL" changed moved)
@@ -105,6 +105,24 @@ file(WRITE "${WORK}/v.cpp" "#include \"v.h\"\nint v() { return 1; }\nint x2() { 
 git(add -A)
 git(commit -q -m "to C++")
 expect(0 "^YES .*2 of 7 pieces.*not C or C.. files .1.\n  solve.m" objc)
+
+# extern "C" means something as long as the repository has a C++ file
+file(WRITE "${WORK}/one.h" "#pragma once\nextern \"C\" {\nint one(void);\n}\n")
+file(WRITE "${WORK}/two.h" "#pragma once\nint two(void);\n")
+git(add -A)
+git(commit -q -m "two headers")
+file(WRITE "${WORK}/one.h" "#pragma once\nextern \"C\" {\n}\n")
+file(WRITE "${WORK}/two.h" "#pragma once\nint two(void);\nint one(void);\n")
+git(add -A)
+git(commit -q -m "out of the block")
+git(tag cpp)
+expect(1 "^NO .*declaration one is now inside no language block" cpp~1 cpp)
+git(checkout -q cpp~1)
+git(rm -q -r "*.cpp" "*.mm")
+git(commit -q -m "only C")
+git(checkout -q cpp -- one.h two.h)
+git(commit -q -m "out of the block")
+expect(0 "^YES .*declaration one left extern .C." HEAD~1)
 
 # A partial clone gives no answer to that question, and the report says so. This setting is what makes git call it one.
 git(config remote.origin.promisor true)
