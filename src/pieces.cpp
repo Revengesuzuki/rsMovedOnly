@@ -456,6 +456,7 @@ void describe(Piece& piece) {
         if (t[i] == "enum") {
             piece.kind = Kind::Enum;
             piece.name = t[i + 1] == "class" || t[i + 1] == "struct" ? t[i + 2] : t[i + 1];
+            if (!isWord(piece.name)) piece.name = "without a name";
             return;
         }
         if (t[i] == "<") {
@@ -504,6 +505,29 @@ bool standsAlone(const std::string& t) {
            t.find("BEGIN_NAMESPACE") != std::string::npos || t.find("END_NAMESPACE") != std::string::npos ||
            t.find("NAMESPACE_BEGIN") != std::string::npos || t.find("NAMESPACE_END") != std::string::npos ||
            t.find("BEGIN_DECLS") != std::string::npos || t.find("END_DECLS") != std::string::npos;
+}
+
+// type_init(x) and module_init(x) are such lines too, although they are not written in capitals.
+bool registers(const std::string& t) {
+    return isWord(t) && (t.ends_with("_init") || t.ends_with("_exit") || t.ends_with("_initcall"));
+}
+
+// #ifdef A ... #else   is the same place as   #ifndef A
+std::string withElse(const std::string& condition, const std::string& directive) {
+    if (directive == "#else" && condition.rfind("#ifdef ", 0) == 0 && condition.find('#', 1) == std::string::npos) return "#ifndef " + condition.substr(7);
+    if (directive == "#else" && condition.rfind("#ifndef ", 0) == 0 && condition.find('#', 1) == std::string::npos) return "#ifdef " + condition.substr(8);
+    return condition + " " + directive;
+}
+
+// #if defined(A)   is   #ifdef A
+std::string plainCondition(const std::string& directive) {
+    for (const bool negated : {false, true}) {
+        const std::string from = negated ? "#if !defined(" : "#if defined(";
+        if (directive.rfind(from, 0) != 0 || directive.back() != ')') continue;
+        const std::string name = directive.substr(from.size(), directive.size() - from.size() - 1);
+        if (isWord(name) && name.find_first_of(" ()&|!") == std::string::npos) return (negated ? "#ifndef " : "#ifdef ") + name;
+    }
+    return directive;
 }
 
 struct Open {
@@ -659,7 +683,8 @@ private:
 
     bool macroLineEnds(const std::string& last) const {
         const std::string& first = current_[0].text();
-        if (!isShouting(first)) return false;
+        const bool one = current_.size() == 4 && registers(first) && isWord(current_[2].text()) && current_[2].text() != "void";
+        if (!isShouting(first) && !one) return false;
         const std::string& next = at(i_);
         const bool newLine = i_ >= t_.size() || t_[i_].line > current_.back().line;
         if (current_.size() == 1) return standsAlone(first) && newLine && next != "(";
@@ -680,13 +705,13 @@ private:
         const bool inside = !current_.empty();
         if ((w == "else" || w == "endif") && s.size() > w.size() + 1 && s[w.size() + 1] != ' ') return fail("a preprocessor line that makes no sense", line);
         if (w == "if" || w == "ifdef" || w == "ifndef") {
-            conditions_.push_back({guardIf_ == i_ ? std::string() : s, open_, brackets_});
+            conditions_.push_back({guardIf_ == i_ ? std::string() : plainCondition(s), open_, brackets_});
         } else if (w == "elif" || w == "else" || w == "elifdef" || w == "elifndef") {
             if (conditions_.empty()) return fail("an #else without #if", line);
             Condition& c = conditions_.back();
             open_ = c.open;
             brackets_ = c.brackets;
-            c.text += " " + s;
+            c.text = withElse(c.text, s);
         } else if (w == "endif") {
             if (conditions_.empty()) return fail("an #endif without #if", line);
             conditions_.pop_back();
@@ -794,10 +819,14 @@ private:
         } else {
             const std::string& last = piece.tokens.back().text();
             describe(piece);
-            if (isShouting(piece.tokens[0].text()) && last != ";" && last != "}" && piece.kind != Kind::Define) {
+            const bool macro = isShouting(piece.tokens[0].text()) || (piece.tokens.size() == 4 && registers(piece.tokens[0].text()));
+            if (macro && last != ";" && last != "}" && piece.kind != Kind::Define) {
                 piece.kind = Kind::MacroLine;
                 piece.name = join(piece.ids).substr(0, 60);
                 piece.head = {};
+                size_t next = i_;
+                while (isDirective(at(next))) ++next;
+                piece.lastInScope = at(next) == "}" || (next >= t_.size() && open_.empty() && isMainFile(file_.path));
             }
         }
         file_.pieces.push_back(std::move(piece));
@@ -862,7 +891,11 @@ bool Piece::unnamedSpace() const {
 }
 std::string Piece::classes() const { return joinScopes(scopes, Scope::What::Class); }
 bool Piece::inClass() const { return !scopes.empty() && scopes.back().what == Scope::What::Class; }
-std::string Piece::access() const { return inClass() ? scopes.back().access : std::string(); }
+std::string Piece::access() const {
+    // public: and private: mean nothing to a friend or a static_assert
+    if (!inClass() || ids.empty() || textOf(ids[0]) == "friend" || textOf(ids[0]) == "static_assert") return {};
+    return scopes.back().access;
+}
 
 std::string SourceFile::lineText(int line) const {
     size_t from = 0;
@@ -877,6 +910,12 @@ std::string SourceFile::lineText(int line) const {
     while (!s.empty() && (s.back() == '\r' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
     const size_t first = s.find_first_not_of(" \t");
     return first == std::string::npos ? std::string() : s.substr(first);
+}
+
+bool isMainFile(const std::string& path) {
+    const size_t dot = path.rfind('.');
+    const std::string ext = dot == std::string::npos ? std::string() : path.substr(dot);
+    return oneOf(ext, {".c", ".cc", ".cpp", ".cxx", ".c++", ".cppm", ".ixx", ".cu"});
 }
 
 SourceFile readSource(std::string path, std::string text) {
