@@ -66,7 +66,7 @@ jobs:
     if: contains(github.event.pull_request.labels.*.name, 'move-only')
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
       - uses: Revengesuzuki/rsMovedOnly@main
 ```
