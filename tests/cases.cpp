@@ -89,6 +89,12 @@ TEST(inline_method_goes_to_the_source_file) {
     EXPECT(mentions(other.differences, "gained 'argument 1 defaults to 4'"));
 }
 
+TEST(inline_method_leaves_and_changes_its_access) {
+    const Report r = check({{"a.h", "class A {\npublic:\n  int f() { return 1; }\n};"}}, {{"a.h", "class A {\nprivate:\n  int f();\n};"}, {"a.cpp", "#include \"a.h\"\nint A::f() { return 1; }"}});
+    EXPECT(no(r));
+    EXPECT(mentions(r.differences, "access changed from public: to private:"));
+}
+
 TEST(out_of_the_unnamed_namespace) {
     const Report r = check({{"a.cpp", "namespace n { namespace { int f() { return 1; } } }"}}, {{"b.cpp", "namespace n { int f() { return 1; } }"}, {"b.h", "namespace n { int f(); }"}});
     EXPECT(yes(r));
