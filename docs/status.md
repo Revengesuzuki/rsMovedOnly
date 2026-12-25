@@ -86,6 +86,22 @@ Fetching is fast when the trees and the files of all picked commits are asked fo
 
 It helps to group all no answers by the kinds of their differences, not only the 100. A kind that is the only difference in many commits is a false alarm more often than not. Round 4 found the version ids, the include guard with a value and the longer include paths like that.
 
+## Whole pull requests
+
+Written on 26 December 2026, before the first pull request was measured. The seven rounds took one commit at a time. A pull request is what the action sees, and it can have many.
+
+Which ones: merges with two parents on the main line of the 113 projects of round 7 that have more than 300 such merges. The branch has 2 to 30 commits of its own and one common ancestor with the main line. Its title, or at least half of its commit subjects, speak of a move or of a split. For a merge without a title the name of the branch counts. From the common ancestor to the last commit of the branch, it adds a C or C++ file, changes another one, adds at least 20 lines and removes between 70 % and 130 % as many. At most 25 from one project.
+
+What is measured, with the rules of 0.6.0 and before any of them changes:
+
+- The answer for the branch, asked like the action asks: main line and last commit of the branch, without `--direct`.
+- The answer for each commit of the branch alone. When every one is a yes and the branch is a no, one of the answers is wrong or the rules do not add up, so all of these are read.
+- The answer for the merge itself, main line before and after it. It has to be the one of the branch, unless somebody changed code while merging.
+- A wrong yes is one where the second script finds code that came, went or changed and that no rule in [decisions.md](decisions.md) names.
+- A wrong no is one where all code of the branch only changed its place, as in the rounds. 100 no answers are drawn at random and read, and all of them are grouped by kind.
+
+Each kind that is found gets a test that shows it before the rule changes.
+
 ## Rules for this repository
 
 Everything is in English. The README says only what was tried. Commits, tags and releases carry the name Revengesuzuki and nobody else's. No code under a license that does not fit GPL-3.0.
