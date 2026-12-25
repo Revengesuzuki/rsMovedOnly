@@ -7,6 +7,7 @@
 #include <iterator>
 #include <map>
 #include <set>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -192,15 +193,43 @@ using Entities = std::unordered_map<Key, Entity>;
 // ---- includes -------------------------------------------------------------
 
 std::string includeName(const std::string& directive) {
-    constexpr size_t a = 9;  // after "#include "
+    const size_t a = directive.find(' ') + 1;  // after "#include " or "#import "
     if (directive.size() < a + 3 || (directive[a] != '<' && directive[a] != '"')) return {};
     const size_t b = directive.find(directive[a] == '<' ? '>' : '"', a + 1);
     return b == directive.size() - 1 ? directive.substr(a + 1, b - a - 1) : std::string();
 }
 
-bool pathEndsWith(const std::string& path, const std::string& tail) {
+bool pathEndsWith(std::string_view path, std::string_view tail) {
     if (tail.empty() || path.size() < tail.size() || path.compare(path.size() - tail.size(), tail.size(), tail) != 0) return false;
     return path.size() == tail.size() || path[path.size() - tail.size() - 1] == '/';
+}
+
+// x.pb.h is written by a tool from x.proto. Nothing for a name that does not say so.
+std::string writtenFrom(const std::string& name) {
+    static const std::pair<std::string, std::string> kinds[] = {{".grpc.pb.h", ".proto"}, {".pb.h", ".proto"}, {"_generated.h", ".fbs"}, {".capnp.h", ".capnp"}};
+    for (const auto& [end, source] : kinds)
+        if (name.size() > end.size() && name.ends_with(end)) return name.substr(0, name.size() - end.size()) + source;
+    return {};
+}
+
+// "$SomeOS: a.c,v 1.5 2020/01/01 12:00:00 me Exp $" becomes "$SomeOS$". CVS and its relatives write the rest at every commit.
+std::string withoutVersionId(const std::string& text) {
+    static const std::unordered_set<std::string> keywords = {"Id", "Header", "Revision", "Date", "Author", "Source", "State", "Locker", "Name", "RCSfile"};
+    std::string out;
+    size_t done = 0;
+    for (size_t at = text.find('$'); at != std::string::npos; at = text.find('$', at)) {
+        size_t k = at + 1;
+        while (k < text.size() && ((text[k] >= 'a' && text[k] <= 'z') || (text[k] >= 'A' && text[k] <= 'Z') || (k > at + 1 && text[k] >= '0' && text[k] <= '9'))) ++k;
+        const size_t end = text.find('$', k);
+        const std::string value = end == std::string::npos ? std::string() : text.substr(k, end - k);
+        if (k == at + 1 || value.rfind(": ", 0) != 0 || value.back() != ' ' || (!keywords.count(text.substr(at + 1, k - at - 1)) && value.find(",v ") == std::string::npos)) {
+            ++at;
+            continue;
+        }
+        out += text.substr(done, k - done) + "$";
+        done = at = end + 1;
+    }
+    return out + text.substr(done);
 }
 
 bool isHeader(const std::string& path) {
@@ -231,8 +260,10 @@ public:
         matchExact();
         matchFunctions();
         matchVariables();
+        matchVersionIds();
         matchInnerIncludes();
         matchMisplaced();
+        findConditions();
         compareEntities();
         macroNeighbours();
         softLeftovers();
@@ -404,9 +435,67 @@ private:
             });
     }
 
+    // The piece with its version control ids cut short, or nothing when it has none.
+    static Key plainId(const Piece& p) {
+        Ids ids = p.ids;
+        bool any = false;
+        for (int& id : ids) {
+            const std::string& s = textOf(id);
+            if (s.find('$') == std::string::npos) continue;
+            id = intern(withoutVersionId(s));
+            any = any || textOf(id).find('$') != std::string::npos;
+        }
+        if (!any) return {};
+        Key key = p.spaces() + "\n" + p.classes() + "\n" + p.condition + "\n" + static_cast<char>('a' + static_cast<int>(p.kind));
+        append(key, ids);
+        return key;
+    }
+
+    // __RCSID("$SomeOS: a.c,v 1.5 ... $"): the text is another one after every commit, and nobody typed it.
+    void matchVersionIds() {
+        const auto hit = [&](Ref& a, Ref& b) { out_.adjusted.push_back({label(*b.piece) + " has another version control id", placeOf(a), placeOf(b), {}}); };
+        match([](const Piece& p) { const Key key = plainId(p); return key.empty() ? key : p.file + "\n" + key; }, hit);
+        match([&](const Piece& p) { return find(before_, p.file) && find(after_, p.file) ? Key() : plainId(p); }, hit);
+        // A new file starts with such a line of its own, and it goes away with the file.
+        std::unordered_set<Key> was, now;
+        for (const Ref& r : old_.refs) was.insert(plainId(*r.piece));
+        for (const Ref& r : new_.refs) now.insert(plainId(*r.piece));
+        for (const bool isNew : {true, false})
+            for (Ref& r : (isNew ? new_ : old_).refs) {
+                const Key key = r.partner == -1 ? plainId(*r.piece) : Key();
+                if (key.empty() || isFunction(*r.piece) || !(isNew ? was : now).count(key) || find(isNew ? before_ : after_, r.piece->file)) continue;
+                r.partner = kExplained;
+                Finding x{label(*r.piece) + (isNew ? " added" : " removed") + ", it is the version control id of the file", {}, {}, {}};
+                (isNew ? x.newAt : x.oldAt) = placeOf(r);
+                out_.adjusted.push_back(std::move(x));
+            }
+    }
+
     void adjusted(std::string title, const Ref& a, const Ref& b) {
         Finding x{std::move(title), placeOf(a), placeOf(b), editsBetween(a, b)};
         out_.adjusted.push_back(std::move(x));
+    }
+
+    // The #if lines that were around p and are not around q in its other file, when that is the only change to them.
+    static std::string leftBehind(const Piece& p, const Piece& q) {
+        if (p.file == q.file) return {};
+        const auto split = [](const std::string& all) {
+            std::vector<std::string> parts;
+            for (size_t at = 0; at < all.size();) {
+                const size_t end = std::min(all.find(" / #", at), all.size());
+                parts.push_back(all.substr(at, end - at));
+                at = end + 3;
+            }
+            return parts;
+        };
+        const std::vector<std::string> was = split(p.condition), now = split(q.condition);
+        std::string left;
+        size_t k = 0;
+        for (const std::string& part : was) {
+            if (k < now.size() && now[k] == part) ++k;
+            else left += (left.empty() ? "" : " / ") + part;
+        }
+        return k == now.size() ? left : std::string();
     }
 
     // Same code, but the class, the access label or the #if around it is another one.
@@ -421,6 +510,12 @@ private:
                   } else if (p.access() != q.access()) {
                       why = "access changed from " + p.access() + " to " + q.access();
                   } else if (p.condition != q.condition) {
+                      if (const std::string left = leftBehind(p, q); !left.empty()) {
+                          auto& all = out_.leftConditions;
+                          auto it = std::find_if(all.begin(), all.end(), [&](const auto& x) { return x.condition == left && x.file == q.file; });
+                          if (it == all.end()) it = all.insert(all.end(), {left, q.file, 0, {}});
+                          ++it->pieces;
+                      }
                       why = "stands under " + (q.condition.empty() ? "no #if" : "'" + q.condition + "'") + ", was under " +
                             (p.condition.empty() ? "no #if" : "'" + p.condition + "'");
                   } else {
@@ -428,6 +523,15 @@ private:
                   }
                   out_.differences.push_back({label(q) + " " + why, placeOf(a), placeOf(b), {}});
               });
+    }
+
+    void findConditions() {
+        for (Report::LeftCondition& left : out_.leftConditions)
+            for (const Ref& r : new_.refs) {
+                if (r.piece->kind != Kind::Include || (" / " + r.piece->condition + " / ").find(" / " + left.condition + " / ") == std::string::npos) continue;
+                const std::vector<std::string> files = filesNamed(r.piece->file, includeName(r.piece->name));
+                if (std::find(files.begin(), files.end(), left.file) != files.end()) left.included.push_back(placeOf(r));
+            }
     }
 
     // How often the same piece stands in the same scope of the same file. Twice is never part of a move.
@@ -604,6 +708,10 @@ private:
                     accept(r, true);
                 }
             }
+            if (p.kind == Kind::Directive && lostCode.count(p.file) && onlyForwards(p)) {
+                r.partner = kExplained;
+                out_.notes.push_back({label(p) + " is new in a header that only includes others now. With -Werror it stops the build", {}, placeOf(r), {}});
+            }
             if (gotCode.count(p.file) && p.kind == Kind::MacroLine && p.alone && oldSoft.count(tokenKey(p))) accept(r, true);
             if (gotCode.count(p.file) && !find(before_, p.file) && startsFile(p, newCrowd)) {
                 r.partner = kExplained;
@@ -613,6 +721,11 @@ private:
             if (!p.opened.empty() && p.scopes.empty() && isMainFile(p.file) && homes.count(p.file)) {
                 const auto& was = homes.at(p.file);
                 if (std::any_of(was.begin(), was.end(), [&](const std::string& space) { return ("::" + space + "::").find("::" + p.opened + "::") != std::string::npos; })) accept(r, true);
+            }
+            // Each program has a main of its own.
+            if (p.kind == Kind::Function && p.name == "main" && p.scopes.empty() && gotCode.count(p.file) && !find(before_, p.file) && oldSoft.count(tokenKey(p)) && newCrowd.at(crowdKey(p)) == 1) {
+                r.partner = kExplained;
+                out_.notes.push_back({"function main is copied, so the new file is a program of its own", {}, placeOf(r), {}});
             }
             if (p.kind == Kind::ForwardClass && oldWords.count(intern(p.name))) accept(r, true);
             if (p.kind == Kind::Variable && hasWord(p, "extern") && !hasWord(p, "=") && oldVars.count(variableDeclKey(p))) accept(r, true);
@@ -626,6 +739,15 @@ private:
             if (p.kind == Kind::Directive && p.name.rfind("#undef ", 0) == 0) undefLeft(r);
             if (p.kind == Kind::Variable && hasWord(p, "extern") && !hasWord(p, "=") && newVars.count(variableDeclKey(p))) accept(r, false);
         }
+    }
+
+    // #warning "this header has moved" in an old header that has nothing left but includes.
+    bool onlyForwards(const Piece& p) const {
+        const auto speaks = [](const Piece& q) { return q.name.rfind("#warning ", 0) == 0 || q.name.rfind("#pragma message", 0) == 0; };
+        if (!speaks(p) || !isHeader(p.file) || !find(before_, p.file)) return false;
+        const auto& all = find(after_, p.file)->pieces;
+        return std::all_of(all.begin(), all.end(), [&](const Piece& q) { return q.kind == Kind::Include || speaks(q); }) &&
+               std::any_of(all.begin(), all.end(), [](const Piece& q) { return q.kind == Kind::Include; });
     }
 
     // The same #define line in a second file that received code. Nothing that was there before may use the name.
@@ -668,7 +790,7 @@ private:
     bool generated(const Piece& oldPiece, const std::string& oldName, const Piece& newPiece, const std::string& newName) const {
         if (oldPiece.file == newPiece.file || !newName.ends_with(".inc") || oldName.substr(oldName.rfind('/') + 1) != newName.substr(newName.rfind('/') + 1)) return false;
         if (!filesNamed(oldPiece.file, oldName).empty() || !filesNamed(newPiece.file, newName).empty()) return false;
-        const auto was = [&](const std::string& name) { return std::any_of(before_.begin(), before_.end(), [&](const SourceFile& f) { return pathEndsWith(f.path, plainTail(name)); }); };
+        const auto was = [&](const std::string& name) { return std::any_of(before_.begin(), before_.end(), [&](const SourceFile& f) { return canMean(name, f.path); }); };
         return !was(oldName) && !was(newName);
     }
 
@@ -714,15 +836,10 @@ private:
         if (!was) return false;
         for (const Piece& p : was->pieces) {
             if (p.kind != Kind::Include) continue;
-            const std::string tail = plainTail(includeName(p.name));
-            if (std::any_of(targets.begin(), targets.end(), [&](const std::string& target) { return pathEndsWith(target, tail); })) return true;
+            const std::string name = includeName(p.name);
+            if (std::any_of(targets.begin(), targets.end(), [&](const std::string& target) { return canMean(name, target); })) return true;
         }
         return false;
-    }
-
-    static std::string plainTail(std::string name) {
-        while (name.rfind("../", 0) == 0) name = name.substr(3);
-        return name;
     }
 
     // The files of the new side that an include in this file can mean. A file next to it wins.
@@ -731,9 +848,10 @@ private:
         if (name.empty()) return found;
         if (repository_.files) {
             found = repository_.files(name);
+            if (const std::string source = writtenFrom(name); found.empty() && !source.empty()) return repository_.files(source);
         } else {
             for (const SourceFile& f : after_)
-                if (pathEndsWith(f.path, plainTail(name))) found.push_back(f.path);
+                if (canMean(name, f.path)) found.push_back(f.path);
         }
         const std::string beside = from.substr(0, from.rfind('/') + 1) + name;
         if (from.find('/') != std::string::npos && std::find(found.begin(), found.end(), beside) != found.end()) return {beside};
@@ -816,10 +934,9 @@ private:
         const std::string name = includeName(p.name);
         if (name.empty()) return false;
         if (isStandardHeader(name)) return true;
-        const std::string tail = plainTail(name);
         for (const auto* files : {&after_, &before_})
             for (const SourceFile& f : *files)
-                if (pathEndsWith(f.path, tail)) return true;
+                if (canMean(name, f.path)) return true;
         return isHeader(name) && stem(name) == stem(p.file);  // foo.cpp includes foo.h
     }
 
@@ -1219,6 +1336,12 @@ private:
 };
 
 }  // namespace
+
+bool canMean(const std::string& name, const std::string& path) {
+    std::string_view tail = name;
+    while (tail.starts_with("../")) tail.remove_prefix(3);
+    return pathEndsWith(path, tail) || (path.find('/') != std::string::npos && pathEndsWith(tail, path));
+}
 
 Report compare(const std::vector<SourceFile>& before, const std::vector<SourceFile>& after, const Repository& repository) {
     return Comparer(before, after, repository).run();
