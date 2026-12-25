@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0.6.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 on 26 December, all in this private repository.
+Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0.7.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 and 0.7.0 on 26 December, all in this private repository.
 
 ## Done
 
@@ -8,9 +8,9 @@ Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0
 - Matching the pieces of both sides: `src/compare.cpp`, rules in [decisions.md](decisions.md)
 - Finding the old lines a new function was cut from: `src/align.cpp`, `splitFunctions` in `src/compare.cpp`
 - Lines that follow moved code (includes, `#define` copies, `#undef`, `using namespace`): `softLeftovers` in `src/compare.cpp`
-- Questions about unchanged files: `Repository` in `src/compare.h`, answered in `src/main.cpp` with `listFiles` and `hasInclude`
+- Questions about unchanged files: `Repository` in `src/compare.h`, answered in `src/main.cpp` with `listFiles` and `Includes`, which fetches files in a partial clone
 - Reports that save reading: `onlyPrefixes` for a namespace in front of names, `notLookedUp` for includes that a partial clone cannot look up, both in `src/compare.cpp`, printed by `explain` in `src/main.cpp`
-- Code that left its `#if`: `leftBehind` and `findConditions` in `src/compare.cpp`, printed with lines of the build files by `explainConditions` in `src/main.cpp`
+- Code that left its `#if`: `leftBehind` and `findConditions` in `src/compare.cpp`, printed with lines of the build files and includes by `explainConditions` in `src/main.cpp`
 - Generated headers with a source in the repository: `writtenFrom` in `src/compare.cpp`
 - Objective-C: `objectiveC` in `src/pieces.cpp`, and `isObjectiveC` in `src/git.cpp` tells `.m` files of other languages apart
 - Parameter names in declarations: `otherNames` and `otherwiseNamed` in `src/compare.cpp`, counted as `namesOnly`
@@ -27,9 +27,9 @@ Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0
 
 ## Next, in this order
 
-1. Try the tool on whole pull requests, not on single commits: a branch of several commits, compared with the point where it left. All seven counts took one commit at a time, and the action never does that.
-2. Code that left its `#if` behind. In 20 commits of the seventh count that is all the difference. The report shows the lines of the build files. Look at what it shows for them, and whether a reader can decide from that.
-3. A partial clone cannot look up an outside include. In 29 commits of the seventh count that is all the difference. All six that were tried in a full clone are a yes. See whether the tool could fetch only the files that git needs for one such question.
+1. `@import X;` in Objective-C is a no when it is new, but `#import <X/X.h>` is looked up in unchanged files. One pull request and one commit have such a line. They could be treated alike.
+2. A build file may ask for the same thing in other words, `if(ARCH MATCHES arm)` for `#ifdef HAS_NEON`. The report shows the line with the file, but not the `if` around it. That needs a little reading of CMake and make.
+3. 27 commits of round 7 have a file that cannot be read, and the whole answer is "cannot tell". See whether a file with one broken function could still be compared for the rest, without guessing.
 
 ## How to release
 
@@ -58,9 +58,9 @@ Which commits: the subject has "move only", "moveonly", "pure move" or "code mot
 | 4 | 872 | any, only new projects | 763 | 99, now 173 | 641, now 569 | 23, now 15 | 16 |
 | 5 | 804 | any, only new projects | 713 | 162, then 175 | 551, then 538 | 0 | 2 |
 | 6 | 1,435 | any, only new projects | 1,044 | 275, now 298 | 764, now 741 | 5 | 4 |
-| 7 | 2,600 | any | 2,600 | 513, now 538 | 2,055, now 2,033 | 32, now 29 | 1 |
+| 7 | 2,600 | any | 2,600 | 513, now 564 | 2,055, now 2,009 | 32, now 27 | 1 |
 
-The later numbers are after the rules changed. Rounds 1 to 6 were not counted again with the rules of 0.6.0. The 273, the 190, the 173, the 175, the 298 and the 538 were checked the second way, no wrong yes. The partial clones cannot answer the question about outside includes, so two more commits that needed it were no there. One of them was tried again in a full clone and is a yes.
+The later numbers are after the rules changed. Rounds 1 to 6 were not counted again with later rules. The 273, the 190, the 173, the 175, the 298 and the 564 were checked the second way, no wrong yes. Before 0.7.0 the partial clones could not answer the question about outside includes, so two more commits that needed it were no there. One of them was tried again in a full clone and is a yes.
 
 Round 3 took at most 170 commits from one project, 250 from the biggest, so that one does not fill the sample. One commit with 609 files was still downloading when the 100 were drawn, so it was not in the draw. Two commits changed only makefiles named `Makefile.inc`. They count as C in the 784 and not in the numbers after "now".
 
@@ -92,7 +92,7 @@ Written on 26 December 2026, before the first pull request was measured. The sev
 
 Which ones: merges with two parents on the main line of the 113 projects of round 7 that have more than 300 such merges. The branch has 2 to 30 commits of its own and one common ancestor with the main line. Its title, or at least half of its commit subjects, speak of a move or of a split. For a merge without a title the name of the branch counts. From the common ancestor to the last commit of the branch, it adds a C or C++ file, changes another one, adds at least 20 lines and removes between 70 % and 130 % as many. At most 25 from one project.
 
-What is measured, with the rules of 0.6.0 and before any of them changes:
+What was measured, with the rules of 0.6.0 and before any of them changed:
 
 - The answer for the branch, asked like the action asks: main line and last commit of the branch, without `--direct`.
 - The answer for each commit of the branch alone. When every one is a yes and the branch is a no, one of the answers is wrong or the rules do not add up, so all of these are read.
@@ -101,6 +101,24 @@ What is measured, with the rules of 0.6.0 and before any of them changes:
 - A wrong no is one where all code of the branch only changed its place, as in the rounds. 100 no answers are drawn at random and read, and all of them are grouped by kind.
 
 Each kind that is found gets a test that shows it before the rule changes.
+
+What came out: 542 merges of 69 projects, with 2,837 commits. Forks have some of the same merges, each counts once.
+
+| | Yes | No | Cannot tell |
+|---|---|---|---|
+| Branch, 0.6.0 | 38 | 495 | 9 |
+| Branch, 0.7.0 | 38 | 501 | 3 |
+
+- In 33 branches every commit alone is a yes, and all 33 are a yes. In the other five at least one commit alone is a no, and the branch as a whole only moves code.
+- Two merges have another answer than their branch. Both are in one project that takes over the work of another one and rewrites it while merging.
+- The second script found no wrong yes among the 38.
+- None of the 100 no answers was a false alarm. One merge was drawn twice, from a project and its fork, so 99 are different ones. Grouping all of them found nothing either.
+- Six of the nine that could not be read have a file with the name `Doxyfile.c++`. It has settings of Doxygen, and is no C++. The other three have brackets that do not match.
+- Of 3,000 random merges in ten of the projects, six have more than one common ancestor.
+
+The include question in partial clones was tried on the 29 commits of round 7 where it was all the difference. With the files next to the change, 25 are a yes, each in about a second. In three the whole repository was read and no file has the line, so the no is right. In one the line is in none of the 1,000 files.
+
+Code that left its `#if` behind was all the difference in 18 different commits of round 7 and the pull requests. 0.6.0 showed a line that decides in ten of them, a line without the file in two and nothing in six. Now all 18 show the build line or the include of the new file.
 
 ## Rules for this repository
 
