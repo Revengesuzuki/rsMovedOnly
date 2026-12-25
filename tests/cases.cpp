@@ -613,7 +613,6 @@ TEST(a_guard_that_is_not_the_first_line) {
     EXPECT(yes(moved("#include <x.h>\n" + guard, "#endif\n#include <y.h>\n")));
     EXPECT(yes(moved("#ifdef BIG_H\n" + guard, "#endif\n#else\n#error \"use big.h\"\n#endif\n")));
     EXPECT(no(moved("#ifndef A_H\n#define B_H\n", "#endif\n")));
-    EXPECT(no(moved(guard, "#endif\nint z;\n")));
     EXPECT(no(moved("#ifdef BIG_H\n" + guard, "#endif\n#else\nint z;\n#endif\n")));
     // in a source file it is no include guard
     EXPECT(no(check({{"a.c", "#include <x.h>\n" + guard + "int f() { return 1; }\n#endif"}, {"b.c", "int b;"}}, {{"a.c", "#include <x.h>\n" + guard + "#endif"}, {"b.c", "int b;\nint f() { return 1; }"}})));
@@ -760,4 +759,130 @@ TEST(a_property_in_another_category) {
     const std::string p = "@property int x;\n", end = "@end\n";
     EXPECT(yes(check({{"a.h", "@interface A : O\n" + end}, {"a.m", "@interface A ()\n" + p + end}}, {{"a.h", "@interface A : O\n" + p + end}, {"a.m", ""}})));
     EXPECT(no(check({{"a.h", "@interface A : O\n" + p + end}}, {{"a.h", "@interface A : O\n" + end + "@interface A (B)\n" + p + end}})));
+    // a named category, when nothing is left for the compiler to write
+    const std::string get = "- (int)x { return y; }\n", set = "- (void)setX:(int)a { y = a; }\n";
+    const auto moved = [&](const std::string& line, const std::string& methods, const std::string& more = "") {
+        return check({{"a.h", "@interface A : O\n" + line + end}, {"a.m", "@implementation A\n" + methods + more + end}},
+                     {{"a.h", "@interface A : O\n" + end + "@interface A (B)\n" + line + end}, {"a.m", "@implementation A\n" + more + end + "@implementation A (B)\n" + methods + end}});
+    };
+    EXPECT(yes(moved(p, get + set)));
+    EXPECT(yes(moved(p, get, set)));
+    EXPECT(no(moved(p, get)));
+    EXPECT(yes(moved("@property (readonly) int x;\n", get)));
+    EXPECT(yes(moved("@property (nonatomic, getter=isX, setter=putX:) int x;\n", "- (int)isX { return y; }\n- (void)putX:(int)a { y = a; }\n")));
+    EXPECT(no(moved("@property (nonatomic, getter=isX) int x;\n", get + set)));
+    EXPECT(no(moved("@property (class) int x;\n", get + set)));
+    EXPECT(yes(moved("@property (class, readonly) int x;\n", "+ (int)x { return y; }\n")));
+}
+
+// ---- false alarms of the seventh count
+
+TEST(a_guard_around_a_part_of_a_header) {
+    const std::string f = "static const int f[2] = {1, 2};\n", g = "inline int g() { return 2; }\n", guard = "#ifndef DIR_A_PART_H\n#define DIR_A_PART_H\n", rest = "int main() { return g(); }";
+    const auto after = [&](const std::string& code) { return check({{"m.c", f + g + rest}}, {{"m.c", "#include \"a_part.h\"\n" + rest}, {"a_part.h", code}}); };
+    EXPECT(yes(after(guard + f + "#endif\n" + g)));
+    EXPECT(yes(after("#ifndef DIR_A_PART_H_INCLUDED\n#define DIR_A_PART_H_INCLUDED\n" + f + "#endif\n" + g)));
+    EXPECT(no(after("#ifndef HAVE_F\n#define HAVE_F\n" + f + "#endif\n" + g)));  // a question, no guard
+    EXPECT(no(after("#ifndef DIR_A_PART_H\n#define DIR_A_PART_H\n" + f + "#else\n#endif\n" + g)));
+    // the guard itself may not go
+    const std::string h = "int h;\n";
+    EXPECT(yes(check({{"a_part.h", guard + f + "#endif\n" + h + g}}, {{"a_part.h", guard + f + "#endif\n" + g + h}})));
+    EXPECT(mentions(check({{"a_part.h", guard + f + "#endif\n" + h + g}}, {{"a_part.h", f + g + h}}).differences, "the include guard is gone"));
+}
+
+TEST(a_macro_line_that_ends_a_table) {
+    const std::string table = "BEGIN_EVENT_TABLE(A, B)\n    EVT_MENU(1, A::f)\nEND_EVENT_TABLE()\n", f = "void A::f() { x(); }\n", g = "void A::g() { y(); }\n";
+    EXPECT(yes(check({{"a.cpp", table + f + g}}, {{"a.cpp", table + g}, {"b.cpp", f}})));
+    EXPECT(no(check({{"a.cpp", "FAST_CODE(1)\n" + f + g}}, {{"a.cpp", "FAST_CODE(1)\n" + g}, {"b.cpp", f}})));
+    EXPECT(no(check({{"a.cpp", table + f}}, {{"a.cpp", "BEGIN_EVENT_TABLE(A, B)\nEND_EVENT_TABLE()\n    EVT_MENU(1, A::f)\n" + f}})));
+    // a macro that stands before a namespace or another table once needs nothing after it
+    const Report r = check({{"a.cpp", "IMPLEMENT_APP(A)\nBEGIN_TABLE(A)\nEND_TABLE()\n" + f}}, {{"a.cpp", "BEGIN_TABLE(A)\nEND_TABLE()\nIMPLEMENT_APP(A)\n" + f}});
+    EXPECT(yes(r));
+    EXPECT(mentions(r.notes, "macro line IMPLEMENT_APP(A) now stands before function A::f"));
+    EXPECT(yes(check({{"a.h", "ENCODER(A)\nnamespace q = x::y;\n" + g}}, {{"a.h", "namespace q = x::y;\nENCODER(A)\n" + g}})));
+}
+
+TEST(frames_that_end_with_a_semicolon) {
+    const std::string on = "_SD_BEGIN_DECLARATIONS;\n", off = "_SD_END_DECLARATIONS;\n";
+    EXPECT(yes(check({{"a.h", "#pragma once\n" + on + "int f(void);\nint g(void);\n" + off}}, {{"a.h", "#pragma once\n" + on + "int f(void);\n" + off}, {"b.h", "#pragma once\n" + on + "int g(void);\n" + off}})));
+    EXPECT(no(check({{"a.h", "#pragma once\nLIMIT;\nint f(void);\nint g(void);"}}, {{"a.h", "#pragma once\nLIMIT;\nint f(void);"}, {"b.h", "#pragma once\nLIMIT;\nint g(void);"}})));
+}
+
+TEST(hidden_functions) {
+    const std::string body = "int f(int a)\n{ return a; }\n", g = "int g(void) { return f(1); }";
+    EXPECT(yes(check({{"a.c", "static " + body + g}}, {{"a.c", "#include \"b.h\"\n" + g}, {"b.h", "#pragma once\nint f(int a) DECLSPEC_HIDDEN;"}, {"b.c", "#include \"b.h\"\n" + body}})));
+    EXPECT(yes(check({{"a.c", "static " + body + g}}, {{"a.c", "#include \"b.h\"\n" + g}, {"b.h", "#pragma once\nQ_DECL_HIDDEN int f(int a);"}, {"b.c", "#include \"b.h\"\n" + body}})));
+    EXPECT(no(check({{"a.c", "static " + body + g}}, {{"a.c", "#include \"b.h\"\n" + g}, {"b.h", "#pragma once\nint f(int a) DEPRECATED;"}, {"b.c", "#include \"b.h\"\n" + body}})));
+}
+
+TEST(an_error_line_in_a_new_header) {
+    const std::string check1 = "#ifndef BUILD_CORE\n#error \"needs BUILD_CORE\"\n#endif\n", old = "#pragma once\n" + check1 + "int f(void);\nint g(void);\n";
+    const auto after = [&](const std::string& b) { return check({{"a.h", old}}, {{"a.h", "#pragma once\n" + check1 + "int f(void);\n"}, {"b.h", "#pragma once\n" + b}}); };
+    const Report r = after(check1 + "int g(void);\n");
+    EXPECT(yes(r));
+    EXPECT(mentions(r.notes, "is copied into a new file, so that one stops the build too"));
+    EXPECT(no(after("#ifndef BUILD_CORE\n#error \"needs more\"\n#endif\nint g(void);\n")));
+    EXPECT(no(after("#ifdef BUILD_CORE\n#error \"needs BUILD_CORE\"\n#endif\nint g(void);\n")));
+    EXPECT(no(check({{"a.h", old}, {"b.h", "int h;"}}, {{"a.h", "#pragma once\n" + check1 + "int f(void);\n"}, {"b.h", check1 + "int h;\nint g(void);\n"}})));  // not a new file
+}
+
+TEST(a_using_line_that_nobody_needs) {
+    const std::string f = "int f() { return Map().size(); }\n", g = "int g() { return 2; }\n";
+    EXPECT(yes(check({{"a.cpp", "using lib::Map;\n" + f + g}}, {{"a.cpp", g}, {"b.cpp", "using namespace lib;\n" + f}, {"c.cpp", "using namespace lib;\nint c;"}})) == false);  // using namespace came from nowhere
+    EXPECT(yes(check({{"a.cpp", "using lib::Map;\nusing lib::Set;\n" + f + g}}, {{"a.cpp", g}, {"b.cpp", "using lib::Map;\n" + f}})));
+    EXPECT(no(check({{"a.cpp", "using lib::Set;\n" + f + g + "Set s;"}}, {{"a.cpp", g + "Set s;"}, {"b.cpp", f}})));  // still used
+    EXPECT(no(check({{"a.cpp", "using lib::Set;\n" + g}}, {{"a.cpp", g}})));                                            // no code left
+    EXPECT(no(check({{"a.cpp", "using namespace lib::Set;\n" + f + g}}, {{"a.cpp", g}, {"b.cpp", f}})));
+    EXPECT(no(check({{"a.cpp", "using Set = lib::Set;\n" + f + g}}, {{"a.cpp", g}, {"b.cpp", f}})));
+}
+
+TEST(includes_that_go_after_a_split) {
+    const std::string f = "int f();\n", g = "int g();\n";
+    // x.cpp gets the new header in the place of an old one that did not change
+    const Report r = check({{"a.h", "#pragma once\n" + f + g}, {"x.cpp", "#include \"a.h\"\n#include <other/big.h>\nint x;"}}, {{"a.h", "#pragma once\n" + f}, {"b.h", "#pragma once\n" + g}, {"x.cpp", "#include \"b.h\"\nint x;"}});
+    EXPECT(yes(r));
+    EXPECT(mentions(r.notes, "'#include <other/big.h>' is gone, what it brought is not checked"));
+    EXPECT(no(check({{"a.h", "#pragma once\n" + f + g}, {"x.cpp", "#include <other/big.h>\nint x;"}}, {{"a.h", "#pragma once\n" + f}, {"b.h", "#pragma once\n" + g}, {"x.cpp", "int x;"}})));
+    // the same line twice
+    EXPECT(yes(check({{"a.cpp", "#include <x.h>\n#include <x.h>\nint f() { return 1; }\nint g;"}}, {{"a.cpp", "#include <x.h>\nint g;"}, {"b.cpp", "int f() { return 1; }"}})));
+    EXPECT(no(check({{"a.cpp", "#include <x.h>\nint f() { return 1; }\nint g;"}}, {{"a.cpp", "#include <x.h>\n#include <x.h>\nint g;"}, {"b.cpp", "int f() { return 1; }"}})));
+}
+
+TEST(a_macro_with_two_forms_is_copied) {
+    const std::string two = "#ifdef X\n#define UNUSED(a)\n#else\n#define UNUSED(a) a\n#endif\n", f = "int f(int UNUSED(a)) { return 1; }\n", g = "int g(int UNUSED(a)) { return 2; }\n";
+    EXPECT(yes(check({{"a.cpp", two + f + g}}, {{"a.cpp", two + f}, {"b.cpp", two + g}})));
+    EXPECT(no(check({{"a.cpp", two + f + g}}, {{"a.cpp", two + f}, {"b.cpp", "#ifdef X\n#define UNUSED(a)\n#else\n#define UNUSED(a) (a)\n#endif\n" + g}})));
+    // a #define that is taken back at the end
+    const std::string on = "#define dout_context g\n", off = "#undef dout_context\n", use = "inline void h() { dout_context(); }\n";
+    EXPECT(yes(check({{"a.cpp", on + "void k() { dout_context(); }\n" + use}}, {{"a.cpp", on + "void k() { dout_context(); }\n"}, {"b.h", "#pragma once\n" + on + use + off}})));
+    EXPECT(no(check({{"a.cpp", on + "void k() { dout_context(); }\n" + use}}, {{"a.cpp", on + "void k() { dout_context(); }\n"}, {"b.h", "#pragma once\n" + off + on + use}})));
+}
+
+TEST(preprocessor_lines_inside_extern_c) {
+    const std::string line = "#undef MIN\n", f = "int f(void);\n";
+    EXPECT(yes(check({{"a.h", "#pragma once\n" + line + "extern \"C\" {\n" + f + "}"}}, {{"a.h", "#pragma once\nextern \"C\" {\n" + line + f + "}"}})));
+}
+
+TEST(a_function_that_left_its_if_and_its_static) {
+    const Report r = check({{"a.c", "#ifdef NEON\nstatic inline int f(int a) { return a; }\n#endif\nint g;"}}, {{"a.c", "#ifdef NEON\nint f(int a);\n#endif\nint g;"}, {"b.c", "int f(int a) { return a; }"}});
+    EXPECT(no(r));
+    EXPECT(mentions(r.differences, "function f stands under no #if, was under '#ifdef NEON'"));
+    EXPECT(r.leftConditions.size() == 1);
+}
+
+TEST(an_error_line_with_the_name_of_the_header) {
+    const std::string f = "int f(void);\n";
+    const auto header = [&](const std::string& guard, const std::string& inside, const std::string& name) {
+        return "#ifndef " + guard + "\n#define " + guard + "\n#ifndef " + inside + "\n#error \"Only include " + name + " from core.h.\"\n#endif\n" + f + "#endif\n";
+    };
+    const std::string old = header("OLD_INL_H", "OLD_INSIDE", "old_inl.h");
+    const auto after = [&](const std::string& code) { return check({{"dir/old_inl.h", old}}, {{"dir/new_inl.h", code}}); };
+    const Report r = after(header("NEW_INL_H", "NEW_INSIDE", "new_inl.h"));
+    EXPECT(yes(r));
+    EXPECT(mentions(r.notes, "has the new name of the header, under another #if"));
+    EXPECT(yes(after(header("NEW_INL_H", "OLD_INSIDE", "dir/new_inl.h"))));
+    EXPECT(no(after(header("NEW_INL_H", "NEW_INSIDE", "other.h"))));
+    EXPECT(no(after("#ifndef NEW_INL_H\n#define NEW_INL_H\n#ifdef OLD_INSIDE\n#error \"Only include new_inl.h from core.h.\"\n#endif\n" + f + "#endif\n")));
+    EXPECT(no(after("#ifndef NEW_INL_H\n#define NEW_INL_H\n" + f + "#endif\n")));
+    EXPECT(no(check({{"old.h", old}, {"new_inl.h", "int x;"}}, {{"new_inl.h", header("NEW_INL_H", "NEW_INSIDE", "new_inl.h") + "int x;"}})));  // it was there before
 }

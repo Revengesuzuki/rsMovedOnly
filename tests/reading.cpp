@@ -245,3 +245,7 @@ TEST(pieces_without_a_plain_name) {
     EXPECT(outline("void *out __attribute__((used));\nint a ALIGNED(8) = 3;\nstatic __attribute__((used)) int b;") == "variable out | variable a | variable b");
     EXPECT(outline("switch (op[0]) {\n  case 1: break;\n}\nint a;") == "code switch");
 }
+
+TEST(a_space_inside_an_objective_c_string) {
+    EXPECT(outline("@implementation A\n- (void)a { [b c: @ \"x\"]; }\n@end") == outline("@implementation A\n- (void)a { [b c: @\"x\"]; }\n@end"));
+}
