@@ -9,13 +9,12 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "align.h"
 #include "stdheaders.h"
 
 namespace rsmo {
 
 namespace {
-
-constexpr size_t kLargeAlign = 25'000'000;  // cells in the alignment table
 
 struct Ref {
     const SourceFile* file = nullptr;
@@ -65,57 +64,27 @@ std::string shorten(std::string s, size_t limit = 160) {
 
 // ---- token differences ----------------------------------------------------
 
-std::vector<Edit> editsBetween(const Ref& a, const Ref& b) {
-    const Ids& x = a.piece->ids;
-    const Ids& y = b.piece->ids;
-    size_t head = 0;
-    while (head < x.size() && head < y.size() && x[head] == y[head]) ++head;
-    size_t tail = 0;
-    while (tail < x.size() - head && tail < y.size() - head && x[x.size() - 1 - tail] == y[y.size() - 1 - tail]) ++tail;
-    const size_t n = x.size() - head - tail;
-    const size_t m = y.size() - head - tail;
+Edit editAt(const Ref& a, const Ref& b, const Run& r) {
+    const auto& ot = a.piece->tokens;
+    const auto& nt = b.piece->tokens;
+    const size_t oi = std::min(r.a0, ot.size() - 1);
+    const size_t ni = std::min(r.b0, nt.size() - 1);
+    const auto code = [](const Ids& ids, size_t from, size_t to) {
+        return shorten(join(Ids(ids.begin() + static_cast<std::ptrdiff_t>(from), ids.begin() + static_cast<std::ptrdiff_t>(to))));
+    };
+    Edit e;
+    e.oldAt = {a.piece->file, ot[oi].line};
+    e.newAt = {b.piece->file, nt[ni].line};
+    e.oldLine = shorten(a.file->lineText(ot[oi].line));
+    e.newLine = shorten(b.file->lineText(nt[ni].line));
+    e.oldCode = code(a.piece->ids, r.a0, r.a1);
+    e.newCode = code(b.piece->ids, r.b0, r.b1);
+    return e;
+}
 
+std::vector<Edit> editsBetween(const Ref& a, const Ref& b) {
     std::vector<Edit> edits;
-    auto add = [&](size_t i0, size_t i1, size_t j0, size_t j1) {
-        Edit e;
-        const auto& ot = a.piece->tokens;
-        const auto& nt = b.piece->tokens;
-        const size_t oi = std::min(i0, ot.size() - 1);
-        const size_t ni = std::min(j0, nt.size() - 1);
-        e.oldAt = {a.piece->file, ot[oi].line};
-        e.newAt = {b.piece->file, nt[ni].line};
-        e.oldLine = shorten(a.file->lineText(ot[oi].line));
-        e.newLine = shorten(b.file->lineText(nt[ni].line));
-        e.oldCode = shorten(join(Ids(x.begin() + static_cast<std::ptrdiff_t>(i0), x.begin() + static_cast<std::ptrdiff_t>(i1))));
-        e.newCode = shorten(join(Ids(y.begin() + static_cast<std::ptrdiff_t>(j0), y.begin() + static_cast<std::ptrdiff_t>(j1))));
-        edits.push_back(std::move(e));
-    };
-    if (n == 0 && m == 0) return edits;
-    if (n * m > kLargeAlign) {
-        add(head, head + n, head, head + m);
-        return edits;
-    }
-    std::vector<int> table((n + 1) * (m + 1), 0);
-    auto cell = [&](size_t i, size_t j) -> int& { return table[i * (m + 1) + j]; };
-    for (size_t i = n; i-- > 0;)
-        for (size_t j = m; j-- > 0;)
-            cell(i, j) = x[head + i] == y[head + j] ? cell(i + 1, j + 1) + 1 : std::max(cell(i + 1, j), cell(i, j + 1));
-    size_t i = 0, j = 0, i0 = 0, j0 = 0;
-    auto flush = [&] {
-        if (i > i0 || j > j0) add(head + i0, head + i, head + j0, head + j);
-    };
-    while (i < n || j < m) {
-        if (i < n && j < m && x[head + i] == y[head + j]) {
-            flush();
-            ++i, ++j;
-            i0 = i, j0 = j;
-        } else if (j >= m || (i < n && cell(i + 1, j) >= cell(i, j + 1))) {
-            ++i;
-        } else {
-            ++j;
-        }
-    }
-    flush();
+    for (const Run& r : tidy(differences(a.piece->ids, b.piece->ids))) edits.push_back(editAt(a, b, r));
     return edits;
 }
 
@@ -170,8 +139,8 @@ Ids bareType(const Piece& p) {
 }
 
 // What a function is, apart from linkage words, extras and the body.
-Key functionKey(const Piece& p) {
-    Key key = fullPath(p) + "\n";
+Key functionKey(const Piece& p, const std::string& path) {
+    Key key = path + "\n";
     append(key, p.head.templ);
     append(key, bareType(p));
     append(key, p.head.name);
@@ -257,6 +226,7 @@ public:
         collect(after_, new_);
         out_.pieces = static_cast<int>(old_.refs.size());
 
+        findHomes();
         matchExact();
         matchFunctions();
         matchVariables();
@@ -332,6 +302,49 @@ private:
         }
     }
 
+    // The namespaces a file opens for all its code, and one of them inside another.
+    static std::vector<std::string> openedBy(const SourceFile& f) {
+        std::vector<std::string> names;
+        for (const Piece& p : f.pieces)
+            if (!p.opened.empty() && p.scopes.empty()) names.push_back(p.opened);
+        const size_t n = names.size();
+        for (size_t i = 0; i < n; ++i)
+            for (size_t j = 0; j < n; ++j)
+                if (i != j) names.push_back(names[i] + "::" + names[j]);
+        return names;
+    }
+
+    // ref stands in namespace "is" of a file that opens the rest of "wanted".
+    bool opens(const Ref& ref, const std::string& wanted, const std::string& is) const {
+        if (!is.empty() || wanted.empty()) return false;
+        const auto& names = opened_.at(ref.file);
+        return std::find(names.begin(), names.end(), wanted) != names.end();
+    }
+
+    // void X::f() in the global namespace is N::X::f when the file says "using namespace N" and N::X::f is known.
+    void findHomes() {
+        std::unordered_set<std::string> known;
+        for (const Side* side : {&old_, &new_})
+            for (const Ref& r : side->refs) {
+                if (!opened_.count(r.file)) opened_[r.file] = openedBy(*r.file);
+                if (isFunction(*r.piece)) known.insert(fullPath(*r.piece) + "\n" + join(r.piece->head.name));
+            }
+        for (const Side* side : {&old_, &new_})
+            for (const Ref& r : side->refs) {
+                if (!isFunction(*r.piece) || !r.piece->spaces().empty()) continue;
+                const std::string path = fullPath(*r.piece);
+                for (const std::string& space : opened_.at(r.file)) {
+                    const std::string longer = path.empty() ? space : space + "::" + path;
+                    if (known.count(longer + "\n" + join(r.piece->head.name))) homes_[r.piece] = longer;
+                }
+            }
+    }
+
+    std::string home(const Piece& p) const {
+        const auto it = homes_.find(&p);
+        return it == homes_.end() ? fullPath(p) : it->second;
+    }
+
     static bool preprocessor(const Piece& p) { return p.kind == Kind::Include || p.kind == Kind::Define || p.kind == Kind::Directive; }
     static bool counts(const Piece& p) { return p.kind != Kind::Include; }
 
@@ -351,6 +364,12 @@ private:
               [&](Ref& a, Ref& b) {
                   if (counts(*a.piece)) ++out_.moved;
                   if (preprocessor(*a.piece)) return;
+                  const bool sameHome = isFunction(*a.piece) && home(*a.piece) == home(*b.piece);
+                  if (sameHome || opens(a, b.piece->spaces(), a.piece->spaces()) || opens(b, a.piece->spaces(), b.piece->spaces())) {
+                      const std::string space = b.piece->spaces();
+                      out_.adjusted.push_back({label(*b.piece) + " is now written in " + (space.empty() ? "the global namespace" : "namespace " + space) + ", which the file already used", placeOf(a), placeOf(b), {}});
+                      return;
+                  }
                   ++namespaceChanges_[{a.piece->spaces(), b.piece->spaces()}].count;
                   auto& change = namespaceChanges_[{a.piece->spaces(), b.piece->spaces()}];
                   if (change.count == 1) change.first = {label(*a.piece), placeOf(a), placeOf(b), {}};
@@ -361,7 +380,7 @@ private:
         match(
             [&](const Piece& p) -> Key {
                 if (p.kind != Kind::Function || !p.head.ok) return {};
-                Key key = p.condition + "\n" + functionKey(p);
+                Key key = p.condition + "\n" + functionKey(p, home(p));
                 append(key, p.head.rest);
                 return key;
             },
@@ -418,11 +437,11 @@ private:
         return crowd;
     }
 
-    static Entities entitiesOf(const Side& side) {
+    Entities entitiesOf(const Side& side) const {
         Entities all;
         for (const Ref& ref : side.refs) {
             if (!isFunction(*ref.piece)) continue;
-            Entity& e = all[functionKey(*ref.piece)];
+            Entity& e = all[functionKey(*ref.piece, home(*ref.piece))];
             const Piece& p = *ref.piece;
             auto extra = [&](const std::string& text) { e.extras[intern(text)] = text; };
             e.extras.insert(p.head.extras.begin(), p.head.extras.end());
@@ -442,7 +461,7 @@ private:
         auto judge = [&](Ref& ref, const Entities& mine, const Entities& theirs, bool isNew) {
             const Piece& p = *ref.piece;
             if (!isFunction(p)) return;
-            const Key key = functionKey(p);
+            const Key key = functionKey(p, home(p));
             auto other = theirs.find(key);
             if (other == theirs.end()) return;  // stays a leftover
             const Entity& oldE = isNew ? other->second : mine.at(key);
@@ -631,6 +650,7 @@ private:
                 for (size_t k = 0; k < it->second.size() && k < 50; ++k) consider(i, it->second[k]);
             }
         }
+        std::vector<std::pair<int, int>> changed;
         std::stable_sort(pairs.begin(), pairs.end(), [](const Pair& x, const Pair& y) { return x.score > y.score; });
         for (const Pair& pair : pairs) {
             Ref& a = old_.refs[static_cast<size_t>(pair.a)];
@@ -638,6 +658,13 @@ private:
             if (a.partner != -1 || b.partner != -1) continue;
             a.partner = pair.b;
             b.partner = pair.a;
+            changed.push_back({pair.a, pair.b});
+        }
+        splitFunctions(changed, gone, added);
+        for (const auto& [i, j] : changed) {
+            const Ref& a = old_.refs[static_cast<size_t>(i)];
+            const Ref& b = new_.refs[static_cast<size_t>(j)];
+            if (told_.count(i)) continue;
             const bool moved = a.piece->file != b.piece->file;
             Finding x{label(*b.piece) + (moved ? " moved and changed" : " changed"), placeOf(a), placeOf(b), editsBetween(a, b)};
             const std::string was = fullPath(*a.piece), now = fullPath(*b.piece);
@@ -656,6 +683,114 @@ private:
             if (b.partner != -1) continue;
             const char* what = known.count(tokenKey(*b.piece)) ? " is a second copy" : b.piece->kind == Kind::Include ? " was in none of the old files, what it brings is not checked" : " is new";
             out_.differences.push_back({label(*b.piece) + what, {}, placeOf(b), {}});
+        }
+    }
+
+    // The body of a function without its braces, and where it starts in the piece.
+    static std::pair<Ids, size_t> bodyOf(const Piece& p) {
+        if (p.kind != Kind::Function || !p.head.ok) return {};
+        const Ids& rest = p.head.rest;
+        const int open = intern("{");
+        if (rest.size() < 2 || rest.front() != open || rest.back() != intern("}")) return {};
+        return {Ids(rest.begin() + 1, rest.end() - 1), p.ids.size() - rest.size() + 1};
+    }
+
+    static Ids without(const Ids& ids, const std::vector<std::pair<size_t, size_t>>& cuts, std::vector<size_t>& origin) {
+        Ids left;
+        origin.clear();
+        for (size_t i = 0; i < ids.size(); ++i) {
+            const bool cut = std::any_of(cuts.begin(), cuts.end(), [&](const auto& c) { return i >= c.first && i < c.second; });
+            if (cut) continue;
+            left.push_back(ids[i]);
+            origin.push_back(i);
+        }
+        origin.push_back(ids.size());
+        return left;
+    }
+
+    // Part of a changed function became a function of its own, or a function was put back into its caller.
+    // Both sides did change, so this stays a no. The report shows only what is left to read.
+    void splitFunctions(const std::vector<std::pair<int, int>>& changed, const std::vector<int>& gone, const std::vector<int>& added) {
+        auto look = [&](bool out) {  // out: from an old function into a new one
+            Side& smallSide = out ? new_ : old_;
+            const std::vector<int>& smalls = out ? added : gone;
+            for (const auto& [i, j] : changed) {
+                if (told_.count(i)) continue;
+                const Ref& a = old_.refs[static_cast<size_t>(i)];
+                const Ref& b = new_.refs[static_cast<size_t>(j)];
+                if (a.piece->kind != Kind::Function || b.piece->kind != Kind::Function) continue;
+                const Ids& big = out ? a.piece->ids : b.piece->ids;
+                const Ids& other = out ? b.piece->ids : a.piece->ids;
+                size_t cost = runTokens(differences(big, other));
+                std::vector<std::pair<size_t, size_t>> cuts;
+                std::vector<Finding> parts;
+                std::vector<size_t> origin;
+                for (int s : smalls) {
+                    Ref& g = smallSide.refs[static_cast<size_t>(s)];
+                    if (g.partner != -1 && g.partner != kPart) continue;
+                    const auto [body, start] = bodyOf(*g.piece);
+                    if (body.empty() || body.size() > big.size() * 2) continue;
+                    const Part part = findPart(big, body);
+                    if (!part.found) continue;
+                    if (std::any_of(cuts.begin(), cuts.end(), [&](const auto& c) { return part.from < c.second && c.first < part.to; })) continue;
+                    // the code must really be missing on the other side
+                    std::vector<std::pair<size_t, size_t>> tryCuts = cuts;
+                    tryCuts.push_back({part.from, part.to});
+                    const size_t left = runTokens(differences(without(big, tryCuts, origin), other));
+                    if (left + (part.to - part.from) / 8 > cost) continue;
+                    cost = left;
+                    cuts = std::move(tryCuts);
+                    g.partner = kPart;
+
+                    const Ref& f = out ? a : b;
+                    Finding x;
+                    x.title = label(*g.piece) + (out ? " is new, its body is lines " : " is gone, its body is now lines ") + std::to_string(f.piece->tokens[part.from].line) + "-" +
+                              std::to_string(f.piece->tokens[part.to - 1].line) + " of " + label(*f.piece);
+                    if (part.runs.empty()) x.title += ", nothing changed";
+                    (out ? x.oldAt : x.newAt) = Place{f.piece->file, f.piece->tokens[part.from].line};
+                    (out ? x.newAt : x.oldAt) = placeOf(g);
+                    for (const Run& r : part.runs) {
+                        const Run big0{part.from + r.a0, part.from + r.a1, start + r.b0, start + r.b1};
+                        x.edits.push_back(out ? editAt(f, g, big0) : editAt(g, f, {big0.b0, big0.b1, big0.a0, big0.a1}));
+                    }
+                    parts.push_back(std::move(x));
+                }
+                if (parts.empty()) continue;
+                told_.insert(i);
+                Finding rest{label(*b.piece) + (out ? " gave away the lines below" : " took in the lines below"), placeOf(a), placeOf(b), {}};
+                if (a.piece->file != b.piece->file) rest.title += " and moved";
+                const Ids left = without(big, cuts, origin);
+                for (const Run& r : tidy(differences(left, other))) {
+                    // a run over a cut shows only what stands on its own
+                    const size_t from = origin[r.a0];
+                    const size_t to = r.a1 > r.a0 ? origin[r.a1 - 1] + 1 : from;
+                    Run full{from, to, r.b0, r.b1};
+                    Edit e = out ? editAt(a, b, full) : editAt(a, b, {full.b0, full.b1, full.a0, full.a1});
+                    const std::string own = shorten(join(Ids(left.begin() + static_cast<std::ptrdiff_t>(r.a0), left.begin() + static_cast<std::ptrdiff_t>(r.a1))));
+                    (out ? e.oldCode : e.newCode) = own;
+                    rest.edits.push_back(std::move(e));
+                }
+                out_.differences.push_back(std::move(rest));
+                for (Finding& x : parts) out_.differences.push_back(std::move(x));
+            }
+        };
+        look(true);
+        look(false);
+
+        // The declaration of such a function has nothing to add.
+        for (const bool isNew : {true, false}) {
+            Side& side = isNew ? new_ : old_;
+            const auto name = [&](const Piece& p) { return home(p) + "::" + join(p.head.name) + "/" + std::to_string(p.head.params.size()); };
+            std::unordered_set<std::string> parts;
+            for (const Ref& r : side.refs)
+                if (r.partner == kPart) parts.insert(name(*r.piece));
+            for (Ref& r : side.refs) {
+                if (r.partner != -1 || r.piece->kind != Kind::Declaration || !parts.count(name(*r.piece))) continue;
+                r.partner = kPart;
+                Finding x{label(*r.piece) + (isNew ? " added" : " removed") + ", it belongs to a function listed above", {}, {}, {}};
+                (isNew ? x.newAt : x.oldAt) = placeOf(r);
+                out_.adjusted.push_back(std::move(x));
+            }
         }
     }
 
@@ -753,6 +888,7 @@ private:
     }
 
     static constexpr int kExplained = -2;
+    static constexpr int kPart = -3;
 
     struct SpaceChange {
         int count = 0;
@@ -763,7 +899,10 @@ private:
     const std::vector<SourceFile>& after_;
     const FileExists& exists_;
     Side old_, new_;
+    std::map<const SourceFile*, std::vector<std::string>> opened_;
+    std::unordered_map<const Piece*, std::string> homes_;
     std::map<std::pair<std::string, std::string>, SpaceChange> namespaceChanges_;
+    std::set<int> told_;  // changed functions that splitFunctions already reported
     Report out_;
 };
 

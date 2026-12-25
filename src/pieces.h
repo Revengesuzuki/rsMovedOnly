@@ -60,6 +60,7 @@ struct Piece {
     std::string condition;    // the #if lines around it, without the include guard
     Head head;                // for functions and declarations
     int line = 0;
+    std::string opened;       // using namespace NAME;
     int follower = -1;        // MacroLine: index of the next piece in the same scope
 
     std::string spaces() const;   // namespaces around it: a::b, without unnamed ones

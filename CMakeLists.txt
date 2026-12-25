@@ -11,6 +11,7 @@ endif()
 find_package(Threads REQUIRED)
 
 add_library(rsmo STATIC
+  src/align.cpp
   src/compare.cpp
   src/git.cpp
   src/lexer.cpp

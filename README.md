@@ -31,7 +31,7 @@ cmake --build build
 ctest --test-dir build
 ```
 
-The tests pass on Linux with GCC 13 and Clang 18, and on Windows with Visual C++. They have not run on macOS yet.
+The tests pass on Linux with GCC 13 and Clang 18, on Windows with Visual C++, and on macOS with the Xcode compiler.
 
 ## Use it
 
@@ -57,13 +57,21 @@ Files in other languages are listed, not checked. A yes says nothing about your 
 
 Two kinds of spacing are ignored that can matter in rare code: spaces between tokens inside a macro that turns its argument into text, and line numbers seen by `__LINE__`.
 
-If you cut a part out of a long function and make a new function from it, the answer is no. The old function did change. The report does not yet say that the new function is that missing part.
+If you cut a part out of a long function and make a new function from it, the answer is no, because the old function did change. The report then names the lines the new function came from and prints only what differs:
+
+```console
+  function add_all is new, its body is lines 3-6 of function f, nothing changed
+```
+
+It does the same for a function that went back into its caller.
 
 ## How it was tried
 
 The tests take a clean move and spoil it in one spot at a time: a letter, a digit, an operator, a space in a string, a line removed or added. None of the 832 spoiled versions gets a yes.
 
-It also ran on 1,097 commits from 12 public projects whose message says that code only moved, or that behavior did not change. 957 of them touch C or C++, and it could read all of those files. 240 got a yes. A second script that compares lines instead of pieces, and reading by hand where that script left something over, found no wrong yes among them. How many of the no answers are false alarms has not been counted yet.
+It also ran on 1,097 commits from 12 public projects whose message says that code only moved, or that behavior did not change. 957 of them touch C or C++, and it could read all of those files. 259 got a yes. A second script that compares lines instead of pieces, and reading by hand where that script left something over, found no wrong yes among them.
+
+A no can still be a false alarm: the code only changed its place and the tool did not accept something around it. We read 100 of the no answers, picked at random, and 9 were false alarms. Six of those get a yes since then. The other three were an include of an outside library, an `#undef` line, and an include path inside a function. The count has not been repeated on other commits after the fix.
 
 ## License
 
