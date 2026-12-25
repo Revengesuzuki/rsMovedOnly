@@ -1,0 +1,41 @@
+name: test
+on:
+  push:
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+    inputs:
+      everywhere:
+        description: Windows and macOS too
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DCMAKE_CXX_FLAGS=-Werror
+      - run: cmake --build build -j
+      - run: ctest --test-dir build --output-on-failure
+
+  others:
+    if: inputs.everywhere
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build
+      - run: cmake --build build --config Release --parallel
+      - run: ctest --test-dir build -C Release --output-on-failure
