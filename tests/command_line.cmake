@@ -54,7 +54,7 @@ expect(2 "is not a commit" nothing)
 expect(2 "unknown option" first "--output=x")
 expect(2 "usage")
 expect(2 "unknown option" --what first)
-expect(0 "0\\.3\\.0" --version)
+expect(0 "0\\.4\\.0" --version)
 
 # HEAD is behind BASE: the common ancestor counts, unless --direct
 expect(2 "CANNOT TELL" changed moved)
@@ -90,6 +90,21 @@ file(WRITE "${WORK}/rules.dsc.inc" "!if y\n")
 git(add -A)
 git(commit -q -m "without it")
 expect(1 "The only difference is code that went to another file and left an #if behind.*x.c is without '#ifdef CONFIG_X'.*Makefile:2: obj-.\\(CONFIG_X\\) .= x.o\n[^ ].*rules.dsc.inc" condition)
+
+# .mm and .m are Objective-C, but .m can also be another language
+file(WRITE "${WORK}/view.mm" "#import \"v.h\"\nint v() { return 1; }\n@implementation V\n- (void)a { v(); }\n@end\n")
+file(WRITE "${WORK}/view.m" "#import \"v.h\"\nint w() { return 1; }\nint x2() { return 1; }\n")
+file(WRITE "${WORK}/solve.m" "function y = solve(x)\n% it's a matrix\ny = x';\n")
+git(add -A)
+git(commit -q -m "objective-c")
+git(tag objc)
+file(WRITE "${WORK}/view.mm" "#import \"v.h\"\n@implementation V\n- (void)a { v(); }\n@end\n")
+file(WRITE "${WORK}/view.m" "#import \"v.h\"\nint w() { return 1; }\n")
+file(WRITE "${WORK}/solve.m" "function y = solve(x)\ny = x' + 1;\n")
+file(WRITE "${WORK}/v.cpp" "#include \"v.h\"\nint v() { return 1; }\nint x2() { return 1; }\n")
+git(add -A)
+git(commit -q -m "to C++")
+expect(0 "^YES .*2 of 7 pieces.*not C or C.. files .1.\n  solve.m" objc)
 
 # A partial clone gives no answer to that question, and the report says so. This setting is what makes git call it one.
 git(config remote.origin.promisor true)

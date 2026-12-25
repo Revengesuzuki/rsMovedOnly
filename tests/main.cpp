@@ -40,7 +40,7 @@ rsmo::Report check(const Files& before, const Files& after) {
     rsmo::Repository repository;
     repository.files = [&](const std::string& name) {
         std::vector<std::string> found;
-        std::vector<std::string> all = {"present.h", "one/twin.h", "two/twin.h", "proto/new/x.proto"};
+        std::vector<std::string> all = {"present.h", "one/twin.h", "two/twin.h", "proto/new/x.proto", "proto/new/y.mojom"};
         for (const auto& [path, text] : after) all.push_back(path);
         for (const std::string& path : all)
             if (rsmo::canMean(name, path)) found.push_back(path);
