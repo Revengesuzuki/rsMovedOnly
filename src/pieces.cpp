@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <set>
 
 namespace rsmo {
 
@@ -289,7 +290,7 @@ Head readHead(const Ids& ids, bool inClass) {
         } else if (s == "extern" && t[i + 1] == "\"C\"") {
             addExtra(head, "extern \"C\"");
             i += 2;
-        } else if (s == "inline" || (!inClass && (s == "static" || s == "extern"))) {
+        } else if (s == "inline" || s == "G_GNUC_INTERNAL" || (!inClass && (s == "static" || s == "extern"))) {
             head.linkage.push_back(s);
             ++i;
         } else if (oneOf(s, {"virtual", "explicit", "friend", "static", "constexpr", "consteval"})) {
@@ -438,6 +439,14 @@ bool plainForwardClass(const Ids& ids) {
     return t[i] == ";" && i + 1 == t.size();
 }
 
+// FEATURE(a, "b", ...) for a macro with an #if between its brackets, and the whole line for others.
+std::string callName(const Ids& ids) {
+    const auto at = std::find_if(ids.begin(), ids.end(), [](int id) { return isDirective(textOf(id)); });
+    std::string name = join(Ids(ids.begin(), at)).substr(0, 60);
+    if (at != ids.end()) name += (name.back() == ',' ? " ...)" : " ...");
+    return name;
+}
+
 void describe(Piece& piece) {
     const View t{piece.ids};
     const std::string& first = t[0];
@@ -540,6 +549,10 @@ void describe(Piece& piece) {
     while (end < t.size() && t[end] != "=" && t[end] != "{" && t[end] != ";" && t[end] != ":") {
         if (t[end] == "[" && end > start && isWord(t[end - 1])) break;
         if (t[end] == "(" && end > start && isWord(t[end - 1]) && !neverAName(t[end - 1])) break;
+        if (end > start + 1 && t[end + 1] == "(" && isWord(t[end - 1]) && (isShouting(t[end]) || oneOf(t[end], {"__attribute__", "__attribute", "asm", "__asm__"}))) {
+            const size_t after = skipGroup(t, end + 1);  // int a ALIGNED(8);
+            if (oneOf(t[after], {"=", ";", "[", "{"})) break;
+        }
         if (t[end] == "<") {
             const size_t next = skipAngles(t, end);
             end = next == end ? end + 1 : next;
@@ -548,6 +561,11 @@ void describe(Piece& piece) {
         }
     }
     piece.name = end > start ? t[end - 1] : first;
+    if (!isWord(piece.name) && end > start) {  // no variable: FEATURE(a, 1) with an #if between its brackets, or a statement
+        piece.kind = Kind::Other;
+        piece.name = isShouting(t[start]) && t[start + 1] == "(" ? callName(piece.ids) : t[start];
+        return;
+    }
     for (size_t i = start; i + 3 < t.size() && t[i] != "=" && t[i] != "{"; ++i) {  // int (*hook)(int), int (*const hooks[2])(int)
         if (t[i] != "(" || t[i + 1] != "*") continue;
         const size_t at = t[i + 2] == "const" ? i + 3 : i + 2;
@@ -557,7 +575,7 @@ void describe(Piece& piece) {
 
 // Macros that stand alone and never belong to the code after them.
 bool standsAlone(const std::string& t) {
-    return oneOf(t, {"Q_OBJECT", "Q_GADGET", "Q_NAMESPACE", "BOOST_AUTO_TEST_SUITE", "BOOST_FIXTURE_TEST_SUITE", "BOOST_AUTO_TEST_SUITE_END"}) ||
+    return oneOf(t, {"END_TEST", "Q_OBJECT", "Q_GADGET", "Q_NAMESPACE", "BOOST_AUTO_TEST_SUITE", "BOOST_FIXTURE_TEST_SUITE", "BOOST_AUTO_TEST_SUITE_END"}) ||
            t.find("BEGIN_NAMESPACE") != std::string::npos || t.find("END_NAMESPACE") != std::string::npos ||
            t.find("NAMESPACE_BEGIN") != std::string::npos || t.find("NAMESPACE_END") != std::string::npos ||
            t.find("ASSUME_NONNULL") != std::string::npos || t.find("DEPRECATIONS") != std::string::npos || t.find("DEPRECATED_DECLARATIONS") != std::string::npos ||
@@ -627,7 +645,8 @@ struct Open {
 };
 
 struct Condition {
-    std::string text;
+    std::string text;     // empty when it says nothing about the code under it
+    std::string written;  // as it stands in the file
     std::vector<Open> open;
     std::vector<char> brackets;
     bool branches = false;  // an #else or #elif was there
@@ -640,6 +659,7 @@ public:
     Splitter(SourceFile& file, std::vector<Token> tokens, bool emptyElse) : file_(file), t_(std::move(tokens)), emptyElse_(emptyElse) {}
 
     void run() {
+        findChecks();
         findGuard();
         for (i_ = 0; i_ < t_.size() && file_.error.empty();) step();
         if (!file_.error.empty()) return;
@@ -668,11 +688,52 @@ private:
         return directive.substr(1, end - 1);
     }
 
+    // #ifdef A  code  #else  #error  #endif   says nothing about the code: without A nothing is built.
+    void findChecks() {
+        struct Block {
+            size_t start;
+            std::vector<size_t> marks;  // the #if and each #else or #elif
+            bool plain = true;          // no #elif
+        };
+        std::vector<Block> blocks;
+        for (size_t k = 0; k < t_.size(); ++k) {
+            if (!isDirective(at(k))) continue;
+            const std::string w = word(at(k));
+            if (w == "if" || w == "ifdef" || w == "ifndef") {
+                blocks.push_back({k, {k}});
+            } else if (blocks.empty()) {
+                return;
+            } else if (w == "else") {
+                blocks.back().marks.push_back(k);
+            } else if (w.rfind("el", 0) == 0) {
+                blocks.back().plain = false;
+            } else if (w == "endif") {
+                const Block block = std::move(blocks.back());
+                blocks.pop_back();
+                if (!block.plain || block.marks.size() != 2) continue;
+                const auto stops = [&](size_t from, size_t to) {
+                    for (size_t i = from; i < to; ++i)
+                        if (at(i).rfind("#error", 0) != 0) return false;
+                    return from < to;
+                };
+                if (stops(block.marks[1] + 1, k)) checks_.insert(block.marks[0]);
+                if (stops(block.marks[0] + 1, block.marks[1])) checks_.insert(block.marks[1]);
+            }
+        }
+    }
+
+    // Lines that may stand around an include guard without weakening it.
+    bool besideGuard(const std::string& s) const {
+        return s.rfind("#include ", 0) == 0 || s.rfind("#import ", 0) == 0 || (s.rfind("#pragma ", 0) == 0 && s.rfind("#pragma pack", 0) != 0);
+    }
+
     void findGuard() {
         size_t i = 0;
-        while (i < t_.size() && at(i) == "#pragma once") {
-            file_.guarded = true;
-            ++i;
+        int around = 0;
+        for (; i < t_.size(); ++i) {
+            if (at(i) == "#pragma once") file_.guarded = true;
+            else if (checks_.count(i)) ++around;
+            else if (isMainFile(file_.path) || !besideGuard(at(i))) break;
         }
         const std::string a = tidyCondition(at(i));
         std::string name;
@@ -686,7 +747,11 @@ private:
             if (w == "if" || w == "ifdef" || w == "ifndef") ++depth;
             if ((w == "else" || w == "elif") && depth == 1) return;
             if (w == "endif" && --depth == 0) {
-                if (k + 1 != t_.size()) return;
+                for (++k; k < t_.size(); ++k) {
+                    if (at(k) == "#endif" && --around >= 0) continue;
+                    if (around > 0 && (at(k) == "#else" || at(k).rfind("#error", 0) == 0)) continue;
+                    if (isMainFile(file_.path) || !besideGuard(at(k))) return;
+                }
                 guardIf_ = i;
                 file_.guarded = true;
             }
@@ -695,7 +760,7 @@ private:
 
     // What a branch opens has to be closed by another branch with the same condition.
     void weigh(const Condition& c) {
-        weight_[c.text] += static_cast<int>(open_.size() + brackets_.size()) - static_cast<int>(c.open.size() + c.brackets.size());
+        weight_[c.written] += static_cast<int>(open_.size() + brackets_.size()) - static_cast<int>(c.open.size() + c.brackets.size());
     }
 
     std::string condition() const {
@@ -758,6 +823,9 @@ private:
         }
         ++i_;
         if (!brackets_.empty()) return;
+        if (!tailOf_.empty()) return flush();
+        const bool methodGoesOn = s == ";" && at(i_) == "{" && inObjectiveC() && open_.back().scope.name.rfind("@implementation", 0) == 0 && std::string("-+").find(current_[0].text()) != std::string::npos;
+        if (methodGoesOn) return;  // - (void)f; { ... }   is an old way to write a method
         if (s == ";") return flush();
         if (s == "}" && bodyEnds()) return flush();
         if (macroLineEnds(s)) return flush();
@@ -790,7 +858,7 @@ private:
         if (!isShouting(first) && !one) return false;
         const std::string& next = at(i_);
         const bool newLine = i_ >= t_.size() || t_[i_].line > current_.back().line;
-        if (current_.size() == 1) return standsAlone(first) && newLine && next != "(";
+        if (current_.size() == 1) return newLine && next != "(" && (standsAlone(first) || framesFile());
         if (last != ")" || current_[1].text() != "(") return false;
         int depth = 0;  // only NAME ( ... ), nothing behind the bracket
         for (size_t k = 1; k < current_.size(); ++k) {
@@ -799,6 +867,17 @@ private:
         }
         if (!newLine) return false;
         return !oneOf(next, {"{", ";", ":", ",", "=", "->", "const", "noexcept", "override", "final", "try", "&", "&&", ".", "(", "["});
+    }
+
+    // FOO_BEGIN on a line of its own, and nothing it could belong to follows: a namespace, an #include or the end of the file.
+    bool framesFile() const {
+        size_t k = i_;
+        const auto lonely = [&](size_t n) { return isShouting(at(n)) && t_[n].line > t_[n - 1].line && (n + 1 >= t_.size() || (t_[n + 1].line > t_[n].line && at(n + 1) != "(")); };
+        while (k < t_.size() && lonely(k)) ++k;
+        const std::string& s = at(k);
+        if (s == "namespace" || (s == "inline" && at(k + 1) == "namespace") || (s == "extern" && at(k + 2) == "{") || s.rfind("#include ", 0) == 0) return true;
+        while (at(k) == "#endif") ++k;
+        return k >= t_.size() && open_.empty();
     }
 
     bool onlyLanguage(const Condition& c) const {
@@ -813,7 +892,8 @@ private:
         const bool inside = !current_.empty();
         if ((w == "else" || w == "endif") && s.size() > w.size() + 1 && s[w.size() + 1] != ' ') return fail("a preprocessor line that makes no sense", line);
         if (w == "if" || w == "ifdef" || w == "ifndef") {
-            conditions_.push_back({guardIf_ == i_ ? std::string() : plainCondition(s), open_, brackets_, false, {}});
+            const std::string written = guardIf_ == i_ ? std::string() : plainCondition(s);
+            conditions_.push_back({checks_.count(i_) || written == "#if 1" ? std::string() : written, written, open_, brackets_, false, {}});
         } else if (w == "elif" || w == "else" || w == "elifdef" || w == "elifndef") {
             if (conditions_.empty()) return fail("an #else without #if", line);
             Condition& c = conditions_.back();
@@ -822,7 +902,9 @@ private:
             if (onlyLanguage(c)) c.language = open_;
             open_ = c.open;
             brackets_ = c.brackets;
-            c.text = withElse(c.text, plainCondition(s));
+            if (!inside && !brackets_.empty() && !file_.pieces.empty() && tailOf_.empty()) tailOf_ = file_.pieces.back().name;
+            c.written = withElse(c.written, plainCondition(s));
+            c.text = checks_.count(i_) ? std::string() : c.written;
         } else if (w == "endif") {
             if (conditions_.empty()) return fail("an #endif without #if", line);
             if (emptyElse_ && !conditions_.back().branches && !conditions_.back().text.empty()) {
@@ -996,6 +1078,7 @@ private:
         const bool wasClass = isClass_;
         isClass_ = false;
         if (piece.tokens.empty()) return;
+        if (inObjectiveC() && piece.tokens.size() == 2 && piece.tokens[0].text() == "{") return;  // no instance variables
         // C code between two methods means the same as outside. A macro may stand for a method, so it stays inside.
         for (size_t i = 0; i < piece.scopes.size(); ++i) {
             if (piece.scopes[i].name.rfind("@implementation", 0) != 0) continue;
@@ -1014,13 +1097,21 @@ private:
             const bool macro = isShouting(piece.tokens[0].text()) || (piece.tokens.size() == 4 && registers(piece.tokens[0].text()));
             if (macro && last != ";" && last != "}" && piece.kind != Kind::Define) {
                 piece.kind = Kind::MacroLine;
-                piece.name = join(piece.ids).substr(0, 60);
+                piece.name = callName(piece.ids);
                 piece.head = {};
-                piece.alone = standsAlone(piece.tokens[0].text());
+                const std::string& word = piece.tokens[0].text();
+                const auto has = [&](const char* part) { return ("_" + word + "_").find(part) != std::string::npos; };
+                piece.alone = standsAlone(word) || (piece.tokens.size() == 1 && open_.empty() && framesFile() && (has("_BEGIN_") || has("_END_") || has("_PUSH_") || has("_POP_")));
                 size_t next = i_;
                 while (isDirective(at(next))) ++next;
                 piece.lastInScope = at(next) == "}" || (next >= t_.size() && open_.empty() && isMainFile(file_.path));
             }
+        }
+        if (!tailOf_.empty()) {  // FEATURE(a,  #if X  1)  #else  2)  #endif   the second end is a piece of its own
+            piece.kind = Kind::Other;
+            piece.name = "end of " + tailOf_ + " after #else";
+            piece.head = {};
+            tailOf_.clear();
         }
         file_.pieces.push_back(std::move(piece));
     }
@@ -1028,7 +1119,7 @@ private:
     void linkMacroLines() {
         std::vector<Piece>& all = file_.pieces;
         for (size_t i = 0; i < all.size(); ++i) {
-            if (all[i].kind != Kind::MacroLine || standsAlone(all[i].tokens[0].text())) continue;
+            if (all[i].kind != Kind::MacroLine || all[i].alone) continue;
             if (i + 1 < all.size() && all[i + 1].scopes.size() == all[i].scopes.size()) all[i].follower = static_cast<int>(i) + 1;
         }
     }
@@ -1041,6 +1132,7 @@ private:
     std::map<std::string, int> weight_;
     size_t i_ = 0;
     size_t guardIf_ = kNoGuard;
+    std::set<size_t> checks_;  // #if and #else lines whose other branch only has an #error
     std::vector<Open> open_;
     std::vector<Condition> conditions_;
     std::vector<char> brackets_;
@@ -1048,6 +1140,7 @@ private:
     std::string condition_;
     bool isClass_ = false;
     std::string className_;
+    std::string tailOf_;
 };
 
 std::string joinScopes(const std::vector<Scope>& scopes, Scope::What what) {

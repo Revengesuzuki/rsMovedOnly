@@ -254,6 +254,12 @@ private:
         return false;  // no #endif, the reader of the tokens will say so
     }
 
+    static bool editorOnly(const std::string& directive) {
+        for (const char* start : {"#pragma mark", "#pragma region", "#pragma endregion"})
+            if (directive.rfind(start, 0) == 0 && (directive.size() == std::string_view(start).size() || !wordChar(directive[std::string_view(start).size()]))) return true;
+        return false;
+    }
+
     // Runs of white space become one space. "#define F(x)" and "#define F (x)" stay different.
     void directive(size_t& i) {
         const size_t from = i;
@@ -283,6 +289,14 @@ private:
         if (text == "#if 0" && disabled(i)) return;
         // #include<x> and #include <x> are the same line
         if (text.rfind("#include<", 0) == 0 || text.rfind("#include\"", 0) == 0) text.insert(8, " ");
+        // and so are "a//b.h" and "a/b.h"
+        if (text.rfind("#include ", 0) == 0 || text.rfind("#import ", 0) == 0)
+            for (size_t at = text.find("//"); at != std::string::npos; at = text.find("//", at)) text.erase(at, 1);
+        // These lines only tell an editor how to show the file.
+        if (editorOnly(text)) {
+            out_.comments.push_back(std::move(text));
+            return;
+        }
         if (text != "#") out_.tokens.push_back({intern(text), line(from), true});
     }
 

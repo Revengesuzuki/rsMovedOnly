@@ -85,6 +85,16 @@ bool isBuildFile(const std::string& path) {
            name == "SConscript" || name.starts_with("files") || ends(".cmake") || ends(".mk") || ends(".mk.inc") || ends(".am") || ends(".gn") || ends(".gni") || ends(".bzl") || ends(".pro") || ends(".pri");
 }
 
+// A name that only C++ files have. A .h file can be either.
+bool isCpp(const std::string& path) {
+    const std::string name = path.substr(path.rfind('/') + 1);
+    const size_t dot = name.rfind('.');
+    const std::string end = dot == std::string::npos ? std::string() : name.substr(dot);
+    for (const char* known : {".cpp", ".cc", ".cxx", ".c++", ".C", ".hpp", ".hh", ".hxx", ".h++", ".ipp", ".tcc", ".cppm", ".ixx", ".cu", ".mm", ".ino"})
+        if (end == known) return true;
+    return false;
+}
+
 // The words of an #if line that can be macros.
 std::vector<std::string> macrosIn(const std::string& condition) {
     std::vector<std::string> words;
@@ -176,6 +186,10 @@ int run(int argc, char** argv) {
             std::vector<std::string> found;
             std::copy_if(tree.begin(), tree.end(), std::back_inserter(found), [&](const std::string& path) { return rsmo::canMean(name, path); });
             return found;
+        };
+        repository.hasCpp = [&] {
+            if (tree.empty()) tree = rsmo::listFiles(repo, change.head);
+            return std::any_of(tree.begin(), tree.end(), isCpp) || std::any_of(before.begin(), before.end(), [](const rsmo::SourceFile& f) { return isCpp(f.path); });
         };
         repository.includedBefore = [&](const std::string& directive) { return rsmo::hasInclude(repo, change.base, directive); };
         const rsmo::Report r = rsmo::compare(before, after, repository);
