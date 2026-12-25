@@ -1,12 +1,16 @@
 name: try
-on: pull_request
+on:
+  pull_request:
+    types: [labeled, synchronize]
+
 permissions:
   contents: read
+
 jobs:
   moved-only:
+    if: contains(github.event.pull_request.labels.*.name, 'move-only')
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
       - uses: ./
