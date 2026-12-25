@@ -186,9 +186,9 @@ private:
             return std::string(word);
         }
         if (c == '"' || c == '\'') return quoted(i, true);
-        if (const size_t next = c == '@' ? buf_.find_first_not_of(" \t", i + 1) : i; next > i + 1 && next < buf_.size() && buf_[next] == '(') {  // @ (count)
-            ++i;
-            return "@";
+        if (const size_t next = c == '@' ? buf_.find_first_not_of(" \t", i + 1) : i; next > i + 1 && next < buf_.size() && (buf_[next] == '(' || buf_[next] == '"')) {  // @ (count), @ "text"
+            i = buf_[next] == '"' ? next : i + 1;
+            return buf_[next] == '"' ? "@" + quoted(i, true) : "@";
         }
         if (c == '@' && i + 1 < buf_.size() && !blank(buf_[i + 1])) {  // Objective-C: @interface, @"text", @[ ]
             ++i;

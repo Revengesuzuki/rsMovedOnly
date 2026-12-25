@@ -45,7 +45,7 @@ Key tokenKey(const Piece& p) {
 // extern "C" around the piece. It means nothing for macros, members and types that are no function types.
 std::string languages(const Piece& p) {
     std::string all;
-    if (p.inClass() || p.kind == Kind::Enum || p.kind == Kind::Class || p.kind == Kind::ForwardClass || p.kind == Kind::Define) return all;
+    if (p.inClass() || p.kind == Kind::Enum || p.kind == Kind::Class || p.kind == Kind::ForwardClass || p.kind == Kind::Define || p.kind == Kind::Directive) return all;
     if (p.kind == Kind::Using && std::none_of(p.ids.begin(), p.ids.end(), [](int id) { return textOf(id) == "("; })) return all;  // but a function type has a language
     for (const Scope& scope : p.scopes)
         if (scope.what == Scope::What::Language) all += scope.name + " ";
@@ -276,9 +276,11 @@ public:
         matchFunctions();
         matchVariables();
         matchVersionIds();
+        matchErrorLines();
         matchNestedClasses();
         matchInnerIncludes();
         matchMisplaced();
+        matchOtherConditions();
         findConditions();
         compareEntities();
         macroNeighbours();
@@ -461,6 +463,26 @@ private:
         return {scope.substr(0, a), scope.substr(a + 1, b == std::string::npos ? b : b - a - 1), b == std::string::npos ? std::string() : scope.substr(b + 1)};
     }
 
+    // Both methods of a property, or the one of a readonly property, have bodies. "bodies" has them as "class\nname".
+    static bool writtenOut(const Piece& p, const std::string& cls, const std::map<std::string, int>& bodies) {
+        std::string get = p.name.substr(p.name.rfind(' ') + 1), set;
+        if (get.empty()) return false;
+        set = "set" + get + ":";
+        if (set[3] >= 'a' && set[3] <= 'z') set[3] = static_cast<char>(set[3] - 32);
+        const char* sign = "-";
+        bool readonly = false;
+        for (size_t i = 1; i < p.ids.size() && textOf(p.ids[1]) == "(" && textOf(p.ids[i]) != ")"; ++i) {
+            const std::string& word = textOf(p.ids[i]);
+            if (word == "readonly") readonly = true;
+            if (word == "class") sign = "+";
+            if (i + 2 >= p.ids.size() || textOf(p.ids[i + 1]) != "=") continue;
+            if (word == "getter") get = textOf(p.ids[i + 2]);
+            if (word == "setter") set = textOf(p.ids[i + 2]) + ":";
+        }
+        const auto has = [&](const std::string& name) { return bodies.count(cls + "\n" + sign + name) > 0; };
+        return has(get) && (readonly || has(set));
+    }
+
     // A method that went to another category of its class. The runtime puts them all into one class.
     void matchCategories() {
         const auto method = [](const Piece& p) {
@@ -483,7 +505,8 @@ private:
             [&](const Piece& p) -> Key {
                 const ObjectiveC at = objectiveC(p.classes());
                 if (at.kind != "@implementation" && at.kind != "@interface") return {};
-                const bool property = textOf(p.ids[0]) == "@property" && (at.category.empty() || at.category == "()");  // in a category it has no variable
+                // In a category the compiler makes no variable and no methods for a property.
+                const bool property = textOf(p.ids[0]) == "@property" && (at.category.empty() || at.category == "()" || (writtenOut(p, at.name, bodies[0]) && writtenOut(p, at.name, bodies[1])));
                 if (!method(p) && !property) return {};
                 return at.kind + at.name + "\n" + p.condition + "\n" + tokenKey(p);
             },
@@ -624,6 +647,49 @@ private:
             }
     }
 
+    // #ifndef INSIDE_OLD_H   #error "do not include old.h"   in a header that is called new.h now.
+    // Such a line never becomes code. The text may differ in the name of the header, the #if in one macro.
+    void matchErrorLines() {
+        const auto words = [](const std::string& text) {
+            std::vector<std::string> all(1);
+            const auto part = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '/' || c == '-'; };
+            for (const char c : text) {
+                if (!all.back().empty() && (!part(c) || !part(all.back()[0]))) all.emplace_back();
+                all.back() += c;
+            }
+            for (std::string& word : all)
+                while (word.size() > 1 && word.back() == '.') word.pop_back();
+            return all;
+        };
+        const auto isError = [](const Ref& r) { return r.partner == -1 && r.piece->kind == Kind::Directive && r.piece->name.rfind("#error ", 0) == 0; };
+        for (size_t i = 0; i < old_.refs.size(); ++i) {
+            Ref& a = old_.refs[i];
+            if (!isError(a) || find(after_, a.piece->file)) continue;
+            for (size_t j = 0; j < new_.refs.size(); ++j) {
+                Ref& b = new_.refs[j];
+                if (!isError(b) || find(before_, b.piece->file) || !isHeader(b.piece->file)) continue;
+                const auto x = words(a.piece->name), y = words(b.piece->name);
+                bool named = false;
+                const auto same = [&](const std::string& p, const std::string& q) {
+                    const bool other = p != q && canMean(p, a.piece->file) && canMean(q, b.piece->file);
+                    named = named || other;
+                    return p == q || other;
+                };
+                if (x.size() != y.size() || !std::equal(x.begin(), x.end(), y.begin(), same) || !named) continue;
+                const auto was = words(a.piece->condition), now = words(b.piece->condition);
+                std::set<std::pair<std::string, std::string>> others;
+                for (size_t k = 0; k < was.size() && was.size() == now.size(); ++k)
+                    if (was[k] != now[k]) others.insert({was[k], now[k]});
+                const auto macro = [](const std::string& word) { return isWord(word) && word.rfind("if", 0) != 0; };  // not ifdef for ifndef
+                if (was.size() != now.size() || others.size() > 1 || !std::all_of(others.begin(), others.end(), [&](const auto& pair) { return macro(pair.first) && macro(pair.second); })) continue;
+                a.partner = static_cast<int>(j);
+                b.partner = static_cast<int>(i);
+                out_.notes.push_back({label(*b.piece) + " has the new name of the header" + (others.empty() ? "" : ", under another #if"), placeOf(a), placeOf(b), {}});
+                break;
+            }
+        }
+    }
+
     void adjusted(std::string title, const Ref& a, const Ref& b) {
         Finding x{std::move(title), placeOf(a), placeOf(b), editsBetween(a, b)};
         out_.adjusted.push_back(std::move(x));
@@ -663,19 +729,36 @@ private:
                   } else if (p.access() != q.access()) {
                       why = "access changed from " + p.access() + " to " + q.access();
                   } else if (p.condition != q.condition) {
-                      if (const std::string left = leftBehind(p, q); !left.empty()) {
-                          auto& all = out_.leftConditions;
-                          auto it = std::find_if(all.begin(), all.end(), [&](const auto& x) { return x.condition == left && x.file == q.file; });
-                          if (it == all.end()) it = all.insert(all.end(), {left, q.file, 0, {}});
-                          ++it->pieces;
-                      }
-                      why = "stands under " + (q.condition.empty() ? "no #if" : "'" + q.condition + "'") + ", was under " +
-                            (p.condition.empty() ? "no #if" : "'" + p.condition + "'");
+                      why = otherCondition(p, q);
                   } else {
                       why = "is now inside " + (languages(q).empty() ? "no language block" : languages(q));
                   }
                   out_.differences.push_back({label(q) + " " + why, placeOf(a), placeOf(b), {}});
               });
+    }
+
+    // The same for a function whose static or X:: changed with the place.
+    void matchOtherConditions() {
+        match(
+            [&](const Piece& p) -> Key {
+                if (p.kind != Kind::Function || !p.head.ok) return {};
+                Key key = functionKey(p, home(p));
+                append(key, p.head.rest);
+                return key;
+            },
+            [&](Ref& a, Ref& b) { out_.differences.push_back({label(*b.piece) + " " + otherCondition(*a.piece, *b.piece), placeOf(a), placeOf(b), {}}); });
+    }
+
+    // Says so, and counts the pieces that only left an #if behind.
+    std::string otherCondition(const Piece& p, const Piece& q) {
+        if (const std::string left = leftBehind(p, q); !left.empty()) {
+            auto& all = out_.leftConditions;
+            auto it = std::find_if(all.begin(), all.end(), [&](const auto& x) { return x.condition == left && x.file == q.file; });
+            if (it == all.end()) it = all.insert(all.end(), {left, q.file, 0, {}});
+            ++it->pieces;
+        }
+        const auto name = [](const std::string& condition) { return condition.empty() ? "no #if" : "'" + condition + "'"; };
+        return "stands under " + name(q.condition) + ", was under " + name(p.condition);
     }
 
     void findConditions() {
@@ -832,17 +915,17 @@ private:
     }
 
     // An unknown macro line may belong to the code after it, so it has to stay in front of the same code.
-    // A macro that also stands at the very end of a scope needs nothing after it.
+    // A macro that also stands at the very end of a scope, or before a namespace, needs nothing after it.
     void macroNeighbours() {
         std::unordered_set<int> whole;
         for (const Side* side : {&old_, &new_})
             for (const Ref& r : side->refs)
-                if (r.piece->lastInScope) whole.insert(r.piece->ids[0]);
+                if (r.piece->complete) whole.insert(r.piece->ids[0]);
         auto follower = [](const Ref& ref) -> const Piece* {
             return ref.piece->follower < 0 ? nullptr : &ref.file->pieces[static_cast<size_t>(ref.piece->follower)];
         };
         for (Ref& a : old_.refs) {
-            if (a.piece->kind != Kind::MacroLine || a.partner < 0) continue;
+            if (a.piece->kind != Kind::MacroLine || a.piece->closes || a.partner < 0) continue;
             const Ref& b = new_.refs[static_cast<size_t>(a.partner)];
             const Piece* x = follower(a);
             const Piece* y = follower(b);
@@ -877,7 +960,7 @@ private:
         }
 
         includePaths();
-        std::unordered_set<std::string> gotCode;
+        std::unordered_set<std::string> gotCode, gaveCode;
         std::unordered_map<std::string, std::unordered_set<std::string>> sources;  // file -> the old files its code came from
         std::unordered_map<std::string, std::unordered_set<std::string>> homes;    // file -> the namespaces its code stood in
         for (const Ref& r : new_.refs) {
@@ -885,17 +968,28 @@ private:
             const Piece& was = *old_.refs[static_cast<size_t>(r.partner)].piece;
             if (was.file == r.piece->file) continue;
             gotCode.insert(r.piece->file);
+            gaveCode.insert(was.file);
             sources[r.piece->file].insert(was.file);
             homes[r.piece->file].insert(was.spaces());
         }
         std::unordered_set<std::string> gotLine;  // only a declaration of a function that is on both sides
         for (const Ref& r : new_.refs)
             if (r.partner == kExplained && r.piece->kind == Kind::Declaration) gotLine.insert(r.piece->file);
-        auto concerned = [&](const std::string& file) { return gotCode.count(file) || gotLine.count(file) || lostCode.count(file) || !find(before_, file) || includesOneOf(file, lostCode); };
+        auto concerned = [&](const std::string& file) { return gotCode.count(file) || gotLine.count(file) || lostCode.count(file) || !find(before_, file) || includesOneOf(before_, file, lostCode); };
+
+        std::unordered_set<std::string> fresh;  // new files that code went to
+        for (const std::string& file : gotCode)
+            if (!find(before_, file)) fresh.insert(file);
 
         const Crowd oldCrowd = crowdOf(old_), newCrowd = crowdOf(new_);
         auto accept = [&](Ref& ref, bool isNew) {
-            if ((isNew ? newCrowd : oldCrowd).at(crowdKey(*ref.piece)) > 1) return;
+            if ((isNew ? newCrowd : oldCrowd).at(crowdKey(*ref.piece)) > 1) {
+                // One of two equal lines went. A second one that came is never part of a move.
+                if (isNew || ref.piece->kind != Kind::Include || includeName(ref.piece->name).empty()) return;
+                ref.partner = kExplained;
+                out_.notes.push_back({label(*ref.piece) + " was there more than once. That matters when the file has no include guard", placeOf(ref), {}, {}});
+                return;
+            }
             ref.partner = kExplained;
             Finding x{label(*ref.piece) + (isNew ? " added" : " removed"), {}, {}, {}};
             (isNew ? x.newAt : x.oldAt) = placeOf(ref);
@@ -940,6 +1034,11 @@ private:
                 r.partner = kExplained;
                 out_.notes.push_back({label(p) + " is new in a header that only includes others now. With -Werror it stops the build", {}, placeOf(r), {}});
             }
+            if (p.kind == Kind::Directive && p.name.rfind("#error", 0) == 0 && gotCode.count(p.file) && !find(before_, p.file) && newCrowd.at(crowdKey(p)) == 1 && sameLine(p)) {
+                r.partner = kExplained;
+                out_.notes.push_back({label(p) + " is copied into a new file, so that one stops the build too", {}, placeOf(r), {}});
+            }
+            if (p.kind == Kind::Directive && p.name.rfind("#undef ", 0) == 0 && !find(before_, p.file) && newCrowd.at(crowdKey(p)) == 1 && endsDefine(p)) accept(r, true);
             if (gotCode.count(p.file) && p.kind == Kind::MacroLine && p.alone && oldSoft.count(tokenKey(p))) accept(r, true);
             if (declares(p) && newCrowd.at(crowdKey(p)) == 1) {
                 r.partner = kExplained;
@@ -966,12 +1065,41 @@ private:
             if (r.partner != -1) continue;
             const Piece& p = *r.piece;
             if (p.kind == Kind::ForwardClass) accept(r, false);
-            if (p.kind == Kind::Include && (lostCode.count(p.file) || newSoft.count(tokenKey(p)) || knownInclude(p))) accept(r, false);
+            if (p.kind == Kind::Include) {
+                if (lostCode.count(p.file) || newSoft.count(tokenKey(p)) || knownInclude(p)) {
+                    accept(r, false);
+                } else if (find(after_, p.file) && (concerned(p.file) || includesOneOf(after_, p.file, fresh))) {
+                    r.partner = kExplained;
+                    out_.notes.push_back({label(p) + " is gone, what it brought is not checked", placeOf(r), {}, {}});
+                }
+            }
+            if (gaveCode.count(p.file) && unusedName(p)) accept(r, false);
             if (p.kind == Kind::Using && newSoft.count(tokenKey(p))) accept(r, false);
             if (p.kind == Kind::Directive && p.name.rfind("#undef ", 0) == 0) undefLeft(r);
             if (p.kind == Kind::MacroLine && p.alone && !find(after_, p.file) && newSoft.count(tokenKey(p))) accept(r, false);
             if (p.kind == Kind::Variable && hasWord(p, "extern") && !hasWord(p, "=") && newVars.count(variableDeclKey(p))) accept(r, false);
         }
+    }
+
+    // The old side had this line under the same #if.
+    bool sameLine(const Piece& p) const {
+        return std::any_of(old_.refs.begin(), old_.refs.end(), [&](const Ref& r) { return r.piece->kind == p.kind && r.piece->ids == p.ids && r.piece->condition == p.condition; });
+    }
+
+    // #undef X further down in a file that has a #define X from the old side.
+    bool endsDefine(const Piece& p) const {
+        const std::string name = p.name.substr(7);
+        return std::any_of(new_.refs.begin(), new_.refs.end(), [&](const Ref& r) {
+            return r.piece->file == p.file && r.piece->kind == Kind::Define && r.piece->name == name && r.piece->line < p.line && r.piece->condition == p.condition && r.partner != -1;
+        });
+    }
+
+    // using a::X;   in a source file that no longer has the name X
+    bool unusedName(const Piece& p) const {
+        const size_t n = p.ids.size();
+        if (p.kind != Kind::Using || !p.opened.empty() || !isMainFile(p.file) || p.inClass() || n < 5 || textOf(p.ids[0]) != "using" || textOf(p.ids[n - 3]) != "::" || hasWord(p, "=")) return false;
+        const std::string& name = textOf(p.ids[n - 2]);
+        return std::none_of(new_.refs.begin(), new_.refs.end(), [&](const Ref& r) { return r.piece->file == p.file && uses(*r.piece, name); });
     }
 
     // DECLARE_X(a) when DEFINE_X(a) or DEFINE_X(a, b) stands on both sides. It is an extern line in a macro.
@@ -1010,7 +1138,10 @@ private:
         if (std::none_of(old_.refs.begin(), old_.refs.end(), same)) return false;
         for (const Ref& r : new_.refs) {
             if (r.piece == ref.piece || r.piece->file != p.file) continue;
-            if (r.piece->kind == Kind::Define && r.piece->name == p.name) return false;
+            if (r.piece->kind == Kind::Define && r.piece->name == p.name) {
+                if (r.piece->condition == p.condition || !sameLine(*r.piece) || (r.partner >= 0 && old_.refs[static_cast<size_t>(r.partner)].piece->file == p.file)) return false;
+                continue;  // the other branch of the #if, a copy as well
+            }
             const bool stayed = r.partner >= 0 && old_.refs[static_cast<size_t>(r.partner)].piece->file == p.file;
             if (stayed && uses(*r.piece, p.name)) return false;
         }
@@ -1082,9 +1213,9 @@ private:
         return std::any_of(after_.begin(), after_.end(), [&](const SourceFile& f) { return pathEndsWith(f.path, last) && !find(before_, f.path); });
     }
 
-    // Did this file include one of these files before?
-    bool includesOneOf(const std::string& file, const std::unordered_set<std::string>& targets) const {
-        const SourceFile* was = find(before_, file);
+    // Does this file include one of these files, on this side?
+    bool includesOneOf(const std::vector<SourceFile>& side, const std::string& file, const std::unordered_set<std::string>& targets) const {
+        const SourceFile* was = find(side, file);
         if (!was) return false;
         for (const Piece& p : was->pieces) {
             if (p.kind != Kind::Include) continue;
@@ -1550,7 +1681,8 @@ private:
     void guards() {
         for (const SourceFile& f : after_) {
             const SourceFile* was = find(before_, f.path);
-            if (was && was->guarded && !f.guarded && was->error.empty() && f.error.empty())
+            const auto kept = [&](const std::string& name) { return std::find(f.innerGuards.begin(), f.innerGuards.end(), name) != f.innerGuards.end(); };
+            if (was && !f.guarded && was->error.empty() && f.error.empty() && (was->guarded || !std::all_of(was->innerGuards.begin(), was->innerGuards.end(), kept)))
                 out_.differences.push_back({"the include guard is gone", {f.path, 1}, {f.path, 1}, {}});
             if (!was && !f.guarded && f.error.empty() && isHeader(f.path)) out_.notes.push_back({"new header without an include guard", {}, {f.path, 1}, {}});
         }

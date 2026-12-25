@@ -41,7 +41,7 @@ struct Head {
     std::map<int, std::string> extras; // see addExtra in pieces.cpp
     Ids trail;       // const, noexcept, -> type
     Ids rest;        // constructor initializers and the body
-    std::vector<std::string> linkage;  // static, inline, extern, G_GNUC_INTERNAL
+    std::vector<std::string> linkage;  // static, inline, extern, G_GNUC_INTERNAL and its relatives
 };
 
 struct Scope {
@@ -63,7 +63,8 @@ struct Piece {
     std::string opened;       // using namespace NAME;
     int follower = -1;        // MacroLine: index of the next piece in the same scope
     bool alone = false;       // MacroLine: a known one that never belongs to other code, like QT_BEGIN_NAMESPACE
-    bool lastInScope = false; // only a closing bracket or the end of a source file comes after it
+    bool complete = false;    // MacroLine: what comes after it proves that it needs nothing after it
+    bool closes = false;      // MacroLine: END_TABLE() belongs to the lines before it
 
     std::string spaces() const;   // namespaces around it: a::b, without unnamed ones
     bool unnamedSpace() const;    // inside namespace { }
@@ -79,6 +80,7 @@ struct SourceFile {
     std::vector<std::string> comments;
     Ids allTokens;
     bool guarded = false;  // include guard or #pragma once
+    std::vector<std::string> innerGuards;  // names of guards around a part of the file
     std::string error;     // empty when every piece could be separated
     int errorLine = 0;
 

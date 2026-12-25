@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(rsMovedOnly VERSION 0.5.0 LANGUAGES CXX)
+project(rsMovedOnly VERSION 0.6.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,5 +37,6 @@ if(BUILD_TESTING)
   target_link_libraries(rsmo_tests PRIVATE rsmo)
   add_test(NAME rsmo_tests COMMAND rsmo_tests)
   add_test(NAME command_line COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:rsmovedonly>
-    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/command_line -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/command_line.cmake)
+    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/command_line -DVERSION=${PROJECT_VERSION}
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/command_line.cmake)
 endif()

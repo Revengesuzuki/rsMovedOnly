@@ -273,6 +273,9 @@ std::vector<Ids> splitCommas(const Ids& ids) {
 
 void addExtra(Head& head, const std::string& what) { head.extras[intern(what)] = what; }
 
+// The function is not seen outside its library. It stands where static stood in one file.
+bool hidden(const std::string& word) { return oneOf(word, {"G_GNUC_INTERNAL", "DECLSPEC_HIDDEN", "Q_DECL_HIDDEN"}); }
+
 Head readHead(const Ids& ids, bool inClass) {
     const View t{ids};
     const HeadShape shape = shapeOf(t);
@@ -290,7 +293,7 @@ Head readHead(const Ids& ids, bool inClass) {
         } else if (s == "extern" && t[i + 1] == "\"C\"") {
             addExtra(head, "extern \"C\"");
             i += 2;
-        } else if (s == "inline" || s == "G_GNUC_INTERNAL" || (!inClass && (s == "static" || s == "extern"))) {
+        } else if (s == "inline" || hidden(s) || (!inClass && (s == "static" || s == "extern"))) {
             head.linkage.push_back(s);
             ++i;
         } else if (oneOf(s, {"virtual", "explicit", "friend", "static", "constexpr", "consteval"})) {
@@ -350,7 +353,10 @@ Head readHead(const Ids& ids, bool inClass) {
             }
             break;
         }
-        if (s == "override" || s == "final") {
+        if (hidden(s)) {
+            head.linkage.push_back(s);
+            ++i;
+        } else if (s == "override" || s == "final") {
             addExtra(head, s);
             ++i;
         } else if (isShouting(s) || s == "__attribute__" || (s == "[" && t[i + 1] == "[")) {
@@ -661,6 +667,7 @@ public:
     void run() {
         findChecks();
         findGuard();
+        findInnerGuards();
         for (i_ = 0; i_ < t_.size() && file_.error.empty();) step();
         if (!file_.error.empty()) return;
         if (!conditions_.empty()) return fail("an #if without #endif", lastLine());
@@ -754,6 +761,36 @@ private:
                 }
                 guardIf_ = i;
                 file_.guarded = true;
+            }
+        }
+    }
+
+    // The same around a part of a header: #ifndef DIR_NAME_H, #define DIR_NAME_H. The name has to be the one of the file,
+    // because #ifndef HAVE_X in the same form is a question.
+    void findInnerGuards() {
+        if (isMainFile(file_.path)) return;
+        const auto plain = [](const std::string& s) {
+            std::string out;
+            for (const char c : s)
+                if (c >= 'a' && c <= 'z') out += static_cast<char>(c - 32);
+                else if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) out += c;
+            return out;
+        };
+        const std::string own = plain(file_.path.substr(file_.path.rfind('/') + 1));
+        for (size_t i = 0; i + 1 < t_.size(); ++i) {
+            if (i == guardIf_ || at(i).rfind("#ifndef ", 0) != 0) continue;
+            const std::string name = at(i).substr(8);
+            if (at(i + 1) != "#define " + name || !(plain(name).ends_with(own) || plain(name).ends_with(own + "INCLUDED"))) continue;
+            int depth = 0;
+            for (size_t k = i; k < t_.size(); ++k) {
+                if (!isDirective(at(k))) continue;
+                const std::string w = word(at(k));
+                if (w == "if" || w == "ifdef" || w == "ifndef") ++depth;
+                if (w.rfind("el", 0) == 0 && depth == 1) break;
+                if (w != "endif" || --depth > 0) continue;
+                innerGuards_.insert(i);
+                file_.innerGuards.push_back(name);
+                break;
             }
         }
     }
@@ -892,7 +929,7 @@ private:
         const bool inside = !current_.empty();
         if ((w == "else" || w == "endif") && s.size() > w.size() + 1 && s[w.size() + 1] != ' ') return fail("a preprocessor line that makes no sense", line);
         if (w == "if" || w == "ifdef" || w == "ifndef") {
-            const std::string written = guardIf_ == i_ ? std::string() : plainCondition(s);
+            const std::string written = guardIf_ == i_ || innerGuards_.count(i_) ? std::string() : plainCondition(s);
             conditions_.push_back({checks_.count(i_) || written == "#if 1" ? std::string() : written, written, open_, brackets_, false, {}});
         } else if (w == "elif" || w == "else" || w == "elifdef" || w == "elifndef") {
             if (conditions_.empty()) return fail("an #else without #if", line);
@@ -921,7 +958,7 @@ private:
                 file_.guarded = true;
                 return;
             }
-            if (guardIf_ != kNoGuard && i_ - 1 == guardIf_ + 1) return;
+            if ((guardIf_ != kNoGuard && i_ - 1 == guardIf_ + 1) || (i_ > 1 && innerGuards_.count(i_ - 2))) return;
             condition_ = condition();
             current_.push_back(t_[i_ - 1]);
             return flush();
@@ -1094,17 +1131,21 @@ private:
         } else {
             const std::string& last = piece.tokens.back().text();
             describe(piece);
-            const bool macro = isShouting(piece.tokens[0].text()) || (piece.tokens.size() == 4 && registers(piece.tokens[0].text()));
-            if (macro && last != ";" && last != "}" && piece.kind != Kind::Define) {
+            const std::string& word = piece.tokens[0].text();
+            const auto has = [&](const char* part) { return ("_" + word + "_").find(part) != std::string::npos; };
+            const bool macro = isShouting(word) || (piece.tokens.size() == 4 && registers(word));
+            const bool frame = open_.empty() && (has("_BEGIN_") || has("_END_") || has("_PUSH_") || has("_POP_"));
+            const bool ended = macro && frame && piece.tokens.size() == 2 && last == ";";  // X_BEGIN_DECLARATIONS;
+            if (macro && (ended || (last != ";" && last != "}")) && piece.kind != Kind::Define) {
                 piece.kind = Kind::MacroLine;
                 piece.name = callName(piece.ids);
                 piece.head = {};
-                const std::string& word = piece.tokens[0].text();
-                const auto has = [&](const char* part) { return ("_" + word + "_").find(part) != std::string::npos; };
-                piece.alone = standsAlone(word) || (piece.tokens.size() == 1 && open_.empty() && framesFile() && (has("_BEGIN_") || has("_END_") || has("_PUSH_") || has("_POP_")));
+                piece.alone = ended || standsAlone(word) || (piece.tokens.size() == 1 && frame && framesFile());
+                piece.closes = piece.tokens.size() > 1 && has("_END_");
                 size_t next = i_;
                 while (isDirective(at(next))) ++next;
-                piece.lastInScope = at(next) == "}" || (next >= t_.size() && open_.empty() && isMainFile(file_.path));
+                const bool opensTable = isShouting(at(next)) && ("_" + at(next)).find("_BEGIN_") != std::string::npos;
+                piece.complete = at(next) == "}" || at(next) == "namespace" || opensTable || (next >= t_.size() && open_.empty() && isMainFile(file_.path));
             }
         }
         if (!tailOf_.empty()) {  // FEATURE(a,  #if X  1)  #else  2)  #endif   the second end is a piece of its own
@@ -1132,6 +1173,7 @@ private:
     std::map<std::string, int> weight_;
     size_t i_ = 0;
     size_t guardIf_ = kNoGuard;
+    std::set<size_t> innerGuards_;  // #ifndef lines of guards around a part of the file
     std::set<size_t> checks_;  // #if and #else lines whose other branch only has an #error
     std::vector<Open> open_;
     std::vector<Condition> conditions_;
@@ -1222,6 +1264,7 @@ SourceFile readSource(std::string path, std::string text) {
     // #ifdef A  switch (x) {  #else  ...  #endif  ...  #ifdef A  }  #endif
     SourceFile again = file;
     again.pieces.clear();
+    again.innerGuards.clear();
     again.error.clear();
     again.errorLine = 0;
     Splitter(again, std::move(lexed.tokens), true).run();

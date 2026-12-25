@@ -54,7 +54,8 @@ expect(2 "is not a commit" nothing)
 expect(2 "unknown option" first "--output=x")
 expect(2 "usage")
 expect(2 "unknown option" --what first)
-expect(0 "0\\.5\\.0" --version)
+string(REPLACE "." "\\." version "${VERSION}")
+expect(0 "rsMovedOnly ${version}" --version)
 
 # HEAD is behind BASE: the common ancestor counts, unless --direct
 expect(2 "CANNOT TELL" changed moved)
