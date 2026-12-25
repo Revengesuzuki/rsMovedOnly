@@ -21,11 +21,11 @@ One space went into a string, and the command now deletes something else. `git d
 
 It reads C, C++ and Objective-C. It is still an early version.
 
+A yes means that the code is the same. It can still behave differently in its new place, see [below](#what-a-yes-does-not-say).
+
 ## Get it
 
-The release page has a build for Linux on x86-64. It is one static file and needs only git. On other systems, build it yourself.
-
-You need CMake 3.20, a C++20 compiler and git. There are no other dependencies.
+The release page has a build for Linux on x86-64. It is one static file and needs only git. On other systems, build it yourself with CMake 3.20, a C++20 compiler and git:
 
 ```sh
 cmake -S . -B build
@@ -49,7 +49,28 @@ rsmovedonly -C ../repo --all main feature
 | 1 | no, and the list says where |
 | 2 | cannot tell: a file could not be read, no C or C++ file changed, or git failed |
 
-A yes can come with two more lists. "Accepted as part of the move" shows what had to change with the place: a `static` that went away, a new declaration, an include. "Look at these yourself" shows equal code whose surroundings differ, for example a macro that the new file defines in its own way. [docs/decisions.md](docs/decisions.md) has the full rules.
+Under a yes there can be two more lists. "Accepted as part of the move" shows what had to change with the place: a `static` that went away, a new declaration, an include. "Look at these yourself" shows equal code whose surroundings differ, for example a macro that the new file defines in its own way. [docs/decisions.md](docs/decisions.md) has the full rules.
+
+## Read a no
+
+A no often has a small reason. The report says so when it knows one:
+
+- A part of a long function became a function of its own. Both did change, so the answer is no, but only the difference is left to read:
+
+  ```console
+    function add_all is new, its body is lines 3-6 of function f, nothing changed
+  ```
+
+- Code went to a file of its own and left its `#ifdef` behind, because the build file has the condition now. The report shows lines of the changed build files with the same name. Whether they do the same as the `#ifdef` is for you to read:
+
+  ```console
+  The only difference is code that went to another file and left an #if behind.
+    x.c is without '#ifdef CONFIG_X'
+      Makefile:2: obj-$(CONFIG_X) += x.o
+  ```
+
+- Only a namespace came in front of names, like `llvm::`, or only the name of a parameter in a declaration is another one.
+- The repository is a partial clone, made with `git clone --filter`. A new include is fine when unchanged files have the same line, but there the old files are missing. Try it in a full clone.
 
 ## Use it on GitHub
 
@@ -70,76 +91,28 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v0.4.0
+      - uses: Revengesuzuki/rsMovedOnly@v0.5.0
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
 
-## Partial clones
-
-An include that none of the old files had is fine when unchanged files use the same line. To know that, the tool has to look into all files of the old commit. After `git clone --filter` they are not there, and git would download them one by one. The tool does not start that. The answer stays a no, and the report says that this is the reason.
-
-## Code that left its #if
-
-When a part of a big file goes to a file of its own, the `#ifdef CONFIG_X` around it often goes to the build file. For the C code this is a change, so the answer is no. The report says how much of the difference it is, and shows lines with the same name from the build files of the change:
-
-```console
-The only difference is code that went to another file and left an #if behind.
-  x.c is without '#ifdef CONFIG_X'
-    Makefile:2: obj-$(CONFIG_X) += x.o
-```
-
-It only finds lines with that name. Whether they do the same as the `#ifdef` is for you to read.
-
 ## What a yes does not say
 
-The code is the same. Its behavior may still differ, because names can mean something else in another file and global variables may be initialized in another order. The tool does not compile anything and does not follow includes.
+Names can mean something else in another file, and global variables may be initialized in another order. The tool does not compile anything and does not follow includes.
 
 Files in other languages are listed, not checked. A yes says nothing about your `CMakeLists.txt`. MATLAB and others use `.m` too, so such a file counts as Objective-C only when it has a line like `#import` or `@implementation`.
 
 Two kinds of spacing are ignored that can matter in rare code: spaces between tokens inside a macro that turns its argument into text, and line numbers seen by `__LINE__`.
 
-If you cut a part out of a long function and make a new function from it, the answer is no, because the old function did change. The report then names the lines the new function came from and prints only what differs:
-
-```console
-  function add_all is new, its body is lines 3-6 of function f, nothing changed
-```
-
-It does the same for a function that went back into its caller.
-
 ## How it was tried
 
 The tests take a clean move and spoil it in one spot at a time: a letter, a digit, an operator, a space in a string, a line removed or added. None of the 832 spoiled versions gets a yes.
 
-It also ran on commits of public projects whose message says that code only moved, or that behavior did not change, in five rounds with different commits:
+The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were six rounds with different commits, 5,302 of them with C or C++ in them, and 1,231 got a yes.
 
-| | Round 1 | Round 2 | Round 3 | Round 4 | Round 5 |
-|---|---|---|---|---|---|
-| Commits that touch C or C++ | 957 | 1,041 | 784 | 763 | 713 |
-| Yes | 259 | 259 | 177 | 99 | 162 |
-| Commits with a file it could not read | 0 | 0 | 10 | 23 | 0 |
-| False alarms in 100 random no answers | 9 | 2 | 8 | 16 | 2 |
+To look for a wrong yes, a second script compares statements instead of pieces, and we read what it leaves over. It found none. In the last round we also changed one word at a time in commits that had a yes, 2,430 times. Six of these got a yes again, each time because the word was the name of an Objective-C category, and the tool accepts another name there.
 
-Each round was counted with the rules from before it, and the rules changed after it. Rounds 4 and 5 used only projects that no earlier round had, and round 3 had one commit from an earlier project. New projects brought new kinds of false alarms each time. Expect some in your project too.
-
-A no is a false alarm when the code only changed its place and the tool did not accept something around it. All that these rounds found are fixed. Examples are a setup line like `TRACE_MODULE(x)` that every file repeats, an old header that stays and prints a `#warning`, the version line that CVS writes into a file, and a frame like `NS_ASSUME_NONNULL_BEGIN`. The 16 of round 4 are one kind, from one series of commits in one project. With the rules of today round 4 has 173 yes answers and round 5 has 175.
-
-15 commits of round 4 still have a file that the tool cannot read. In 14 of them the source itself has an unmatched bracket, most of them under an `#if` that is rarely on, and in one a macro hides the bracket.
-
-To look for a wrong yes, a second script compares statements instead of pieces, and we read what it leaves over. It found none, in the 259 of round 1, 273 of round 2, 190 of round 3, 173 of round 4 and 175 of round 5.
-
-An include of a generated header, like `x.pb.h`, may change its path when `x.proto` moved. We tried this on 290 commits of 17 projects that move `.proto`, `.fbs` or `.capnp` files. Before the rule, 10,101 differences in their reports were lines of such includes. Now it is 1,380, and 57 more commits get a yes. The 57 went through the second script too. In the rest that we read, the old file stayed, the file got another name, or it belongs to another repository.
-
-The Objective-C reader was tried on 1,708 `.m` and `.mm` files of five projects. It reads all but one, a test file that is broken on purpose.
-
-In some no answers the moved code differs only by a namespace in front of a name, like `llvm::`. The tool calls that a change, and says when it is the only one. It does the same for a parameter name that differs in a moved declaration.
-
-```console
-The only difference is a prefix like std:: in front of names. The names may still mean the same.
-
-Differences (1)
-  function parse moved, only 'text::' was added in front of names, and the code without it stands where that namespace is open
-```
+Many no answers are right, because "no functional change" is often more than a move. To see how many are not, we read 100 random ones in each round. Between 2 and 16 were false alarms, 4 in the last round: the code had only changed its place, and the tool did not accept something around it. The rules changed after each round, and what was found is fixed. New projects brought new kinds each time, so expect some in yours. [docs/status.md](docs/status.md) has the numbers of each round.
 
 ## License
 
