@@ -31,7 +31,7 @@ cmake --build build
 ctest --test-dir build
 ```
 
-Built and tested on Linux with GCC 13 and Clang 18. The code has parts for Windows and macOS, and nobody has run them yet.
+The tests pass on Linux with GCC 13 and Clang 18, and on Windows with Visual C++. They have not run on macOS yet.
 
 ## Use it
 
