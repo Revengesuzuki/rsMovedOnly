@@ -51,6 +51,11 @@ struct Report {
         std::string file;       // where the code is now
         int pieces = 0;
         std::vector<Place> included;  // #include lines for that file that stand under the same #if
+        struct Other {
+            Place place;
+            std::string condition;
+        };
+        std::vector<Other> includedElse;  // and those that do not
     };
     std::vector<LeftCondition> leftConditions;
 };

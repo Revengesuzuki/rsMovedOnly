@@ -24,6 +24,7 @@ struct Change {
     std::string base, head;            // full commit ids
     std::vector<ChangedFile> sources;  // C and C++ files
     std::vector<std::string> others;   // changed files this tool does not read
+    int commonAncestors = 1;           // more than one when the two sides were merged into each other
 };
 
 bool isSourcePath(const std::string& path);
@@ -41,7 +42,25 @@ std::vector<Line> linesWith(const std::string& repo, const std::string& commit, 
 // Every path of a commit.
 std::vector<std::string> listFiles(const std::string& repo, const std::string& commit);
 
-// Whether a C or C++ file of a commit has this #include line. A partial clone would download every file, so it gets no answer.
-std::optional<bool> hasInclude(const std::string& repo, const std::string& commit, const std::string& directive);
+// Whether a C or C++ file of a commit has an #include line.
+class Includes {
+public:
+    // near: changed files. In a partial clone only the files next to them are read, because git would download all others.
+    Includes(std::string repo, std::string commit, std::vector<std::string> near);
+    std::optional<bool> has(const std::string& directive);  // nothing when a partial clone has it in none of the files it could read
+    int filesRead() const { return static_cast<int>(read_); }
+
+private:
+    void sortFiles();
+    bool readMore(size_t most);
+
+    std::string repo_, commit_;
+    std::vector<std::string> near_;
+    std::string remote_;              // where a partial clone gets its files from, empty for a full clone
+    std::vector<std::string> ids_;    // all C and C++ files, the ones next to the changed ones first
+    std::vector<std::string> texts_;  // the first read_ of them, each text once
+    size_t read_ = 0;
+    bool ready_ = false;
+};
 
 }  // namespace rsmo

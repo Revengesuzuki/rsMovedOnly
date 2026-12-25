@@ -61,7 +61,7 @@ A no often has a small reason. The report says so when it knows one:
     function add_all is new, its body is lines 3-6 of function f, nothing changed
   ```
 
-- Code went to a file of its own and left its `#ifdef` behind, because the build file has the condition now. The report shows lines of the changed build files with the same name. Whether they do the same as the `#ifdef` is for you to read:
+- Code went to a file of its own and left its `#ifdef` behind, because the build file has the condition now, or the line that includes the new header. The report shows these lines, also when they have no condition. Whether they do the same as the `#ifdef` is for you to read:
 
   ```console
   The only difference is code that went to another file and left an #if behind.
@@ -70,7 +70,7 @@ A no often has a small reason. The report says so when it knows one:
   ```
 
 - Only a namespace came in front of names, like `llvm::`, or only the name of a parameter in a declaration is another one.
-- The repository is a partial clone, made with `git clone --filter`. A new include is fine when unchanged files have the same line, but there the old files are missing. Try it in a full clone.
+- The repository is a partial clone, made with `git clone --filter`. A new include is fine when unchanged files have the same line, but there the old files are missing. The tool fetches the 1,000 files next to the change and looks in them. If the line is in none of them, the report says that it cannot tell. Try it in a full clone then.
 
 ## Use it on GitHub
 
@@ -91,7 +91,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v0.6.0
+      - uses: Revengesuzuki/rsMovedOnly@v0.7.0
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
@@ -108,7 +108,9 @@ Two kinds of spacing are ignored that can matter in rare code: spaces between to
 
 The tests take a clean move and spoil it in one spot at a time: a letter, a digit, an operator, a space in a string, a line removed or added. None of the 832 spoiled versions gets a yes.
 
-The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were seven rounds with different commits, 7,902 of them with C or C++ in them, and 1,769 got a yes. The commits of the last round split a file or a class and do not claim that nothing else changed. Only 538 of these 2,600 got a yes.
+The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were seven rounds with different commits, 7,902 of them with C or C++ in them, and 1,795 got a yes. The commits of the last round split a file or a class and do not claim that nothing else changed. Only 564 of these 2,600 got a yes.
+
+It ran on 542 whole pull requests too, with 2 to 30 commits each, whose title or commits speak of a move or a split. 38 got a yes. In 33 of them, and in no other, each commit alone got a yes too. We read 99 of the no answers, drawn at random, and found no false alarm.
 
 To look for a wrong yes, a second script compares statements instead of pieces, and we read what it leaves over. It found none. In the last two rounds we also changed one word at a time in commits that had a yes, 4,522 times. Eleven of these got a yes again: six were the name of an Objective-C category, where the tool accepts another name, four stood under `#if 0`, and one was the parameter name of a template that is only declared.
 

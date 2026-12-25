@@ -220,6 +220,13 @@ std::string writtenFrom(const std::string& name) {
     static const std::pair<std::string, std::string> kinds[] = {{".grpc.pb.h", ".proto"}, {".pb.h", ".proto"}, {"_generated.h", ".fbs"}, {".capnp.h", ".capnp"},
                                                                 {".mojom.h", ".mojom"},     {".mojom-forward.h", ".mojom"}, {".mojom-shared.h", ".mojom"}, {".mojom-blink.h", ".mojom"},
                                                                 {".mojom-blink-forward.h", ".mojom"}, {".mojom-test-utils.h", ".mojom"}};
+    // qapi/qapi-commands-dump.h is written from qapi/dump.json
+    const size_t file = name.rfind('/') + 1;
+    for (const char* start : {"qapi-commands-", "qapi-events-", "qapi-types-", "qapi-visit-", "qapi-builtin-types-", "qapi-builtin-visit-"})
+        if (name.compare(file, std::char_traits<char>::length(start), start) == 0 && name.ends_with(".h")) {
+            const size_t from = file + std::char_traits<char>::length(start);
+            return name.substr(0, file) + name.substr(from, name.size() - from - 2) + ".json";
+        }
     for (const auto& [end, source] : kinds)
         if (name.size() > end.size() && name.ends_with(end)) return name.substr(0, name.size() - end.size()) + source;
     return {};
@@ -754,7 +761,7 @@ private:
         if (const std::string left = leftBehind(p, q); !left.empty()) {
             auto& all = out_.leftConditions;
             auto it = std::find_if(all.begin(), all.end(), [&](const auto& x) { return x.condition == left && x.file == q.file; });
-            if (it == all.end()) it = all.insert(all.end(), {left, q.file, 0, {}});
+            if (it == all.end()) it = all.insert(all.end(), {left, q.file, 0, {}, {}});
             ++it->pieces;
         }
         const auto name = [](const std::string& condition) { return condition.empty() ? "no #if" : "'" + condition + "'"; };
@@ -764,9 +771,11 @@ private:
     void findConditions() {
         for (Report::LeftCondition& left : out_.leftConditions)
             for (const Ref& r : new_.refs) {
-                if (r.piece->kind != Kind::Include || (" / " + r.piece->condition + " / ").find(" / " + left.condition + " / ") == std::string::npos) continue;
+                if (r.piece->kind != Kind::Include) continue;
                 const std::vector<std::string> files = filesNamed(r.piece->file, includeName(r.piece->name));
-                if (std::find(files.begin(), files.end(), left.file) != files.end()) left.included.push_back(placeOf(r));
+                if (std::find(files.begin(), files.end(), left.file) == files.end()) continue;
+                if ((" / " + r.piece->condition + " / ").find(" / " + left.condition + " / ") != std::string::npos) left.included.push_back(placeOf(r));
+                else left.includedElse.push_back({placeOf(r), r.piece->condition});
             }
     }
 

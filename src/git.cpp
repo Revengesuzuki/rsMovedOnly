@@ -4,7 +4,9 @@
 #include "git.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <map>
+#include <set>
 #include <sstream>
 #include <unordered_set>
 
@@ -63,6 +65,7 @@ bool isSourcePath(const std::string& path) {
     if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) return false;
     std::string name = path.substr(slash == std::string::npos ? 0 : slash + 1);
     std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c); });
+    if (name.starts_with("doxyfile")) return false;  // Doxyfile.c++ has settings of Doxygen
     if (name == "makefile.inc" || name.ends_with(".mk.inc") || name.ends_with(".dsc.inc") || name.ends_with(".fdf.inc")) return false;  // files of make and of firmware builds
     return known.count(name.substr(name.rfind('.') + 1)) > 0;
 }
@@ -82,10 +85,11 @@ Change readChange(const std::string& repo, const std::string& base, const std::s
     change.base = commitId(repo, base);
     change.head = commitId(repo, head);
     if (!direct) {
-        const ProcessResult r = runProcess({"git", "-C", repo, "merge-base", change.base, change.head}, {}, true);
+        const ProcessResult r = runProcess({"git", "-C", repo, "merge-base", "--all", change.base, change.head}, {}, true);
         const std::string ancestor = r.out.substr(0, r.out.find_first_of("\r\n"));
         if (r.status != 0 || ancestor.empty()) throw GitError("the two commits have no common ancestor here (shallow clone? fetch more history, or use --direct)");
         change.base = ancestor;
+        change.commonAncestors = static_cast<int>(std::count(r.out.begin(), r.out.end(), '\n'));
     }
 
     const std::string raw = git(repo, {"diff-tree", "-r", "-z", "--no-renames", change.base, change.head});
@@ -161,17 +165,117 @@ std::vector<std::string> listFiles(const std::string& repo, const std::string& c
     return paths;
 }
 
-std::optional<bool> hasInclude(const std::string& repo, const std::string& commit, const std::string& directive) {
+namespace {
+
+std::string directoryOf(const std::string& path) {
+    const size_t slash = path.rfind('/');
+    return slash == std::string::npos ? std::string() : path.substr(0, slash);
+}
+
+// "#  include <a.h> // why"  has the line  "#include <a.h>".  wanted is only  <a.h>
+bool hasLine(const std::string& text, const std::string& wanted) {
+    for (size_t at = text.find(wanted); at != std::string::npos; at = text.find(wanted, at + 1)) {
+        std::string before;
+        for (size_t i = at; i > 0 && text[i - 1] != '\n'; --i)
+            if (text[i - 1] != ' ' && text[i - 1] != '\t') before.insert(before.begin(), text[i - 1]);
+        if (before == "#include" || before == "#import") return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+Includes::Includes(std::string repo, std::string commit, std::vector<std::string> near) : repo_(std::move(repo)), commit_(std::move(commit)), near_(std::move(near)) {}
+
+// Files in the same directory come first, then the ones that are one step away, and so on.
+void Includes::sortFiles() {
+    const auto parts = [](const std::string& directory) {
+        std::vector<std::string> all;
+        std::istringstream text(directory);
+        for (std::string part; std::getline(text, part, '/');) all.push_back(part);
+        return all;
+    };
+    std::set<std::string> changed;
+    for (const std::string& path : near_) changed.insert(directoryOf(path));
+    std::vector<std::vector<std::string>> homes;
+    for (const std::string& directory : changed) homes.push_back(parts(directory));
+    std::map<std::string, size_t> steps;  // from each directory to the nearest changed one
+    const auto away = [&](const std::string& directory) {
+        const auto [it, fresh] = steps.try_emplace(directory, SIZE_MAX);
+        if (!fresh) return it->second;
+        const std::vector<std::string> here = parts(directory);
+        for (const auto& home : homes) {
+            const size_t same = static_cast<size_t>(std::mismatch(here.begin(), here.end(), home.begin(), home.end()).first - here.begin());
+            it->second = std::min(it->second, here.size() + home.size() - 2 * same);
+        }
+        return it->second;
+    };
+    std::vector<std::pair<size_t, std::string>> order;
+    const std::string listed = runProcess({"git", "-C", repo_, "ls-tree", "-r", "-z", "--full-tree", commit_}, {}, true).out;
+    for (size_t at = 0; at < listed.size();) {  // 100644 blob ID<tab>PATH
+        const size_t end = std::min(listed.find('\0', at), listed.size());
+        const std::string row = listed.substr(at, end - at);
+        at = end + 1;
+        const size_t tab = row.find('\t');
+        if (tab == std::string::npos || row.rfind("100", 0) != 0 || !isSourcePath(row.substr(tab + 1))) continue;
+        const size_t id = row.find(' ', 7) + 1;
+        order.push_back({away(directoryOf(row.substr(tab + 1))), row.substr(id, tab - id)});
+    }
+    std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (auto& [distance, id] : order) ids_.push_back(std::move(id));
+}
+
+// The next files, up to "most" of all. What is missing is fetched in one go. False when there is nothing more, or no way to get it.
+bool Includes::readMore(size_t most) {
+    const std::vector<std::string> next(ids_.begin() + static_cast<std::ptrdiff_t>(read_), ids_.begin() + static_cast<std::ptrdiff_t>(std::max(read_, std::min(most, ids_.size()))));
+    if (next.empty()) return false;
+    // Prints ?ID for what is not here, and downloads nothing.
+    const std::unordered_set<std::string> wanted(next.begin(), next.end());
+    std::istringstream objects(runProcess({"git", "-C", repo_, "rev-list", "--objects", "--no-walk", "--missing=print", commit_ + "^{tree}"}, {}, true).out);
+    std::string missing;
+    for (std::string line; std::getline(objects, line);)
+        if (line[0] == '?' && wanted.count(line.substr(1))) missing += line.substr(1) + "\n";
+    if (!missing.empty()) {
+        const ProcessResult fetched = runProcess({"git", "-C", repo_, "-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no",
+                                                  "--filter=blob:none", "--stdin", remote_}, missing, true);
+        if (fetched.status != 0) return false;  // no network, or a server that gives out no single files
+    }
+    for (auto& [id, text] : readBlobs(repo_, next)) texts_.push_back(std::move(text));
+    read_ += next.size();
+    return true;
+}
+
+std::optional<bool> Includes::has(const std::string& directive) {
     const size_t start = directive.find_first_of("<\"");
     if (start == std::string::npos) return false;
-    if (runProcess({"git", "-C", repo, "config", "--get-regexp", "^remote\\..*\\.promisor$"}, {}, true).status == 0) return std::nullopt;
+    if (!ready_) {
+        ready_ = true;
+        const std::string setting = runProcess({"git", "-C", repo_, "config", "--get-regexp", "^remote\\..*\\.promisor$"}, {}, true).out;  // remote.NAME.promisor true
+        if (const size_t end = setting.find(".promisor"); end != std::string::npos && end > 7) remote_ = setting.substr(7, end - 7);
+        if (!remote_.empty()) sortFiles();
+    }
+    if (!remote_.empty()) {
+        size_t looked = 0;
+        const auto found = [&] {
+            for (; looked < texts_.size(); ++looked)
+                if (hasLine(texts_[looked], directive.substr(start))) return true;
+            return false;
+        };
+        for (const size_t most : {size_t{300}, size_t{1000}}) {
+            if (found()) return true;
+            if (read_ < most) readMore(most);
+        }
+        if (found()) return true;
+        if (read_ == ids_.size()) return false;  // that were all
+        return std::nullopt;
+    }
     std::string pattern = "^[[:space:]]*#[[:space:]]*(include|import)[[:space:]]*";
     for (const char c : directive.substr(start)) {
         const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '<' || c == '>' || c == '"' || c == '/' || c == '_' || c == '-';
         if (plain) pattern += c;
         else pattern += std::string("[") + c + "]";
     }
-    const ProcessResult r = runProcess({"git", "-C", repo, "grep", "-I", "-E", "-l", "-z", "--full-name", "-e", pattern, commit, "--", ":/"}, {}, true);
+    const ProcessResult r = runProcess({"git", "-C", repo_, "grep", "-I", "-E", "-l", "-z", "--full-name", "-e", pattern, commit_, "--", ":/"}, {}, true);
     if (r.status != 0) return false;
     for (size_t at = 0; at < r.out.size();) {  // COMMIT:PATH
         const size_t end = std::min(r.out.find('\0', at), r.out.size());
