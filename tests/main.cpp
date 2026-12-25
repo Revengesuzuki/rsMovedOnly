@@ -36,14 +36,14 @@ rsmo::Report check(const Files& before, const Files& after) {
     std::vector<rsmo::SourceFile> a, b;
     for (const auto& [path, text] : before) a.push_back(rsmo::readSource(path, text));
     for (const auto& [path, text] : after) b.push_back(rsmo::readSource(path, text));
-    // Two unchanged headers stand in the repository besides the files of the test, and one line is known from an unchanged file.
+    // Some unchanged files stand in the repository besides the files of the test, and one line is known from an unchanged file.
     rsmo::Repository repository;
     repository.files = [&](const std::string& name) {
         std::vector<std::string> found;
-        std::vector<std::string> all = {"present.h", "one/twin.h", "two/twin.h"};
+        std::vector<std::string> all = {"present.h", "one/twin.h", "two/twin.h", "proto/new/x.proto"};
         for (const auto& [path, text] : after) all.push_back(path);
         for (const std::string& path : all)
-            if (("/" + path).ends_with("/" + name)) found.push_back(path);
+            if (rsmo::canMean(name, path)) found.push_back(path);
         return found;
     };
     repository.includedBefore = [](const std::string& directive) -> std::optional<bool> {
