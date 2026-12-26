@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0.11.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 to 0.11.0 on 26 December, all in this private repository.
+Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0.12.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 to 0.12.0 on 26 December, all in this private repository.
 
 ## Done
 
@@ -37,14 +37,18 @@ Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0
 - All `#include` lines of a full clone in one go: `Includes::has` in `src/git.cpp`
 - Macros that are a `main`: `endsProgram` in `src/compare.cpp`
 - The words of a changed `#define`: `lexDirective` in `src/lexer.cpp`, `editsInside` in `src/compare.cpp`. Lists too long for the table of `differences` are cut at rows of tokens that stand once in each: `anchors` in `src/align.cpp`
+- Macros that went to another header, and files that ask for them: `macrosOutOfReach` in `src/compare.cpp`, with `directives` of `Repository`, `directivesOf` in `src/git.cpp` and `IncludeGraph` in `src/reach.cpp`
+- `data_seg` and its relatives, `clang section`, `clang fp` and `runtime_checks`: `stored` and the end of `findSettings` in `src/pieces.cpp`
+- Headers that a build step copies to another directory: `copiedFrom`. Second includes and forwarding headers without a guard: `readOnce`. Both in `src/compare.cpp`
+- Arduino sketches: `.ino` in `isSourcePath` of `src/git.cpp` and `isMainFile` of `src/pieces.cpp`
 - GitHub Action: `action.yml`. `test.yml` runs it on a small repository with one clean and one spoiled move
 - Tests: `tests/cases.cpp` for rules, `tests/build.cpp` for build files, `tests/reading.cpp` for the parser, `tests/spoil.cpp` for spoiled moves, `tests/command_line.cmake` for the program itself
 
 ## Next, in this order
 
-1. A `#define` went from `a.h` to `b.h`, and an unchanged file that includes only `a.h` asks `#ifdef X`. A compiler says nothing, and the answer is another one now. `filesWithWords` can find such files. A note is enough, and it should come only when the file does not get `b.h` through `a.h`. Count first how often the note would come.
-2. `data_seg`, `code_seg`, `const_seg` and `bss_seg` of Visual C++ are not followed. A variable that leaves `#pragma data_seg(".shared")` gets a yes. 10 of 85 projects have a `data_seg` line in their newest commit, two a `code_seg`. `clang fp` outside of functions (six projects) and `runtime_checks` (four) are the same kind.
-3. No 100 no answers were read since round 7, and the rules of 0.7.0 to 0.11.0 came after it. Do a round with new projects, as in "How the field test works".
+1. The question goes and the macro stays: code with `#ifdef X` goes to a file that does not get `X`, or gets another one. `IncludeGraph` can answer this. Count first how often a note would come, as for round 12.
+2. `#pragma push_macro("X")`, `#undef X`, code, `#pragma pop_macro("X")`: when the code leaves these lines, `X` means something again. Now there is only the note about `#undef` lines that differ. 39 of 339 projects have such lines in their newest commit.
+3. `_Pragma("pack(1)")` and `__pragma(...)` outside of functions are not followed. In the same projects one has such a line that sets a state.
 
 ## How to release
 
@@ -74,6 +78,7 @@ Which commits: the subject has "move only", "moveonly", "pure move" or "code mot
 | 5 | 804 | any, only new projects | 713 | 162, then 175 | 551, then 538 | 0 | 2 |
 | 6 | 1,435 | any, only new projects | 1,044 | 275, now 298 | 764, now 741 | 5 | 4 |
 | 7 | 2,600 | any | 2,600 | 513, now 564 | 2,055, now 2,009 | 32, now 27 | 1 |
+| 12 | 3,323 | any, only new projects | 3,310 | 1,225, now 1,236 | 2,066, now 2,062 | 32, now 25 | 1 |
 
 The later numbers are after the rules changed. Rounds 1 to 6 were not counted again with later rules. The 273, the 190, the 173, the 175, the 298 and the 564 were checked the second way, no wrong yes. Before 0.7.0 the partial clones could not answer the question about outside includes, so two more commits that needed it were no there. One of them was tried again in a full clone and is a yes.
 
@@ -176,6 +181,37 @@ Then 0.10.0 and 0.11.0 ran on 9,423 commits of 71 projects with at most 300 chan
 - The first form of the rule took a file for a question that was put together from many headers and has all their guards. It made one wrong no.
 - 0.10.0 did not end in one of the projects. For each new include it started `git grep` with `[[:space:]]*` at the start of the line, which also matches the ends of lines, so a file with many empty lines took minutes. The pattern has only spaces and tabs now, and `tests/command_line.cmake` has a file with 300,000 empty lines.
 - All includes are read in one go now. One commit with many new includes took 16 seconds before and 0.4 now.
+
+## Macros in other headers, segments, and 100 no answers
+
+Round 12, on 26 December 2026, in full clones of 339 projects. GitHub search gave the list: C, C++ and Objective-C projects with 300 to 12,000 stars, 15 to 150 MB, older than 2022 and still active, drawn at random. The names of earlier rounds are not written down anywhere, so nobody can say that none of them was in one.
+
+**A macro goes to another header.** 16,375 commits of these projects were picked like in round 8, at most 70 from one, together with all that claim to be a move. 12,479 of them change C or C++ files, at most 300 files each.
+
+- The first form of the note came in 51 of these commits, and 8 of them had a yes. About half were a macro that moved together with its own `#ifndef X`, or a question that came to the file with the change. Both are left out now, and so are includes that can mean two files. What is left comes in 27 of the 12,479 commits, and in 6 of the 1,395 with a yes.
+- Seven notes were looked up in the source. In six the file loses the macro or gets it, as the note says. In the seventh the only way to the macro is an `#include` of a path that is not in the repository, so nobody can tell. In some of the six the file does not compile any more, because its `#include` still has the old path. In one commit with a yes it does compile: a `#define` went from a source file to a header, another source file includes that header, and its code under `#ifndef` is gone. 0.11.0 had said yes without a word.
+- It costs one `git grep` for all `#include` and `#if` lines, and only when a macro moved. All 12,479 commits took 2,118 seconds, and 2,612 with 0.11.0 while other work ran beside it. No commit took more than 8.
+
+**Segments and the other two pragmas.** 9 of the 339 projects have a `data_seg` line in their newest commit, six a `const_seg`, two each a `code_seg`, a `bss_seg` and a `clang section`, three `clang fp`, and three `runtime_checks`. 827 commits of 12 of these projects that touch such lines or their files got the same answers from 0.11.0 and 0.12.0. The new rules have tests that failed with 0.11.0 and no commit that shows them.
+
+**100 no answers.** The line of round 12 in the table: 81 commits that claim to be a move, and 3,242 picked like in round 7 from commits with one of the words of round 8, at most 40 from one project. The one false alarm was a header that a change includes twice in one file. Grouping all no answers found these other kinds, and all are fixed:
+
+- A header with nothing left but an `#include` of the new one lost its guard. Five commits.
+- `<lib/x.h>` for `src/deep/x.h`, when the build copies the headers.
+- Arduino sketches were not read at all. One of the 100 had moved macros out of a sketch, and the report called all of them new. The no was right all the same, because two others were gone.
+
+The second script was written again, because the first one was not kept. It went over all 1,233 yes answers that the round had before the last change and left lines in 82 of them. All are of kinds that [decisions.md](decisions.md) names. No wrong yes.
+
+0.11.0 and 0.12.0 on the 12,479 commits:
+
+| | 0.11.0 | 0.12.0 |
+|---|---|---|
+| Yes | 1,388 | 1,395 |
+| No | 11,007 | 11,013 |
+| Cannot tell because of a file, or nothing to read | 84 | 71 |
+
+- Seven went from no to yes: five headers without a guard that only include others, and two with copied headers.
+- Four went from yes to no, and 13 got an answer for the first time, four of them a yes. All 17 have changes in Arduino sketches.
 
 ## Whole pull requests
 

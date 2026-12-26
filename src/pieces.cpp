@@ -7,6 +7,7 @@
 #include <initializer_list>
 #include <optional>
 #include <set>
+#include <utility>
 
 namespace rsmo {
 
@@ -1255,8 +1256,22 @@ private:
         };
         // on and DEFAULT are what holds without such a line.
         const auto unless = [](const std::optional<std::string>& value, const char* usual) { return value == usual ? std::optional(std::string()) : value; };
+        const auto has = [](const Ids& ids, const char* word) { return std::find(ids.begin(), ids.end(), intern(word)) != ids.end(); };
+        // A segment for data is for variables with a value, for bss, for constants, or for the code. Variables inside functions count too.
+        const auto stored = [&](const Piece& p, const std::string& kind) {
+            if (p.kind == Kind::Function) return kind == "code" || has(p.head.rest, "static");
+            if (kind == "code" || p.kind != Kind::Variable || p.inClass()) return false;
+            const bool value = has(p.ids, "=") || has(p.ids, "{") || has(p.ids, "(");
+            if (has(p.ids, "extern") && !value) return false;
+            return kind == "data" ? value : kind == "const" ? has(p.ids, "const") || has(p.ids, "constexpr") : true;
+        };
+        std::string segment;  // the kind that is followed now
         const auto follow = [&](const std::string& name, auto askOf, bool addsUp = false) {
             followPragma(askOf, [&](Piece& p, const std::string& now) {
+                if (!segment.empty()) {
+                    if (!now.empty() && stored(p, segment)) p.settings[name] = now;
+                    return;
+                }
                 const bool code = p.kind == Kind::Function;
                 const bool seen = !p.scopes.empty() && p.inClass() ? false : code || p.kind == Kind::Variable || p.kind == Kind::Class || p.kind == Kind::Declaration;
                 const bool any = name.rfind("clang attribute", 0) == 0;  // apply_to can name everything
@@ -1303,6 +1318,66 @@ private:
             std::replace(ask->begin(), ask->end(), ',', ' ');
             return push ? "push," + *ask : *ask;
         });
+        // #pragma runtime_checks("s", off)   for one of the letters s, c and u, or "" for all three
+        std::string checksOff;
+        follow("runtime_checks", [&](const Piece& p) -> std::optional<std::string> {
+            const auto ask = rest(p, "#pragma runtime_checks");
+            if (!ask) return std::nullopt;
+            const std::string which = ask->rfind("\"\"", 0) == 0 ? "csu" : ask->substr(0, ask->find(','));
+            std::string off;
+            for (const char c : std::string("csu"))
+                if (which.find(c) != std::string::npos ? ask->ends_with(",off") : checksOff.find(c) != std::string::npos) off += c;
+            checksOff = off;
+            return off.empty() ? off : off + " off";
+        });
+        // #pragma clang fp contract(fast) reassociate(on)   each option holds until a line names it again
+        std::map<std::string, std::string> fpOptions;
+        follow("clang fp", [&](const Piece& p) -> std::optional<std::string> {
+            const std::string start = "#pragma clang fp";
+            if (p.kind != Kind::Directive || p.name.rfind(start, 0) != 0) return std::nullopt;
+            std::string word, name;
+            for (const char c : p.name.substr(start.size())) {
+                if (c == ' ') continue;
+                if (c == '(') name = std::exchange(word, "");
+                else if (c == ')') fpOptions[name] = std::exchange(word, "");
+                else word += c;
+            }
+            std::string all;
+            for (const auto& [option, value] : fpOptions) all += (all.empty() ? "" : " ") + option + "(" + value + ")";
+            return all;
+        });
+        // #pragma data_seg(push, NAME, ".shared", "CLASS")   and   #pragma clang section bss=".x" data=".y"
+        const auto quoted = [](const std::string& text, size_t from) {
+            const size_t open = text.find('"', from), close = open == std::string::npos ? open : text.find('"', open + 1);
+            return close == std::string::npos ? std::string() : text.substr(open, close - open + 1);
+        };
+        for (const char* kind : {"data", "bss", "const", "code"}) {
+            segment = kind;
+            follow(segment + "_seg", [&](const Piece& p) -> std::optional<std::string> {
+                const auto ask = rest(p, ("#pragma " + segment + "_seg").c_str());
+                if (!ask) return std::nullopt;
+                const std::string name = quoted(*ask, 0), value = name == "\"\"" ? std::string() : name;
+                if (ask->rfind("pop", 0) == 0) return "pop";
+                return ask->rfind("push", 0) == 0 ? "push" + (name.empty() ? std::string() : "," + value) : value;
+            });
+        }
+        const std::pair<const char*, const char*> sections[] = {{"data", "data"}, {"bss", "bss"}, {"rodata", "const"}, {"text", "code"}};
+        for (const auto& [word, kind] : sections) {
+            segment = kind;
+            follow(std::string("clang section ") + word, [&, start = std::string(" ") + word + "="](const Piece& p) -> std::optional<std::string> {
+                if (p.kind != Kind::Directive || p.name.rfind("#pragma clang section", 0) != 0) return std::nullopt;
+                std::string plain;  // without spaces around =
+                for (const char c : p.name) {
+                    if (c == '=' || (c == ' ' && !plain.empty() && plain.back() == '='))
+                        while (!plain.empty() && plain.back() == ' ') plain.pop_back();
+                    if (c != ' ' || plain.empty() || plain.back() != '=') plain += c;
+                }
+                const size_t at = plain.find(start);
+                if (at == std::string::npos) return std::nullopt;
+                const std::string name = quoted(plain, at);
+                return name == "\"\"" ? std::string() : name;
+            });
+        }
     }
 
     static std::string withoutBrackets(const std::string& s) {
@@ -1392,7 +1467,7 @@ std::string SourceFile::lineText(int line) const {
 bool isMainFile(const std::string& path) {
     const size_t dot = path.rfind('.');
     const std::string ext = dot == std::string::npos ? std::string() : path.substr(dot);
-    return oneOf(ext, {".c", ".cc", ".cpp", ".cxx", ".c++", ".cppm", ".ixx", ".cu", ".m", ".mm"});
+    return oneOf(ext, {".c", ".cc", ".cpp", ".cxx", ".c++", ".cppm", ".ixx", ".cu", ".m", ".mm", ".ino"});
 }
 
 SourceFile readSource(std::string path, std::string text) {

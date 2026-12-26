@@ -9,8 +9,10 @@
 #include <set>
 #include <sstream>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include "align.h"
 #include "stdheaders.h"
@@ -356,6 +358,7 @@ public:
         namespaceWords();
         staticVariables();
         oldGuards();
+        macrosOutOfReach();
         findConditions();
         words_.first = out_.differences.size();
         compareEntities();
@@ -1037,6 +1040,144 @@ private:
         }
     }
 
+    // Where a macro is defined.
+    struct Homes {
+        std::map<std::string, int> was, now;       // file -> line
+        std::set<std::string> usualWas, usualNow;  // files with  #ifndef X   #define X ...   which ask themselves before they define it
+    };
+
+    static bool isUsual(const Piece& p) { return (" / " + p.condition).ends_with(" / #ifndef " + p.name); }
+
+    // The macros that are defined in other files of the change now.
+    std::map<std::string, Homes> movedMacros() const {
+        std::map<std::string, Homes> macros;
+        std::set<std::string> dropped;  // #undef X   makes it a helper for a few lines
+        const auto look = [&](const std::vector<SourceFile>& files, std::map<std::string, int> Homes::*side, std::set<std::string> Homes::*usual) {
+            for (const SourceFile& f : files) {
+                for (const Piece& p : f.pieces) {
+                    if (p.kind == Kind::Directive && p.name.rfind("#undef ", 0) == 0) dropped.insert(p.name.substr(7));
+                    if (p.kind != Kind::Define) continue;
+                    Homes& homes = macros[p.name];
+                    (homes.*side).try_emplace(f.path, p.line);
+                    if (isUsual(p)) (homes.*usual).insert(f.path);
+                }
+            }
+        };
+        look(before_, &Homes::was, &Homes::usualWas);
+        look(after_, &Homes::now, &Homes::usualNow);
+        const auto same = [](const auto& a, const auto& b) { return a.first == b.first; };
+        std::erase_if(macros, [&](const auto& m) {
+            const Homes& h = m.second;
+            return h.was.empty() || h.now.empty() || dropped.count(m.first) || std::equal(h.was.begin(), h.was.end(), h.now.begin(), h.now.end(), same);
+        });
+        return macros;
+    }
+
+    // #ifdef X in a file that got X from a header until now and does not get it any more, or the other way round. A compiler says nothing.
+    void macrosOutOfReach() {
+        std::map<std::string, Homes> macros = movedMacros();
+        if (macros.empty() || !repository_.directives) return;
+        const auto all = repository_.directives();
+        if (!all) return;
+        std::vector<FileLines> old;
+        for (const SourceFile& f : before_) old.push_back(linesOf(f.path, f.text));
+        const auto questions = [&](const std::vector<FileLines>& files) {
+            std::map<std::string, std::map<std::string, int>> found;  // macro -> file -> line
+            for (const FileLines& f : files)
+                for (const FileLines::Ask& ask : f.asks)
+                    for (const std::string& name : ask.names)
+                        if (macros.count(name)) found[name].try_emplace(f.path, ask.line);
+            return found;
+        };
+        // A question that came to its file with this change is no part of this. It may have come with the #define.
+        auto asking = questions(*all);
+        auto asked = questions(old);
+        for (auto& [name, files] : asking) {
+            const auto& before = asked[name];
+            std::erase_if(files, [&](const auto& f) { return find(after_, f.first) && !before.count(f.first); });
+        }
+        std::erase_if(asking, [](const auto& a) { return a.second.empty(); });
+        if (asking.empty()) return;
+
+        std::vector<const FileLines*> was, now;
+        for (const FileLines& f : old) was.push_back(&f);
+        for (const FileLines& f : *all) {
+            now.push_back(&f);
+            if (!find(before_, f.path) && !find(after_, f.path)) was.push_back(&f);
+        }
+        const IncludeGraph before(was), after(now);
+
+        struct Reach {
+            std::vector<char> had, mayHaveHad, has, mayHave;
+        };
+        std::map<std::pair<std::set<std::string>, std::set<std::string>>, Reach> known;  // many macros can go the same way
+        const auto reachOf = [&](const Homes& homes, const std::string& asks) -> const Reach& {
+            std::set<std::string> a, b;
+            for (const auto& [path, line] : homes.was) a.insert(path);
+            for (const auto& [path, line] : homes.now) b.insert(path);
+            if (homes.usualWas.count(asks) && homes.usualNow.count(asks)) a.erase(asks), b.erase(asks);  // it asks whether others have it
+            const auto [it, fresh] = known.try_emplace({a, b});
+            if (fresh) it->second = {before.reading(a, true), before.reading(a, false), after.reading(b, true), after.reading(b, false)};
+            return it->second;
+        };
+        // The first file that a compiler starts with, that reads the file with the question on both sides, and that lost the macro or got it.
+        const auto changed = [&](const Reach& reach, const std::vector<char>* readBefore, const std::vector<char>* readNow) -> std::pair<const FileLines*, bool> {
+            for (size_t i = 0; i < after.size(); ++i) {
+                const auto k = before.find(after.file(i).path);
+                if (!k || !after.isRoot(i) || (readNow && (!(*readNow)[i] || !(*readBefore)[*k]))) continue;
+                if (reach.had[*k] && !reach.mayHave[i]) return {&after.file(i), false};
+                if (reach.has[i] && !reach.mayHaveHad[*k]) return {&after.file(i), true};
+            }
+            return {nullptr, false};
+        };
+        std::map<std::string, std::pair<std::vector<char>, std::vector<char>>> readers;  // of a file with a question
+        const auto answerFor = [&](const Homes& homes, const std::string& file) -> std::pair<const FileLines*, bool> {
+            if (homes.usualNow.count(file) && !homes.usualWas.count(file)) return {nullptr, false};  // the question came with the #define
+            const auto [it, fresh] = readers.try_emplace(file);
+            if (fresh) it->second = {before.reading({file}, true), after.reading({file}, true)};
+            return changed(reachOf(homes, file), &it->second.first, &it->second.second);
+        };
+        std::vector<std::string> names;
+        for (const auto& [name, files] : asking) {
+            const Homes& homes = macros.at(name);
+            if (homes.usualNow.empty() && !changed(reachOf(homes, {}), nullptr, nullptr).first) continue;  // every file that had it has it
+            if (std::any_of(files.begin(), files.end(), [&](const auto& f) { return answerFor(homes, f.first).first != nullptr; })) names.push_back(name);
+        }
+        if (names.empty()) return;
+        // Files that did not change can define it too.
+        if (const auto unchanged = repository_.withWords ? repository_.withWords(names) : std::nullopt)
+            for (const UnchangedFile& f : *unchanged) {
+                if (!f.isSource) continue;
+                for (const Piece& p : readSource(f.path, f.text).pieces) {
+                    if (p.kind != Kind::Define || std::find(names.begin(), names.end(), p.name) == names.end()) continue;
+                    Homes& homes = macros[p.name];
+                    homes.was.emplace(f.path, p.line);
+                    homes.now.emplace(f.path, p.line);
+                    if (isUsual(p)) homes.usualWas.insert(f.path), homes.usualNow.insert(f.path);
+                }
+            }
+        std::map<std::string, std::vector<Finding>> found;  // one file can ask for many
+        for (const std::string& name : names) {
+            const Homes& homes = macros.at(name);
+            const auto onlyIn = [](const std::map<std::string, int>& a, const std::map<std::string, int>& b) {
+                const auto it = std::find_if(a.begin(), a.end(), [&](const auto& x) { return !b.count(x.first); });
+                return it == a.end() ? *a.begin() : *it;
+            };
+            const auto [from, fromLine] = onlyIn(homes.was, homes.now);
+            const auto [to, toLine] = onlyIn(homes.now, homes.was);
+            for (const auto& [file, line] : asking.at(name)) {
+                const auto [root, gets] = answerFor(homes, file);
+                if (!root) continue;
+                const std::string who = root->path == file ? "it" : root->path + ", which reads this file,";
+                found[file].push_back({file + " asks for " + name + ", which went from " + from + " to " + to + ", and " + who + (gets ? " gets it only now" : " does not get it any more"), {from, fromLine}, {file, line}, {}});
+            }
+        }
+        for (auto& [file, list] : found) {
+            if (list.size() > 1) list[0].title += ". The same for " + std::to_string(list.size() - 1) + " more";
+            out_.notes.push_back(std::move(list[0]));
+        }
+    }
+
     // The first line that starts with #if or #elif and has the name, in a file that was not taken apart.
     static int lineThatAsks(const std::string& text, const std::string& name) {
         std::istringstream lines(text);
@@ -1367,6 +1508,11 @@ private:
             if ((isNew ? newCrowd : oldCrowd).at(crowdKey(*ref.piece)) > 1) {
                 // One of two equal lines went. A second one that came is never part of a move.
                 const bool module = ref.piece->name.rfind("@import ", 0) == 0;
+                if (isNew && ref.piece->kind == Kind::Include && readOnce(*ref.piece)) {
+                    ref.partner = kExplained;
+                    out_.notes.push_back({label(*ref.piece) + " stands there more than once. The header has an include guard", {}, placeOf(ref), {}});
+                    return;
+                }
                 if (isNew || ref.piece->kind != Kind::Include || (!module && includeName(ref.piece->name).empty())) return;
                 ref.partner = kExplained;
                 if (module) out_.adjusted.push_back({label(*ref.piece) + " was there more than once", placeOf(ref), {}, {}});
@@ -1399,7 +1545,7 @@ private:
                 } else if (concerned(p.file)) {
                     std::optional<bool> known = !filesNamed(p.file, includeName(p.name)).empty() || namesNewFile(includeName(p.name));
                     if (!*known && repository_.includedBefore) known = repository_.includedBefore(p.name);
-                    if (known && !*known) continue;
+                    if (known && (!*known || newCrowd.at(crowdKey(p)) > 1)) continue;
                     r.partner = kExplained;
                     if (known) {
                         out_.notes.push_back({label(p) + " was in none of the old files, what it brings is not checked", {}, placeOf(r), {}});
@@ -1678,8 +1824,23 @@ private:
             if (p.kind != Kind::Include) continue;
             const std::string name = includeName(p.name);
             if (std::any_of(targets.begin(), targets.end(), [&](const std::string& target) { return canMean(name, target); })) return true;
+            if (const std::string only = copiedFrom(p.file, name); !only.empty() && targets.count(only)) return true;
         }
         return false;
+    }
+
+    // <lib/x.h> can be src/deep/x.h when a build step copies the headers. Only when no file has the whole name, and one has its last part.
+    std::string copiedFrom(const std::string& from, const std::string& name) const {
+        if (name.find('/') == std::string::npos || !filesNamed(from, name).empty()) return {};
+        const std::vector<std::string> files = filesNamed({}, name.substr(name.rfind('/') + 1));
+        return files.size() == 1 ? files[0] : std::string();
+    }
+
+    // Whether an include names a header of the change that has a guard.
+    bool readOnce(const Piece& p) const {
+        const std::vector<std::string> files = filesNamed(p.file, includeName(p.name));
+        const SourceFile* header = files.size() == 1 ? find(after_, files[0]) : nullptr;
+        return header && header->guarded;
     }
 
     // The files of the new side that an include in this file can mean. A file next to it wins.
@@ -2187,8 +2348,11 @@ private:
         for (const SourceFile& f : after_) {
             const SourceFile* was = find(before_, f.path);
             const auto kept = [&](const std::string& name) { return std::find(f.innerGuards.begin(), f.innerGuards.end(), name) != f.innerGuards.end(); };
-            if (was && !f.guarded && was->error.empty() && f.error.empty() && (was->guarded || !std::all_of(was->innerGuards.begin(), was->innerGuards.end(), kept)))
-                out_.differences.push_back({"the include guard is gone", {f.path, 1}, {f.path, 1}, {}});
+            if (was && !f.guarded && was->error.empty() && f.error.empty() && (was->guarded || !std::all_of(was->innerGuards.begin(), was->innerGuards.end(), kept))) {
+                const bool forwards = !f.pieces.empty() && std::all_of(f.pieces.begin(), f.pieces.end(), [&](const Piece& p) { return (p.kind == Kind::Include && readOnce(p)) || (p.kind == Kind::Directive && onlyForwards(p)); });
+                if (forwards) out_.notes.push_back({f.path + " only includes other files now and has no include guard. They have one", {f.path, 1}, {f.path, 1}, {}});
+                else out_.differences.push_back({"the include guard is gone", {f.path, 1}, {f.path, 1}, {}});
+            }
             if (!was && !f.guarded && f.error.empty() && isHeader(f.path)) out_.notes.push_back({"new header without an include guard", {}, {f.path, 1}, {}});
         }
     }

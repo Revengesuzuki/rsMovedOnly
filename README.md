@@ -19,7 +19,7 @@ Differences (1)
 
 One space went into a string, and the command now deletes something else. `git diff -w` skips a change like this. `git diff --color-moved` in its default mode does not paint that line as moved, so you can see it there if you look at every line.
 
-It reads C, C++ and Objective-C. It is still an early version.
+It reads C, C++, Objective-C and Arduino sketches. It is still an early version.
 
 A yes means that the code is the same. It can still behave differently in its new place, see [below](#what-a-yes-does-not-say).
 
@@ -94,7 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v0.11.0
+      - uses: Revengesuzuki/rsMovedOnly@v0.12.0
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
@@ -109,13 +109,13 @@ Two kinds of spacing are ignored that can matter in rare code: spaces between to
 
 ## How it was tried
 
-The tests take a clean move and spoil it in one spot at a time: a letter, a digit, an operator, a space in a string, a line removed or added. None of the 1,201 spoiled versions gets a yes. The tests also put a second copy of a line in another place, 1,115 times, and change something behind a character that the reader may not know, 4,968 times. None of these gets a yes either.
+The tests take a clean move and spoil it in one spot at a time: a letter, a digit, an operator, a space in a string, a line removed or added. None of the 1,193 spoiled versions gets a yes. The tests also put a second copy of a line in another place, 1,115 times, and change something behind a character that the reader may not know, 4,968 times. None of these gets a yes either.
 
-The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were seven rounds with different commits, 7,902 of them with C or C++ in them, and 1,795 got a yes. The commits of the last round split a file or a class and do not claim that nothing else changed. Only 564 of these 2,600 got a yes.
+The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were eight rounds with different commits, 11,212 of them with C or C++ in them, and 3,031 got a yes. Most commits of the last two rounds split or move a file and do not claim that nothing else changed. 1,800 of these 5,910 got a yes.
 
 It ran on 542 whole pull requests too, with 2 to 30 commits each, whose title or commits speak of a move or a split. 38 got a yes. In 33 of them, and in no other, each commit alone got a yes too. We read 99 of the no answers, drawn at random, and found no false alarm.
 
-To look for a wrong yes, a second script compares statements instead of pieces, and we read what it leaves over. It found none. In the last two rounds we also changed one word at a time in commits that had a yes, 4,522 times. Eleven of these got a yes again: six were the name of an Objective-C category, where the tool accepts another name, four stood under `#if 0`, and one was the parameter name of a template that is only declared.
+To look for a wrong yes, a second script compares statements instead of pieces, and we read what it leaves over. It found none. In two of the rounds we also changed one word at a time in commits that had a yes, 4,522 times. Eleven of these got a yes again: six were the name of an Objective-C category, where the tool accepts another name, four stood under `#if 0`, and one was the parameter name of a template that is only declared.
 
 Then we ran it on 5,829 more commits to look at files that it cannot read, and found eight wrong yes answers of version 0.7.0. In five, a file had a character that C++ does not use, the tool stopped there, and the change came later in the file. In three, a line like `REGISTER(foo);` came a second time and was taken for a declaration. 0.8.0 says no to all eight.
 
@@ -124,6 +124,8 @@ For 0.9.0 we looked for such answers on purpose, with lines copied to other plac
 0.10.0 closes more ways to a wrong yes. We wrote them down as small examples, and none came from a real commit: `<windows.h>` copied without its `#ifdef`, `<string.h>` for a `"string.h"` of your own, `class X;` in another namespace, an `inline` function with a `static` variable that became `static`, a question about an include guard that is gone, and code that left a `#pragma GCC visibility`, `GCC optimize` or `float_control`. On 3,142 commits from 20 projects 0.9.0 and 0.10.0 give the same answers, so none of these examples was in them.
 
 0.11.0 looks into files that did not change. When a header gets another include guard, a line like `#ifdef OLD_H` in one of them has another answer from then on. On 9,419 commits from 71 projects, 0.10.0 and 0.11.0 differ in two: a yes became a no because of such a line, and a no about two headers with the same guard became a yes with a note. 0.10.0 also did not finish in a repository that has a file with many empty lines. That is fixed.
+
+0.12.0 looks at macros that went to another header. A file that includes only the old header and has `#ifdef X` in it takes the other branch from then on, and no compiler says a word. The tool follows the `#include` lines of the whole repository and names such files under "Look at these yourself". This is not only an example: in one commit that 0.11.0 gave a yes, the code under an `#ifndef` in an unchanged file was no longer compiled. It also says no when a variable left a `#pragma data_seg`, or a function a `runtime_checks` or `clang fp`. On 12,479 commits from 331 projects 27 have such a note about a macro, 6 of them with a yes. Arduino sketches are read now, which changed 17 answers.
 
 Many no answers are right, because "no functional change" is often more than a move. To see how many are not, we read 100 random ones in each round. Between 1 and 16 were false alarms, 1 in the last round: the code had only changed its place, and the tool did not accept something around it. The rules changed after each round, and what was found is fixed. New projects brought new kinds each time, so expect some in yours. [docs/status.md](docs/status.md) has the numbers of each round.
 

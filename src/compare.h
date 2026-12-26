@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "pieces.h"
+#include "reach.h"
 
 namespace rsmo {
 
@@ -80,6 +81,8 @@ struct Repository {
     std::function<bool()> hasCpp;
     // The unchanged files that have one of these words. Nothing when nobody can tell.
     std::function<std::optional<std::vector<UnchangedFile>>(const std::vector<std::string>& words)> withWords;
+    // The #include and #if lines of all files on the new side. Nothing when nobody can tell.
+    std::function<std::optional<std::vector<FileLines>>()> directives;
 };
 
 Report compare(const std::vector<SourceFile>& before, const std::vector<SourceFile>& after, const Repository& repository = {});

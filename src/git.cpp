@@ -4,6 +4,7 @@
 #include "git.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstdint>
 #include <map>
 #include <set>
@@ -59,7 +60,7 @@ std::map<std::string, std::string> readBlobs(const std::string& repo, const std:
 
 bool isSourcePath(const std::string& path) {
     static const std::unordered_set<std::string> known = {"c",  "cc",  "cpp", "cxx", "c++", "h",   "hh",  "hpp",  "hxx", "h++",
-                                                          "inl", "ipp", "tpp", "txx", "inc", "ixx", "cppm", "cu", "cuh", "m",   "mm"};
+                                                          "inl", "ipp", "tpp", "txx", "inc", "ixx", "cppm", "cu", "cuh", "m",   "mm",  "ino"};
     const size_t slash = path.rfind('/');
     const size_t dot = path.rfind('.');
     if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) return false;
@@ -198,6 +199,33 @@ std::optional<std::vector<TextFile>> filesWithWords(const std::string& repo, con
     }
     auto texts = readBlobs(repo, names);
     for (size_t i = 0; i < files.size(); ++i) files[i].text = std::move(texts[names[i]]);
+    return files;
+}
+
+std::optional<std::vector<FileLines>> directivesOf(const std::string& repo, const std::string& commit) {
+    if (!promisor(repo).empty()) return std::nullopt;
+    const std::string out = runProcess({"git", "-C", repo, "grep", "-I", "-n", "-E", "-z", "--full-name", "-e", "^[ \t]*#[ \t]*(include|import|if|elif)", commit, "--", ":/"}, {}, true).out;
+    std::vector<FileLines> files;
+    std::string last;
+    bool source = false;
+    for (size_t at = 0; at < out.size();) {  // COMMIT:PATH, a zero, the number, a zero, the line
+        const size_t zero = std::min(out.find('\0', at), out.size()), second = std::min(out.find('\0', zero + 1), out.size()), end = std::min(out.find('\n', second), out.size());
+        const std::string name = out.substr(at, zero - at);
+        at = end + 1;
+        if (second >= end || name.size() <= commit.size()) continue;
+        if (name != last) {
+            last = name;
+            const std::string path = name.substr(commit.size() + 1);
+            source = isSourcePath(path);
+            if (source) files.push_back({path, {}, {}});
+        }
+        if (source) addLine(files.back(), std::atoi(out.c_str() + zero + 1), out.substr(second + 1, end - second - 1));
+    }
+    // A file without such a line can still be the one that others include.
+    std::unordered_set<std::string> known;
+    for (const FileLines& f : files) known.insert(f.path);
+    for (std::string& path : listFiles(repo, commit))
+        if (isSourcePath(path) && !known.count(path)) files.push_back({std::move(path), {}, {}});
     return files;
 }
 

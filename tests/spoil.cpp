@@ -306,7 +306,7 @@ struct Spoiled {
 
 // Spoilings that change nothing a compiler would see, or that are what a move looks like.
 bool harmless(bool newSide, const std::string& what, const std::string& line) {
-    if (what.rfind("doubled:", 0) == 0 && (line.rfind("typedef", 0) == 0 || line == "public:" || line == "private:" || line == "#pragma once")) return true;
+    if (what.rfind("doubled:", 0) == 0 && (line.rfind("typedef", 0) == 0 || line == "public:" || line == "private:" || line == "#pragma once" || line.rfind("#include \"", 0) == 0)) return true;
     // Lines that only make names known. Without them the code is the same, or it does not compile.
     const bool names = line.rfind("#include", 0) == 0 || line == "#pragma once" || line == "class Clerk;" || line.rfind("extern int", 0) == 0 || line == "bool is_open(int hour);" || line.rfind("typedef", 0) == 0;
     if (names && what.rfind("removed:", 0) == 0) return true;

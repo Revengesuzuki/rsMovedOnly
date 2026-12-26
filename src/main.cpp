@@ -234,6 +234,7 @@ int run(int argc, char** argv) {
                 if (std::find(near.begin(), near.end(), f.path) == near.end()) unchanged.push_back({f.path, std::move(f.text), rsmo::isSourcePath(f.path)});
             return unchanged;
         };
+        repository.directives = [&] { return rsmo::directivesOf(repo, change.head); };
         const rsmo::Report r = rsmo::compare(before, after, repository);
         switch (r.verdict) {
             case rsmo::Verdict::Yes:
