@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <optional>
 #include <set>
 
 namespace rsmo {
@@ -686,6 +687,7 @@ public:
         if (!current_.empty()) flush();
         linkMacroLines();
         findPacking();
+        findSettings();
     }
 
 private:
@@ -770,6 +772,7 @@ private:
                 }
                 guardIf_ = i;
                 file_.guarded = true;
+                file_.guardName = name;
             }
         }
     }
@@ -1174,28 +1177,22 @@ private:
         }
     }
 
-    // #pragma pack(push, 1)  struct A { ... };  #pragma pack(pop)     The layout of A follows these lines, not only its own text.
-    // Lines under an #if count with their condition. An #if and its #else may each have such a line, and both are one step.
-    void findPacking() {
+    // Follows the lines of one pragma with a state. askOf gives push, push,VALUE, pop, a value, or nothing when a piece is no
+    // such line. Lines under an #if count with their condition. An #if and its #else may each have such a line, and both are one step.
+    template <typename AskOf, typename Tell>
+    void followPragma(AskOf askOf, Tell tell) {
         std::string now;
         std::vector<std::string> outer;
         const Piece* last = nullptr;  // the line before, when nothing but directives came after it
         std::string beforeLast;
         for (Piece& p : file_.pieces) {
-            std::string ask;
-            if (p.kind == Kind::Directive && p.name.rfind("#pragma pack", 0) == 0) {
-                for (const char c : p.name.substr(12))
-                    if (c != ' ' && c != '(' && c != ')') ask += c;
-                if (ask == "show") continue;
-            } else if (p.kind == Kind::Include && p.name.find("poppack.h") != std::string::npos) {
-                ask = "pop";
-            } else if (const size_t at = p.kind == Kind::Include ? p.name.find("pshpack") : std::string::npos; at != std::string::npos) {
-                ask = "push," + p.name.substr(at + 7, 1);
-            } else {
+            const std::optional<std::string> line = askOf(p);
+            if (!line) {
                 if (!preprocessorLine(p)) last = nullptr;
-                if (p.kind == Kind::Class) p.packing = now;
+                tell(p, now);
                 continue;
             }
+            const std::string& ask = *line;
             const bool other = last && !p.condition.empty() && !last->condition.empty() && p.condition != last->condition;  // the other branch
             const std::string condition = p.condition.empty() ? "" : " under '" + p.condition + "'";
             const auto set = [&](const std::string& value) {
@@ -1217,6 +1214,77 @@ private:
             }
             last = &p;
         }
+    }
+
+    // #pragma pack(push, 1)  struct A { ... };  #pragma pack(pop)     The layout of A follows these lines, not only its own text.
+    void findPacking() {
+        followPragma(
+            [](const Piece& p) -> std::optional<std::string> {
+                if (p.kind == Kind::Directive && p.name.rfind("#pragma pack", 0) == 0) {
+                    const std::string ask = withoutBrackets(p.name.substr(12));
+                    return ask == "show" ? std::nullopt : std::optional(ask);
+                }
+                if (p.kind != Kind::Include) return std::nullopt;
+                if (p.name.find("poppack.h") != std::string::npos) return "pop";
+                if (const size_t at = p.name.find("pshpack"); at != std::string::npos) return "push," + p.name.substr(at + 7, 1);
+                return std::nullopt;
+            },
+            [](Piece& p, const std::string& now) {
+                if (p.kind == Kind::Class) p.packing = now;
+            });
+    }
+
+    // The same for pragmas that change the code of functions, or who can see a name.
+    void findSettings() {
+        const auto rest = [](const Piece& p, const char* start) -> std::optional<std::string> {
+            if (p.kind != Kind::Directive || p.name.rfind(start, 0) != 0) return std::nullopt;
+            return withoutBrackets(p.name.substr(std::string(start).size()));
+        };
+        // Lines that are common to all states of GCC.
+        const auto options = [&](const Piece& p) -> std::optional<std::string> {
+            if (p.name == "#pragma GCC push_options") return "push";
+            if (p.name == "#pragma GCC pop_options") return "pop";
+            if (p.name == "#pragma GCC reset_options") return "";
+            return std::nullopt;
+        };
+        // on and DEFAULT are what holds without such a line.
+        const auto unless = [](const std::optional<std::string>& value, const char* usual) { return value == usual ? std::optional(std::string()) : value; };
+        const auto follow = [&](const std::string& name, auto askOf) {
+            followPragma(askOf, [&](Piece& p, const std::string& now) {
+                const bool code = p.kind == Kind::Function;
+                const bool seen = !p.scopes.empty() && p.inClass() ? false : code || p.kind == Kind::Variable || p.kind == Kind::Class || p.kind == Kind::Declaration;
+                if (!now.empty() && (name == "GCC visibility" ? seen : code)) p.settings[name] = now;
+            });
+        };
+        if (std::none_of(file_.pieces.begin(), file_.pieces.end(), [](const Piece& p) { return p.kind == Kind::Directive && p.name.rfind("#pragma ", 0) == 0; })) return;
+        follow("GCC visibility", [&](const Piece& p) -> std::optional<std::string> {
+            const auto ask = rest(p, "#pragma GCC visibility");
+            return ask && ask->rfind("push", 0) == 0 ? "push," + ask->substr(4) : ask;
+        });
+        follow("GCC optimize", [&](const Piece& p) { return options(p) ? options(p) : rest(p, "#pragma GCC optimize"); });
+        follow("GCC target", [&](const Piece& p) { return options(p) ? options(p) : rest(p, "#pragma GCC target"); });
+        follow("clang optimize", [&](const Piece& p) { return unless(rest(p, "#pragma clang optimize"), "on"); });
+        follow("optimize", [&](const Piece& p) -> std::optional<std::string> {
+            const auto ask = rest(p, "#pragma optimize");
+            return ask && ask->ends_with(",on") ? std::string() : ask;
+        });
+        follow("STDC FP_CONTRACT", [&](const Piece& p) { return unless(rest(p, "#pragma STDC FP_CONTRACT"), "DEFAULT"); });
+        follow("STDC FENV_ACCESS", [&](const Piece& p) { return unless(rest(p, "#pragma STDC FENV_ACCESS"), "DEFAULT"); });
+        follow("float_control", [&](const Piece& p) -> std::optional<std::string> {
+            auto ask = rest(p, "#pragma float_control");
+            if (!ask || *ask == "push" || *ask == "pop") return ask;
+            const bool push = ask->ends_with(",push");
+            if (push) ask->resize(ask->size() - 5);
+            std::replace(ask->begin(), ask->end(), ',', ' ');
+            return push ? "push," + *ask : *ask;
+        });
+    }
+
+    static std::string withoutBrackets(const std::string& s) {
+        std::string out;
+        for (const char c : s)
+            if (c != ' ' && c != '(' && c != ')') out += c;
+        return out;
     }
 
     static bool preprocessorLine(const Piece& p) { return p.kind == Kind::Directive || p.kind == Kind::Include || p.kind == Kind::Define; }

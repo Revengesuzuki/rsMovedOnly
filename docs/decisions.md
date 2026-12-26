@@ -16,8 +16,11 @@ These differences are accepted, and the answer lists each of them:
 | Leaving or entering an unnamed namespace | the namespaces around it are equal |
 | An `#include` or an `@import X;` added | an old file had it, it is a standard header, or it names a file of this change. If it names another file of the repository, or an outside header that some unchanged file includes with the same line, the file has to be new, give or receive code, get the declaration of a function that moved, or have included a file that gave code away. The answer then asks you to look |
 | An `#include` removed | code left that file, or the line is still used elsewhere in the change. It is also fine when the file included one that gave code away, or includes a new one that got code. The answer then asks you to look |
+| A copied `#include` that had an `#if` around it in the old code and has another or none now | it is a header of the language, of this change or of the repository. The answer asks you to look. For an outside header like `<windows.h>` it is a no, because the `#if` may have asked whether the header is there. More `#if` lines around it than before are fine |
+| `"x.h"` for `<x.h>`, or the other way round | the language has no header with that name, or the repository has no file that `"x.h"` could mean. `"string.h"` next to the file and `<string.h>` are two headers, so that is a no |
+| `#include` for `#import`, or the other way round | the header is the same. The answer asks you to look, because `#import` reads a file once |
 | One of two equal `#include` lines in a file removed | always, but the answer asks you to look, because a header without a guard is read once less. A second line that comes is a no. For `@import X;` there is nothing to look at |
-| `class X;` or `template <class T> class X;` added or removed | the old code already used the name, and the line has no default arguments. Inside a class `A` it names `A::X`, so there `A::X` itself has to be on both sides |
+| `class X;` or `template <class T> class X;` added or removed | the old code already used the name, and the line has no default arguments. Inside a class `A` it names `A::X`, so there `A::X` itself has to be on both sides. In a namespace `N` it names `N::X`: a new line needs old code that uses the name inside `N` or as `N::X`, and an old `X` in another namespace is not enough |
 | Another path in an `#include`, also inside a function or an enum | `a//b.h` is `a/b.h`. Otherwise the last part is equal, the new path exists (for `x.pb.h` or `x.grpc.pb.h` it is enough that `x.proto` does, for `x_generated.h` `x.fbs`, for `x.capnp.h` `x.capnp`, for `x.mojom.h` and its relatives `x.mojom`, for `qapi-types-x.h` and its relatives `x.json`), and the old path is gone or means the same file. For a name that ends in `.inc` it is enough that the repository has neither path and the code went from one file to the other. A build step writes such files, and the answer asks you to look |
 | `using` and `typedef` lines outside of classes | they are copies of lines that were there, under the same `#if` or with one more around them, or a source file says `using namespace N;` for code that stood in `N`. `using N::X;` may go from a source file that gave code away and no longer has the name `X` |
 | A `#define` copied | the file received code, the line and its `#if` are equal, and nothing that was in that file uses the name. A name with one form for `#if` and one for `#else` may be copied with both. In a new file an `#undef` may follow |
@@ -43,6 +46,9 @@ These are always a no, even if the code inside is equal:
 - another class, another access label, another namespace
 - another `#if` around the piece, also around an `#include` that stays in its file
 - another `#pragma pack` around a class
+- another state of the pragmas named [below](#other-pragmas-with-a-state) at a function
+- a function with a `static` variable in it that was `inline` in one header and is `static` in another, or the other way round. The `inline` one has one variable in the program, the `static` one has a variable in each file
+- a changed file that asks for the include guard of a header, like `#ifdef OLD_H`, when no header of the change has this guard any more. The tool does not look for such a question in unchanged files
 - `inline` or an attribute that a namespace lost or got. When code goes to a new file, `inline namespace v1` may be `namespace v1` there, as long as one place on the new side still has the `inline`
 - `Q_OBJECT`, `Q_GADGET` or `Q_NAMESPACE` that came or went, even when another class has one
 - a second copy, or one copy less, apart from the lines in the table
@@ -84,7 +90,13 @@ The question about unchanged files with the same `#include` line needs all files
 
 ## `#pragma pack`
 
-The layout of a class depends on the `#pragma pack` that holds where it ends. The tool follows `push`, `pop` and plain numbers through a file, and `pshpack1.h` and `poppack.h` too. A line under an `#if` counts with its condition. When both branches of an `#if` have such a line, they count as one step. Other pragmas with a state, like `GCC visibility`, are not followed.
+The layout of a class depends on the `#pragma pack` that holds where it ends. The tool follows `push`, `pop` and plain numbers through a file, and `pshpack1.h` and `poppack.h` too. A line under an `#if` counts with its condition. When both branches of an `#if` have such a line, they count as one step.
+
+## Other pragmas with a state
+
+The same is done for `GCC visibility`, `GCC optimize` and `GCC target` with `push_options`, `pop_options` and `reset_options`, `clang optimize`, `optimize` and `float_control` of Visual C++, and `STDC FP_CONTRACT` and `STDC FENV_ACCESS`. The state has to be the same at each function on both sides. `GCC visibility` also counts for variables, classes and declarations outside of classes. The report names each way between two files once. For `GCC optimize` and `GCC target` the last line counts, so two such lines after each other count as the second one. Other pragmas are not followed.
+
+A function with a `static` variable that goes between a header and a source file, and is `static` in the header, gets a note: how many variables there are depends on how many files include the header.
 
 ## Preprocessor lines
 
