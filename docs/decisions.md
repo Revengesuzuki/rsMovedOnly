@@ -51,6 +51,7 @@ These are always a no, even if the code inside is equal:
 - another state of the pragmas named [below](#other-pragmas-with-a-state) at a function
 - a function with a `static` variable in it that was `inline` in one header and is `static` in another, or the other way round. The `inline` one has one variable in the program, the `static` one has a variable in each file
 - a file that asks for the include guard of a header, like `#ifdef OLD_H`, when no header of the change has this guard any more, see [below](#old-include-guards)
+- `#include "x.h"` that went with its file to another directory, when both directories have an `x.h`, see [below](#a-header-next-to-the-file)
 - `inline` or an attribute that a namespace lost or got. When code goes to a new file, `inline namespace v1` may be `namespace v1` there, as long as one place on the new side still has the `inline`
 - `Q_OBJECT`, `Q_GADGET` or `Q_NAMESPACE` that came or went, even when another class has one
 - a second copy, or one copy less, apart from the lines in the table
@@ -94,11 +95,15 @@ The question about unchanged files with the same `#include` line needs all files
 
 ## `#pragma pack`
 
-The layout of a class depends on the `#pragma pack` that holds where it ends. The tool follows `push`, `pop` and plain numbers through a file, and `pshpack1.h` and `poppack.h` too. A line under an `#if` counts with its condition. When both branches of an `#if` have such a line, they count as one step.
+The layout of a class depends on the `#pragma pack` that holds where it ends. This is also so for a class inside a function. The tool follows `push`, `pop` and plain numbers through a file, and `pshpack1.h` and `poppack.h` too. A line under an `#if` counts with its condition. When both branches of an `#if` have such a line, they count as one step.
 
 ## Other pragmas with a state
 
 The same is done for `GCC visibility`, `GCC optimize` and `GCC target` with `push_options`, `pop_options` and `reset_options`, `clang attribute`, `clang optimize`, `optimize` and `float_control` of Visual C++, `clang fp` and `runtime_checks`, `STDC FP_CONTRACT` and `STDC FENV_ACCESS`, and the segments [below](#segments). The state has to be the same at each function on both sides. `GCC visibility` also counts for variables, classes and declarations outside of classes, and `clang attribute` for all code, because its `apply_to` can name everything. The report names each way between two files once. Other pragmas are not followed.
+
+`#pragma optimize=low`, as some compilers for small devices have it, holds for the next function only.
+
+`_Pragma("pack(1)")` and `__pragma(pack(1))` are the same as `#pragma pack(1)`, for all pragmas that are followed, for `push_macro` and `pop_macro`, and for those that only switch warnings. Others, like `_Pragma("omp declare simd")`, belong to the code after them. A macro that has a `_Pragma` in it is not looked into.
 
 `GCC optimize`, `GCC target` and `clang attribute` add up. After `#pragma GCC optimize("O3")` and `#pragma GCC optimize("unroll-loops")` both hold, and the order counts, because the second line can take back what the first one says. `#pragma clang attribute NAME.push` ends only at the `pop` with the same name.
 
@@ -125,6 +130,32 @@ When `#define X` goes from `a.h` to `b.h`, a file that includes only `a.h` and s
 - `#ifndef X` in front of `#define X` asks whether somebody else has a value. When nobody else had one before or has one now, there is no note.
 - A macro that also has an `#undef` in the change is a helper for a few lines, so it is left out.
 - In a partial clone nobody looks, because git would download the whole repository.
+
+## A question in another file
+
+The macro can also stay where it is, and the code with `#ifdef X` goes to a file that does not get `X`. For each `#if`, `#ifdef`, `#ifndef` and `#elif` line around or inside a piece that went to another file, the tool looks where the names are defined, in the whole repository, and follows the `#include` lines as above. This is a note too.
+
+- There is a note when the old file had the macro for sure and a source file that reads the new one cannot have it, or the other way round. When both have it, but from different files with different values, there is a note if the line asks for the value, like `#if X > 1`.
+- `config.h.in`, `config.h.cmake` and their relatives stand for the `config.h` that a build step writes from them. `#undef X` and `#cmakedefine X` in them count as a definition.
+- Without such a template nobody knows what `config.h` defines. For names that start with `HAVE_` or `SIZEOF_`, which configure scripts write, there is a note when the old file includes a `config.h` that is not in the repository and the new file does not.
+- Other names that no file of the repository defines may come from the command line, so nothing is said about them.
+- A macro with an `#undef` somewhere in a source file is left out, and so is `F(1)` in an `#if`, because a compiler stops when `F` is gone.
+- In a partial clone nobody looks.
+
+## A header next to the file
+
+`#include "util.h"` means the file next to the one with the line, before any include path counts. After a move from `a/` to `b/` the same line can mean `b/util.h`. The tool looks whether the two directories have such a file.
+
+- When both have one, the line names another file now. If the line went there with its file, the answer is no. If it is a copy in a file that received code, it is like a new include, and the answer asks you to look.
+- When the header went the same way, or the old one has only includes left, nothing changed. When only a part of its code went, there is a note.
+- When only the new directory has one, the old file found its header through an include path. If another file of the repository has that name, there is a note.
+- Two files with the same text count as one, and a link counts as the file it may point to.
+
+## `push_macro` and `pop_macro`
+
+Between `#pragma push_macro("min")` with an `#undef min` and `#pragma pop_macro("min")` the word `min` is no macro. Code that leaves these lines, or comes between them, and has the word in it may mean something else then. The tool follows `#undef`, `#define` and these two pragmas through each file, and the answer asks you to look when another line holds for the word now. For code that goes to another file this counts for each `#undef` before it, also without `push_macro`. `assert` asks for `NDEBUG`.
+
+A new file that got a copy of these lines around its code stays a no, because of the second `pop_macro`. In no commit that was looked at is this all the difference.
 
 ## Old include guards
 
