@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0.14.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 to 0.14.0 on 26 December, all in this private repository.
+Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0.15.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 to 0.15.0 on 26 December, all in this private repository.
 
 ## Done
 
@@ -48,14 +48,21 @@ Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0
 - `#pragma` lines about one function: `findNeighbours` in `src/pieces.cpp`
 - Macros that stand for a `#pragma`: `maybePragmas` and `readPragmaMacros` in `src/pieces.cpp`, `pragmaMacros` in `src/main.cpp`, `headersWithPragmas` in `src/git.cpp`. The files are read a second time with the macros
 - Strings in two parts: `joinStrings` in `src/pieces.cpp`. The same path from another directory: `samePlaceBefore`. Lines that only switch warnings: `switchesWarnings`. Both in `src/compare.cpp`
+- Headers that leave a pragma open: `followPragma` in `src/pieces.cpp` writes down what is open at the end of a file, `leavingIncludes` in `src/reach.cpp` finds the headers of each `#include`, and `readWithHeaders` in `src/main.cpp` reads the files again with them. `otherState` and `throughOthers` in `src/compare.cpp` print it
+- `init_seg`, `execution_character_set` and `options align`: the end of `findSettings`, with `madeAtStart`, `foreignText` and `hasLayout`, all in `src/pieces.cpp`
+- Spaces in a `#define`: `separates` and `directive` in `src/lexer.cpp`
+- Macro lines that are whole by their definition: `endWithCode` in `src/compare.cpp`, with `definitions` and `text` of `Repository`
+- `X_DEPRECATED_HEADER("...")`: `onlyForwards`. `static_assert(false, ...)`: `stopsBuild`. A directory with a new name whose headers are not there: `otherDirectoryBefore`. All in `src/compare.cpp`
+- `#ifdef A` inside of `#ifdef A`: `asksAgain` in `src/pieces.cpp`
+- Assembler in `.inc` files: `isAssembler` in `src/git.cpp`
 - GitHub Action: `action.yml`. `test.yml` runs it on a small repository with one clean and one spoiled move
 - Tests: `tests/cases.cpp` for rules, `tests/build.cpp` for build files, `tests/reading.cpp` for the parser, `tests/spoil.cpp` for spoiled moves, `tests/command_line.cmake` for the program itself
 
 ## Next, in this order
 
-1. Whole pull requests again, with the rules of 0.14.0. The last count is from 0.6.0. The list of round 13 can give the projects.
-2. `#pragma init_seg(lib)`, `#pragma execution_character_set` and `#pragma bitfield_order` say something about variables, strings and classes after them. One project each in round 13, so count in more projects first.
-3. A state that a header leaves open, like `#pragma pack(1)` without an end, holds for the files that include it. The tool looks at one file at a time.
+1. A header that gets an open pragma from a header that it includes itself. Now this is only a note for the side that has no state. Round 15 has such files in 26 of 607 projects.
+2. A macro line whose macro ends with another macro, like `#define A(x) B(x)` with a `B` that ends with `}`. `endWithCode` looks at one step only.
+3. Of the commits in round 15, 73 have a no with nothing else than an `#include` that no old file had, and 62 one with nothing else than an `#include` that is gone. Read them and see whether a note is enough for some.
 
 ## How to release
 
@@ -255,6 +262,30 @@ Round 14, on 26 December 2026, with the clones and the 13,807 commits of round 1
 Grouping all no answers found four more kinds, and they are fixed too: `ui_x.h` and `x.moc`, which Qt writes, `#pragma GCC diagnostic pop` at the end of a new file, `BEGIN_C_DECLS` in front of a class, and an `#undef X` in front of a copied `#define X`.
 
 0.13.0 and 0.14.0 on the 13,807 commits: eight went from no to yes, and all eight were read. None went from yes to no. All commits took 2,432 seconds of computing instead of 2,278.
+
+## Whole pull requests again, and what headers leave open
+
+Round 15, on 26 December 2026. The rules for the choice are those of the [first count](#whole-pull-requests), written down before it. The projects are new, because nobody kept the names of round 7: GitHub search gave 2,325 projects in C, C++ and Objective-C with 300 to 12,000 stars, 15 to 150 MB, older than 2022 and active in 2026. 479 of them have more than 300 merges with two parents on their main line, and 226 have a pull request that fits. At most 25 from one project, 790 in all, with 4,670 commits. Forks have some of the same merges, each counts once.
+
+| | Yes | No | Cannot tell |
+|---|---|---|---|
+| Branch, 0.14.0 | 66 | 720 | 4 |
+| Branch, 0.15.0 | 76 | 712 | 2 |
+
+- With 0.14.0, in 29 branches every commit alone is a yes, and all 29 are a yes. With 0.15.0 it is 32 of 32. In the others with a yes at least one commit alone is a no, or has no C or C++ in it.
+- Three merges have another answer than their branch with 0.14.0. Two of them change no C or C++ file, so the merge left the work of the branch out. In the third one somebody solved a conflict and changed code.
+- None of the 100 no answers that were drawn is a false alarm.
+- Grouping all no answers by kind found ten where the code only changed its place. In six, all in one project, an old header got a line `X_DEPRECATED_HEADER("use the new one")`. In one a new header has a copy of `static_assert(false, "do not include this")`. In one a macro line without a semicolon stands before another function, and its macro is a whole function. In two the headers have another directory now. One of them changes 364 files, and `<asm/arch/x.h>` is `<mach/x.h>` for ten headers that the repository does not have. In the other one a build step writes the header.
+- The commits of these branches showed three more: other spaces in a `#define`, in 23 reports, `#ifdef A` inside of `#ifdef A`, and an old mistake. `#ifdef A` with only an `#error` in its `#else` was not seen in a file with an `#include` above it.
+- Two of the four that nobody can tell have assembler in `.inc` files. Of the other two, one has a bracket missing, and one has code behind an `#if` that only a documentation tool reads.
+- The second script went over the 76 yes answers and left lines in 38 of them. All are of kinds that [decisions.md](decisions.md) names.
+- In 34 of the 76 one word or number of the new code got a letter or a digit more, 476 times. Four got a yes again. Two of the words stand under `#if 0`. The other two are the directory in `#include <dir/x.h>`, where the repository has one `x.h` only, so the tool takes it for a header that a build step copies.
+
+**Open pragmas.** The newest commit of 607 of the projects, taken at random. 117 headers in 51 of them have a `#pragma` with a state at their end that was not there at the start, or the other way round. In 34 projects a class or a function in another file gets such a state. Most are pairs like `pack_begin.h` and `pack_end.h`. Some are not meant that way: in one project a header says `#pragma GCC optimize ("Ofast")`, and 150 functions of the file that includes it get it too.
+
+743 commits of these 34 projects change one of those files and another C or C++ file, at most 80 from one project. 0.14.0 and 0.15.0 give the same answers. The report names such a header in 20 of them, all a no before. In two it says that the other file may get the header through another one, and that is why the note exists. The first form called these a difference. It also did not see an `#include` that stands between a class and its semicolon.
+
+**The other three pragmas.** In the 607 projects, nine have an `init_seg`, seven an `options align`, and five an `execution_character_set`. None has a `bitfield_order` or a `scalar_storage_order`, one has a `ms_struct` and one a `vtordisp`, so these are not followed.
 
 ## Whole pull requests
 

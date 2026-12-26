@@ -94,7 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v0.14.0
+      - uses: Revengesuzuki/rsMovedOnly@v0.15.0
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
@@ -103,9 +103,9 @@ jobs:
 
 Names can mean something else in another file, and global variables may be initialized in another order. The tool does not compile anything. It follows `#include` lines only to see which files get a macro.
 
-Files in other languages are listed, not checked. A yes says nothing about your `CMakeLists.txt`. MATLAB and others use `.m` too, so such a file counts as Objective-C only when it has a line like `#import` or `@implementation`.
+Files in other languages are listed, not checked. A yes says nothing about your `CMakeLists.txt`. MATLAB and others use `.m` too, so such a file counts as Objective-C only when it has a line like `#import` or `@implementation`. An `.inc` file that looks like assembler is listed too.
 
-Some differences are ignored that can matter in rare code: spaces between tokens inside a macro that turns its argument into text, `"a" "b"` for `"ab"` there, and line numbers seen by `__LINE__`.
+Some differences are ignored that can matter in rare code: spaces between tokens in a `#define`, or inside a macro that turns its argument into text, `"a" "b"` for `"ab"` there, and line numbers seen by `__LINE__`.
 
 ## How it was tried
 
@@ -113,25 +113,20 @@ The tests take a clean move and spoil it in one spot at a time: a letter, a digi
 
 The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were nine rounds with different commits, 12,810 of them with C or C++ in them, and 3,604 got a yes. Most commits of the last three rounds split or move a file and do not claim that nothing else changed. 2,373 of these 7,508 got a yes.
 
-It ran on 542 whole pull requests too, with 2 to 30 commits each, whose title or commits speak of a move or a split. 38 got a yes. In 33 of them, and in no other, each commit alone got a yes too. We read 99 of the no answers, drawn at random, and found no false alarm.
+It ran on whole pull requests too, 542 in one round and 790 in another, with 2 to 30 commits each, whose title or commits speak of a move or a split. 114 got a yes. We read 199 of the no answers, drawn at random, and found no false alarm. Then we grouped all of them by kind, and that found ten that only moved code. They are among the 114 now. One of the ten moves 31,344 functions, macros and other pieces.
 
-To look for a wrong yes, a second script compares statements instead of pieces, and we read what it leaves over. It found none. In two of the rounds we also changed one word at a time in commits that had a yes, 4,522 times. Eleven of these got a yes again: six were the name of an Objective-C category, where the tool accepts another name, four stood under `#if 0`, and one was the parameter name of a template that is only declared.
+To look for a wrong yes, a second script compares statements instead of pieces, and we read what it leaves over. It found none. In three of the rounds we also changed one word at a time in code that had a yes, 4,998 times. Fifteen of these got a yes again: six were the name of an Objective-C category, where the tool accepts another name, six stood under `#if 0`, two were a directory in an `#include`, and one was the parameter name of a template that is only declared.
 
 Then we ran it on 5,829 more commits to look at files that it cannot read, and found eight wrong yes answers of version 0.7.0. In five, a file had a character that C++ does not use, the tool stopped there, and the change came later in the file. In three, a line like `REGISTER(foo);` came a second time and was taken for a declaration. 0.8.0 says no to all eight.
 
-For 0.9.0 we looked for such answers on purpose, with lines copied to other places. 0.8.0 took `static Registrar r(&foo);` for a declaration, so a second one got a yes. It did not see that a class lost its `Q_OBJECT` when another class of the change had one, that a `struct` left its `#pragma pack`, or that an `#include` went out of its `#ifdef`. On 4,269 commits from 34 projects 0.8.0 said yes 360 times, and eight of these are a no now. We read all eight, and each one changes more than places. In seven an `#include` stands under another `#if`, and in one a class got a `Q_OBJECT`.
+Since then each version looks for more ways to a wrong yes. Most were found by thinking about the rules, and only some of them ever came up in a commit:
 
-0.10.0 closes more ways to a wrong yes. We wrote them down as small examples, and none came from a real commit: `<windows.h>` copied without its `#ifdef`, `<string.h>` for a `"string.h"` of your own, `class X;` in another namespace, an `inline` function with a `static` variable that became `static`, a question about an include guard that is gone, and code that left a `#pragma GCC visibility`, `GCC optimize` or `float_control`. On 3,142 commits from 20 projects 0.9.0 and 0.10.0 give the same answers, so none of these examples was in them.
+- 0.9.0 and 0.10.0: a second `static Registrar r(&foo);`, a class that lost its `Q_OBJECT`, a `struct` that left its `#pragma pack`, and an `#include` that went out of its `#ifdef`. On 4,269 commits from 34 projects eight yes answers became a no. We read all eight, and each one changes more than places.
+- 0.11.0: a header gets another include guard, and an unchanged file still has `#ifdef OLD_H` in it. On 9,419 commits from 71 projects, one yes became a no because of such a line.
+- 0.12.0 and 0.13.0: a macro goes to another header, or code with `#ifdef X` goes to a file that does not get `X`. No compiler says a word about it. The tool follows the `#include` lines of the whole repository and names such files under "Look at these yourself". In one commit that 0.11.0 gave a yes, the code under an `#ifndef` in an unchanged file was no longer compiled.
+- 0.14.0 and 0.15.0: a function leaves a `#pragma` line about it behind, or a header with `#pragma pack(push, 1)` in it. We looked at the newest commit of 607 projects, and in 34 of them a class or a function depends on a header like that. On 743 commits that touch such files no answer changed.
 
-0.11.0 looks into files that did not change. When a header gets another include guard, a line like `#ifdef OLD_H` in one of them has another answer from then on. On 9,419 commits from 71 projects, 0.10.0 and 0.11.0 differ in two: a yes became a no because of such a line, and a no about two headers with the same guard became a yes with a note. 0.10.0 also did not finish in a repository that has a file with many empty lines. That is fixed.
-
-0.12.0 looks at macros that went to another header. A file that includes only the old header and has `#ifdef X` in it takes the other branch from then on, and no compiler says a word. The tool follows the `#include` lines of the whole repository and names such files under "Look at these yourself". This is not only an example: in one commit that 0.11.0 gave a yes, the code under an `#ifndef` in an unchanged file was no longer compiled. It also says no when a variable left a `#pragma data_seg`, or a function a `runtime_checks` or `clang fp`. On 12,479 commits from 331 projects 27 have such a note about a macro, 6 of them with a yes. Arduino sketches are read now, which changed 17 answers.
-
-0.13.0 asks what the surroundings of moved code say. Code with `#ifdef X` in it can go to a file that does not include the header with `X`, and a compiler says nothing. `#include "util.h"` can mean another file in another directory, and 0.12.0 gave a yes for that. Code can leave a `#pragma push_macro`, or a `_Pragma("pack(1)")`. The last one makes the answer a no, the second one too when the line went with its file, and the others are listed under "Look at these yourself". On 10,627 commits from 302 projects these came up in 32, and no answer changed. A vague note about `#undef` lines, which came in 386 of them, is gone.
-
-0.14.0 looks at `#pragma` lines that belong to one function. After `#pragma omp declare simd` or with `#pragma weak f`, a function could go to another file and leave its line behind, and 0.13.0 gave a yes. It also reads macros like `PACK_BEGIN` that stand for `#pragma pack(push, 1)`. Neither changed an answer on the same 13,807 commits. Eight of them got a yes that were a no before, because of things we found while reading: a long string cut into two, headers that Qt writes, `"../../x.h"` after a move one directory down, and copies of `#pragma` lines that only switch warnings.
-
-Many no answers are right, because "no functional change" is often more than a move. To see how many are not, we read 100 random ones in each round. Between 1 and 16 were false alarms, 2 in the last round: the code had only changed its place, and the tool did not accept something around it. The rules changed after each round, and what was found is fixed. New projects brought new kinds each time, so expect some in yours. [docs/status.md](docs/status.md) has the numbers of each round.
+Many no answers are right, because "no functional change" is often more than a move. To see how many are not, we read 100 random ones in each round. Between 1 and 16 of them were false alarms: the code had only changed its place, and the tool did not accept something around it. The rules changed after each round, and what was found is fixed. New projects brought new kinds each time, so expect some in yours. [docs/status.md](docs/status.md) has the numbers of each round.
 
 ## License
 

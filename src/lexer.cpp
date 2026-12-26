@@ -290,10 +290,19 @@ private:
         return end == std::string::npos || buf_[end] == '\n' ? i : end + 1;
     }
 
+    // In the text of a macro (1<<8) and (1 << 8) are the same. A space counts when two tokens would become one without it.
+    static bool separates(char before, char after) {
+        const std::string_view signs = "+-&|<>=:/#%.*!^";
+        if (wordChar(before)) return wordChar(after) || after == '"' || after == '\'' || after == '.';
+        if (before == '.' && digit(after)) return true;
+        return signs.find(before) != std::string_view::npos && signs.find(after) != std::string_view::npos;
+    }
+
     // Runs of white space become one space. "#define F(x)" and "#define F (x)" stay different.
     void directive(size_t& i) {
         const size_t from = i;
         std::string text = "#";
+        size_t body = 0;  // of a #define: where the text behind the name and its parameters starts
         bool space = false;
         ++i;
         while (i < buf_.size() && buf_[i] != '\n') {
@@ -307,7 +316,14 @@ private:
                 space = true;
                 continue;
             }
-            if (space && text != "#") text += ' ';
+            if (body == 0 && text.size() > 8 && text.rfind("#define ", 0) == 0) {
+                const size_t end = std::find_if_not(text.begin() + 8, text.end(), wordChar) - text.begin();  // behind the name
+                if (end == text.size() ? space : text[end] != '(') body = end + 1;
+                else if (end < text.size() && text.back() == ')') body = text.size() + 1, space = true;
+            }
+            const bool parameters = body == 0 && text.rfind("#define ", 0) == 0 && text.find('(') != std::string::npos;
+            if (space && text != "#" && ((!parameters && (body == 0 || text.size() < body)) || separates(text.back(), buf_[i]))) text += ' ';
+            else if ((parameters || body > 0) && text.back() == ',') text += ' ';
             space = false;
             const size_t start = i;
             if (digit(buf_[i]) && !wordChar(buf_[i - 1])) {

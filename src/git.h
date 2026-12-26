@@ -39,6 +39,9 @@ Change readChange(const std::string& repo, const std::string& base, const std::s
 // Nothing when the file is not there.
 std::string readFile(const std::string& repo, const std::string& commit, const std::string& path);
 
+// Whether git would have to download files that somebody asks for.
+bool isPartial(const std::string& repo);
+
 // Every path of a commit.
 std::vector<std::string> listFiles(const std::string& repo, const std::string& commit);
 
@@ -55,10 +58,13 @@ std::optional<std::vector<TextFile>> filesWithWords(const std::string& repo, con
 // The headers of a commit with _Pragma or __pragma in them. Nothing in a partial clone.
 std::vector<TextFile> headersWithPragmas(const std::string& repo, const std::string& commit);
 
+// Those of these files of a commit that have a #pragma with a state in them, like pack. Nothing in a partial clone.
+std::vector<TextFile> withStatePragmas(const std::string& repo, const std::string& commit, const std::vector<std::string>& paths);
+
 // The #include and #if lines of all C and C++ files of a commit. Nothing in a partial clone.
 std::optional<std::vector<FileLines>> directivesOf(const std::string& repo, const std::string& commit);
 
-// The lines of a commit that define or undefine one of these macros, in C and C++ files and in templates like config.h.in.
+// The lines of a commit that define or undefine one of these macros, in C and C++ files and in templates like config.h.in. Nothing in a partial clone.
 std::vector<Definition> definitionsIn(const std::string& repo, const std::string& commit, const std::vector<std::string>& names);
 
 // Whether a C or C++ file of a commit has an #include or @import line.

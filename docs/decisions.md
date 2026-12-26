@@ -24,14 +24,15 @@ These differences are accepted, and the answer lists each of them:
 | A second `#include` of the same header in a file added | the header is in this change and has an include guard. The answer asks you to look |
 | `class X;` or `template <class T> class X;` added or removed | the old code already used the name, and the line has no default arguments. Inside a class `A` it names `A::X`, so there `A::X` itself has to be on both sides. In a namespace `N` it names `N::X`: a new line needs old code that uses the name inside `N` or as `N::X`, and an old `X` in another namespace is not enough |
 | Another path in an `#include`, also inside a function or an enum | `a//b.h` is `a/b.h`. Otherwise the last part is equal, the new path exists (for `x.pb.h` or `x.grpc.pb.h` it is enough that `x.proto` does, for `x_generated.h` `x.fbs`, for `x.capnp.h` `x.capnp`, for `x.mojom.h` and its relatives `x.mojom`, for `qapi-types-x.h` and its relatives `x.json`, for `ui_x.h` `x.ui`, for `moc_x.cpp` `x.h`, for `x.moc` `x.cpp`), and the old path is gone or means the same file. For a name that ends in `.inc` it is enough that the repository has neither path and the code went from one file to the other. A build step writes such files, and the answer asks you to look |
+| `<mach/x.h>` for `<asm/arch/x.h>`, when the repository had neither and has neither | the rest of the path and the `#if` around it are equal, and another `#include` of the change went from `asm/arch/` to `mach/` with a header that is there. The answer asks you to look |
 | `using` and `typedef` lines outside of classes | they are copies of lines that were there, under the same `#if` or with one more around them, or a source file says `using namespace N;` for code that stood in `N`. `using N::X;` may go from a source file that gave code away and no longer has the name `X` |
 | A `#define` copied | the file received code, the line and its `#if` are equal, and nothing that was in that file uses the name. A name with one form for `#if` and one for `#else` may be copied with both. In a new file an `#undef` may follow |
 | A macro line, `TRACE_MODULE(x)` or `CHANNEL(x);`, or a `#pragma` copied | it stands before all code of a new file that received code, and an old file had the same line. The answer asks you to look. `#pragma pack` is not accepted. Frames like `QT_BEGIN_NAMESPACE`, `NS_ASSUME_NONNULL_BEGIN` or `X_BEGIN_DECLARATIONS;` may stand anywhere |
 | `X_DECLARE_Y(a)` added, or `DECLARE_y(a)` | `X_DEFINE_Y(a)` with the same first arguments is on both sides. It is the `extern` line of a macro. The answer asks you to look |
 | `extern "C"` added or removed around a declaration | the repository has no C++ file, or the function is in a `.c` file on both sides. When it is removed, the answer asks you to look, because a C++ file that uses the function would not link |
 | An `extern` line for a variable | the variable is on the other side with the same type |
-| A `#warning` or `#pragma message` in an old header | the header gave its code away and has only includes left. The answer asks you to look, because `-Werror` makes an error of it. `#error` is not accepted |
-| An `#error` line copied | it stands in a new file that received code, under the same `#if`. The answer asks you to look, because that file stops the build too now |
+| A `#warning` or `#pragma message` in an old header, or a macro line like `LIB_DEPRECATED_HEADER("use b.h")` with `DEPRECAT` in its name and a string | the header gave its code away and has only includes left. The answer asks you to look, because `-Werror` makes an error of it. `#error` is not accepted |
+| An `#error` line copied, or a `static_assert(false, "...")` | it stands in a new file that received code, under the same `#if`. The answer asks you to look, because that file stops the build too now |
 | An `#error` line that names its header | the header has a new name, the text has the new name in its place, and everything else in the text is equal. The `#if` around it may ask for one other macro. The answer asks you to look |
 | Another version control id, `$Id: ...$` or the same with another word, in a string | everything else is equal. The text between the dollar signs has to look like one that CVS writes. A line with nothing but such an id may also come with a new file and go with an old one |
 | `DEFINE_TEST_MAIN(x);` or another macro with the word `MAIN` in its name copied | it is the last code of a new source file that received code and has no other `main`, and an old file had the same line. The answer asks you to look |
@@ -39,7 +40,9 @@ These differences are accepted, and the answer lists each of them:
 | Code under `#if 0` changed | always, it is never compiled and counts as a comment |
 | An `#undef` removed | the `#define` went to another file and the old file no longer uses the name. The answer asks you to look |
 | `#pragma mark`, `#pragma region` and `#pragma endregion` | always, they are for an editor and count as comments |
+| `#ifdef A` inside of `#ifdef A`, without an `#else` | no line in between defines `A` or takes it back. The tool does not look into headers for that |
 | `#if 1` around code, or `#ifdef A` when its `#else` has nothing but an `#error` | always. Without `A` nothing was built. The `#error` itself is a line like others and may not come or go |
+| Other spaces in a `#define`, `(1<<8)` for `(1 << 8)` | always. `F(x)` and `F (x)` stay different, and so do `+ +` and `++`, `L "x"` and `L"x"` and other pairs that a space keeps apart |
 | `#ifdef A ... #else` for `#ifndef A`, `#if defined(A)` for `#ifdef A`, other spaces in the condition | always, they are the same condition |
 | The include guard of a header removed | nothing but includes and a `#warning` is left in the header, and each names a header of this change that has a guard. The answer asks you to look |
 | `"a" "b"` for `"ab"` | always, a compiler puts them together. Not when the first one ends in something like `\x1`, which could go on |
@@ -51,7 +54,7 @@ These are always a no, even if the code inside is equal:
 
 - another class, another access label, another namespace
 - another `#if` around the piece, also around an `#include` that stays in its file
-- another `#pragma pack` around a class
+- another `#pragma pack` around a class, also one that a header leaves open
 - another state of the pragmas named [below](#other-pragmas-with-a-state) at a function
 - a function with a `static` variable in it that was `inline` in one header and is `static` in another, or the other way round. The `inline` one has one variable in the program, the `static` one has a variable in each file
 - a file that asks for the include guard of a header, like `#ifdef OLD_H`, when no header of the change has this guard any more, see [below](#old-include-guards)
@@ -59,7 +62,7 @@ These are always a no, even if the code inside is equal:
 - `inline` or an attribute that a namespace lost or got. When code goes to a new file, `inline namespace v1` may be `namespace v1` there, as long as one place on the new side still has the `inline`
 - `Q_OBJECT`, `Q_GADGET` or `Q_NAMESPACE` that came or went, even when another class has one
 - a second copy, or one copy less, apart from the lines in the table
-- a macro line without a semicolon that now stands before other code, because such a macro can belong to what follows. If the same macro also ends a scope or a source file somewhere in the change, or stands before a `namespace` or a `BEGIN_TABLE(x)` line, it needs nothing after it, and the answer only asks you to look. A line like `END_TABLE()` belongs to the lines before it, so any code may follow
+- a macro line without a semicolon that now stands before other code, because such a macro can belong to what follows. If the same macro also ends a scope or a source file somewhere in the change, or stands before a `namespace` or a `BEGIN_TABLE(x)` line, it needs nothing after it, and the answer only asks you to look. The same goes for a macro whose text ends with `}` or `;` in each file of the repository that defines it. In a partial clone nobody looks for that. A line like `END_TABLE()` belongs to the lines before it, so any code may follow
 
 Data members in another order are a yes with a note. The text only moved, but layout and initialization order follow it. Virtual functions in another order get a note too, because code that was built before finds them by their number.
 
@@ -72,6 +75,8 @@ An `#include` may name a file with a longer path than the repository has, `big/t
 A declaration that moved and has another parameter name now, `f(int)` for `f(int size)`, stays a no when the function itself is not in the change. A new declaration with another name than the function has stays a no too, because the name may be a slip. A compiler reads none of these names, so the report counts such declarations. Names that changed places, `f(int h, int w)` for `f(int w, int h)`, are not counted as such.
 
 An Arduino sketch, `.ino`, is read as a C++ source file. `.pde` is not, because Processing uses it for another language.
+
+Assembler projects use `.inc` too. Such a file is listed and not read when it has a line like `.byte 1`, `Name::` or `%define X`, and no line that ends with a semicolon or a curly bracket.
 
 In Objective-C, `@interface`, `@implementation` and `@protocol` are scopes like a class. Methods and properties are pieces, and their order means nothing. The instance variables in braces are one piece. A method that goes to another class is a no. C code between two methods counts as outside, but a macro line stays with its class, because it may stand for a method. `extern "C"` around a type, a macro or a preprocessor line means nothing, but around a function type it does.
 
@@ -101,11 +106,28 @@ The question about unchanged files with the same `#include` line needs all files
 
 The layout of a class depends on the `#pragma pack` that holds where it ends. This is also so for a class inside a function. The tool follows `push`, `pop` and plain numbers through a file, and `pshpack1.h` and `poppack.h` too. A line under an `#if` counts with its condition. When both branches of an `#if` have such a line, they count as one step.
 
+`#pragma pack(push, before)` gives a place a name, and the number stays as it was. A word in capitals may be a macro for a number, so it counts as one. `#pragma options align=packed` of Apple is followed in the same way, and each such line lasts until `align=reset`.
+
+## Headers that leave a pragma open
+
+Some projects have a `pack_on.h` with nothing but `#pragma pack(push, 1)`, and a `pack_off.h` with the `pop`. Others forget the `pop`, or say `#pragma GCC optimize` in a header for all code that comes after it. The state holds for the file that includes the header.
+
+- For each `#include` line the tool reads the headers that it can mean, and keeps what is open at their end. It treats the `#include` like these lines. This is so for `#pragma pack` and for all pragmas in the next section.
+- A file next to the one with the line wins. When the line can mean several files that do not leave the same, nothing is said.
+- One header can do both, push when a macro is set and pop when it is not. Nothing is said about it either.
+- Only the header itself is read, and not the ones that it includes. When a class or function has no such state on one side, but its file there may get the same header through another one, there is a note and not a no.
+- A file that received code may get one more `#include` of such a header, because the state of each class and function is compared.
+- In a partial clone only the headers of the change count, because git would download the others.
+
 ## Other pragmas with a state
 
 The same is done for `GCC visibility`, `GCC optimize` and `GCC target` with `push_options`, `pop_options` and `reset_options`, `clang attribute`, `clang optimize`, `optimize` and `float_control` of Visual C++, `clang fp` and `runtime_checks`, `STDC FP_CONTRACT` and `STDC FENV_ACCESS`, and the segments [below](#segments). The state has to be the same at each function on both sides. `GCC visibility` also counts for variables, classes and declarations outside of classes, and `clang attribute` for all code, because its `apply_to` can name everything. The report names each way between two files once. Other pragmas are not followed.
 
 `managed` and `unmanaged` of C++/CLI, `fenv_access` and `fp_contract` of Visual C++, and `omp declare target` up to `omp end declare target` are followed in the same way.
+
+`init_seg` of Visual C++ says when the objects after it are made. It counts for variables outside of classes that run code at the start of the program, like `Log log;` or `Log log = make();`, and not for `int n = 1;`. The tool does not know the types, so a plain `struct` without a value counts as well. `execution_character_set` counts for code with a string or a character in it that is not ASCII, or that has a `\u`. `L"..."` and `u8"..."` do not depend on it.
+
+`bitfield_order`, `ms_struct` and `vtordisp` are not followed. In 607 projects one has a `ms_struct`, one a `vtordisp`, and none the first.
 
 Some lines say something about one function:
 

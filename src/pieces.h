@@ -53,6 +53,10 @@ struct Scope {
     bool isInline = false;
 };
 
+// What a header leaves behind for the file that includes it: the name of a pragma -> push, pop or values, in their order.
+// #pragma pack(push, 1) without its pop gives   pack -> push, 1.
+using Leaves = std::map<std::string, std::vector<std::string>>;
+
 struct Piece {
     Kind kind = Kind::Other;
     std::string name;
@@ -70,6 +74,7 @@ struct Piece {
     bool closes = false;      // MacroLine: END_TABLE() belongs to the lines before it
     std::string packing;      // Class, or a function with a class in it: what #pragma pack asks for at its end
     std::vector<std::string> pragmas;  // the #pragma lines that macros in it stand for. They hold for what comes after it
+    Leaves leaves;            // what the headers of #include lines in it do to the code after it
     std::map<std::string, std::string> settings;  // what other pragmas with a state ask for here, see findSettings in pieces.cpp
 
     std::string spaces() const;   // namespaces around it: a::b, without unnamed ones
@@ -91,6 +96,7 @@ struct SourceFile {
     std::vector<std::string> innerGuards;  // names of guards around a part of the file
     std::string error;     // empty when every piece could be separated
     int errorLine = 0;
+    Leaves leaves;         // what it does to the file that includes it
     std::vector<size_t> lines;  // where each line starts in the text
 
     size_t startOf(int line) const;  // or npos
@@ -100,11 +106,17 @@ struct SourceFile {
 // PACK_BEGIN -> #pragma pack(push, 1)   for macros that are written with _Pragma or __pragma and nothing else.
 using PragmaMacros = std::map<std::string, std::vector<std::string>>;
 
-SourceFile readSource(std::string path, std::string text, const PragmaMacros& macros = {});
+// The #include lines of a file whose headers leave something behind.
+using LeavingIncludes = std::map<std::string, Leaves>;
+
+SourceFile readSource(std::string path, std::string text, const PragmaMacros& macros = {}, const LeavingIncludes& includes = {});
 
 // Words outside of functions that can be such macros by their name, and the ones that a text defines.
 void maybePragmas(const SourceFile& file, std::set<std::string>& words);
 void readPragmaMacros(const std::string& text, const std::set<std::string>& words, PragmaMacros& macros);
+
+// Each different #include line of a file.
+std::vector<std::string> includeLines(const SourceFile& file);
 
 // A .c or .cpp file: a compiler starts here, so nothing comes after its last line.
 bool isMainFile(const std::string& path);

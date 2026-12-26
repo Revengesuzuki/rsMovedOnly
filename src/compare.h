@@ -91,8 +91,10 @@ struct Repository {
     std::function<std::optional<std::vector<UnchangedFile>>(const std::vector<std::string>& words)> withWords;
     // The #include and #if lines of all files on the new side. Nothing when nobody can tell.
     std::function<std::optional<std::vector<FileLines>>()> directives;
-    // The lines on the new side that define or undefine one of these macros. Asked only after directives gave an answer.
+    // The lines on the new side that define or undefine one of these macros. None when nobody can tell.
     std::function<std::vector<Definition>(const std::vector<std::string>& names)> definitions;
+    // A file of the new side.
+    std::function<std::string(const std::string& path)> text;
 };
 
 Report compare(const std::vector<SourceFile>& before, const std::vector<SourceFile>& after, const Repository& repository = {});
