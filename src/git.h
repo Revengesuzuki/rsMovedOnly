@@ -9,6 +9,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "reach.h"
+
 namespace rsmo {
 
 struct GitError : std::runtime_error {
@@ -45,6 +47,9 @@ struct TextFile {
 
 // The files of a commit that have one of these words. Nothing in a partial clone, because git would download all files for it.
 std::optional<std::vector<TextFile>> filesWithWords(const std::string& repo, const std::string& commit, const std::vector<std::string>& words);
+
+// The #include and #if lines of all C and C++ files of a commit. Nothing in a partial clone.
+std::optional<std::vector<FileLines>> directivesOf(const std::string& repo, const std::string& commit);
 
 // Whether a C or C++ file of a commit has an #include or @import line.
 class Includes {
