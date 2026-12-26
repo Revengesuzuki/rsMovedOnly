@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <unordered_map>
+#include <utility>
 
 namespace rsmo {
 
@@ -25,6 +27,41 @@ Ids range(const Ids& ids, size_t from, size_t to) {
     return Ids(ids.begin() + static_cast<std::ptrdiff_t>(from), ids.begin() + static_cast<std::ptrdiff_t>(to));
 }
 
+// Rows of tokens that stand exactly once in each list, in the same order in both. They cut a long pair of lists into short ones.
+std::vector<std::pair<size_t, size_t>> anchors(const Ids& a, const Ids& b) {
+    struct Seen {
+        size_t inA = 0, inB = 0, i = 0, j = 0;
+    };
+    std::unordered_map<std::uint64_t, Seen> seen;
+    for (size_t i = 0; i + kGram <= a.size(); ++i) {
+        Seen& s = seen[gramAt(a, i)];
+        ++s.inA, s.i = i;
+    }
+    for (size_t j = 0; j + kGram <= b.size(); ++j) {
+        Seen& s = seen[gramAt(b, j)];
+        ++s.inB, s.j = j;
+    }
+    std::vector<std::pair<size_t, size_t>> pairs;
+    for (const auto& [gram, s] : seen)
+        if (s.inA == 1 && s.inB == 1 && a[s.i] == b[s.j]) pairs.push_back({s.i, s.j});
+    std::sort(pairs.begin(), pairs.end());
+    // the longest row of pairs that rises on both sides
+    std::vector<size_t> ends, before(pairs.size());
+    for (size_t k = 0; k < pairs.size(); ++k) {
+        const auto at = std::lower_bound(ends.begin(), ends.end(), pairs[k].second, [&](size_t e, size_t j) { return pairs[e].second < j; });
+        before[k] = at == ends.begin() ? k : *std::prev(at);
+        if (at == ends.end()) ends.push_back(k);
+        else *at = k;
+    }
+    std::vector<std::pair<size_t, size_t>> row;
+    for (size_t k = ends.empty() ? 0 : ends.back(); !ends.empty(); k = before[k]) {
+        row.push_back(pairs[k]);
+        if (before[k] == k) break;
+    }
+    std::reverse(row.begin(), row.end());
+    return row;
+}
+
 }  // namespace
 
 std::vector<Run> differences(const Ids& a, const Ids& b) {
@@ -36,6 +73,22 @@ std::vector<Run> differences(const Ids& a, const Ids& b) {
     const size_t m = b.size() - head - tail;
     std::vector<Run> runs;
     if (n == 0 && m == 0) return runs;
+    if (n > 0 && m > 0 && n * m > kLargest) {
+        const Ids x = range(a, head, head + n), y = range(b, head, head + m);
+        size_t i = 0, j = 0;
+        const auto add = [&](size_t toA, size_t toB) {
+            for (const Run& r : differences(range(x, i, toA), range(y, j, toB))) runs.push_back({head + i + r.a0, head + i + r.a1, head + j + r.b0, head + j + r.b1});
+        };
+        const auto row = anchors(x, y);
+        for (const auto& [atA, atB] : row) {
+            add(atA, atB);
+            i = atA + 1, j = atB + 1;
+        }
+        if (!row.empty()) {
+            add(n, m);
+            return runs;
+        }
+    }
     if (n == 0 || m == 0 || n * m > kLargest) {
         runs.push_back({head, head + n, head, head + m});
         return runs;

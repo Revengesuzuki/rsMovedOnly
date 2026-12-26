@@ -91,9 +91,66 @@ Edit editAt(const Ref& a, const Ref& b, const Run& r) {
     return e;
 }
 
+// A preprocessor line is one token. These are the words in it, and the line of each one.
+struct Words {
+    Ids ids;
+    std::vector<int> lines;
+};
+
+Words wordsOf(const SourceFile& file, const Token& directive) {
+    Words words;
+    const size_t start = std::min(file.startOf(directive.line), file.text.size());
+    const size_t from = file.text.find_first_not_of(" \t", start);
+    if (from != std::string::npos && file.text[from] == '#') {
+        const LexResult read = lexDirective(std::string_view(file.text).substr(from));
+        for (const Token& token : read.tokens) {
+            words.ids.push_back(token.id);
+            words.lines.push_back(directive.line + token.line - 1);
+        }
+        if (read.error.empty()) return words;
+    }
+    // #error don't   has no words in the sense of C
+    words = {};
+    const std::string& text = directive.text();
+    for (size_t i = 0; i < text.size();) {
+        const size_t end = std::min(text.find(' ', i), text.size());
+        if (end > i) words.ids.push_back(intern(std::string_view(text).substr(i, end - i)));
+        i = end + 1;
+    }
+    words.lines.assign(words.ids.size(), directive.line);
+    return words;
+}
+
+// The words that differ between two preprocessor lines, or nothing when only the space in "F(x)" and "F (x)" does.
+std::vector<Edit> editsInside(const Ref& a, const Token& x, const Ref& b, const Token& y) {
+    const Words was = wordsOf(*a.file, x), now = wordsOf(*b.file, y);
+    const auto side = [](const Ref& ref, const Words& words, size_t from, size_t to, Place& at, std::string& line, std::string& code) {
+        const auto text = [&](size_t start, size_t end) { return shorten(join(Ids(words.ids.begin() + static_cast<std::ptrdiff_t>(start), words.ids.begin() + static_cast<std::ptrdiff_t>(end)))); };
+        at = {ref.piece->file, words.lines[std::min(from, words.lines.size() - 1)]};
+        code = text(from, to);
+        line = ref.file->lineText(at.line);
+        if (line.size() <= 160) return;
+        const size_t start = from - std::min<size_t>(from, 12);  // a list of settings on one line: the words around the spot
+        line = (start > 0 ? "... " : "") + text(start, std::min(from + 12, words.ids.size())) + " ...";
+    };
+    std::vector<Edit> edits;
+    for (const Run& r : tidy(differences(was.ids, now.ids))) {
+        Edit e;
+        side(a, was, r.a0, r.a1, e.oldAt, e.oldLine, e.oldCode);
+        side(b, now, r.b0, r.b1, e.newAt, e.newLine, e.newCode);
+        edits.push_back(std::move(e));
+    }
+    return edits;
+}
+
 std::vector<Edit> editsBetween(const Ref& a, const Ref& b) {
     std::vector<Edit> edits;
-    for (const Run& r : tidy(differences(a.piece->ids, b.piece->ids))) edits.push_back(editAt(a, b, r));
+    for (const Run& r : tidy(differences(a.piece->ids, b.piece->ids))) {
+        const bool single = r.a1 == r.a0 + 1 && r.b1 == r.b0 + 1 && isDirective(textOf(a.piece->ids[r.a0])) && isDirective(textOf(b.piece->ids[r.b0]));
+        std::vector<Edit> inside = single ? editsInside(a, a.piece->tokens[r.a0], b, b.piece->tokens[r.b0]) : std::vector<Edit>();
+        if (inside.empty()) edits.push_back(editAt(a, b, r));
+        else edits.insert(edits.end(), std::make_move_iterator(inside.begin()), std::make_move_iterator(inside.end()));
+    }
     return edits;
 }
 
@@ -188,6 +245,8 @@ Key variableDeclKey(const Piece& p) {
 }
 
 bool hasWord(const Piece& p, const char* word) { return std::find(p.ids.begin(), p.ids.end(), intern(word)) != p.ids.end(); }
+
+const std::unordered_set<std::string> kBuiltin = {"void", "bool", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "auto", "wchar_t", "char8_t", "char16_t", "char32_t", "size_t"};
 
 // The words a declaration and its definition share between them: defaults, virtual, macros behind the head.
 struct Entity {
@@ -291,6 +350,8 @@ public:
         matchInnerIncludes();
         matchMisplaced();
         matchOtherConditions();
+        comparePacking();
+        namespaceWords();
         findConditions();
         words_.first = out_.differences.size();
         compareEntities();
@@ -303,6 +364,7 @@ public:
         namespaces();
         dataMemberOrder();
         fileLocalNames();
+        meaningsInPlace();
         comments();
 
         out_.verdict = verdict();
@@ -784,6 +846,11 @@ private:
 
     // Same code, but the class, the access label or the #if around it is another one.
     void matchMisplaced() {
+        match([&](const Piece& p) -> Key { return p.kind == Kind::Include ? p.file + "\n" + tokenKey(p) : Key(); },
+              [&](Ref& a, Ref& b) {
+                  const Piece &p = *a.piece, &q = *b.piece;
+                  if (p.condition != q.condition) out_.differences.push_back({label(q) + " " + otherCondition(p, q), placeOf(a), placeOf(b), {}});
+              });
         match([&](const Piece& p) -> Key { return p.kind == Kind::Include ? Key() : tokenKey(p); },
               [&](Ref& a, Ref& b) {
                   const Piece& p = *a.piece;
@@ -812,6 +879,43 @@ private:
                 return key;
             },
             [&](Ref& a, Ref& b) { out_.differences.push_back({label(*b.piece) + " " + otherCondition(*a.piece, *b.piece), placeOf(a), placeOf(b), {}}); });
+    }
+
+    // #pragma pack around a class is part of its layout.
+    void comparePacking() {
+        for (const Ref& a : old_.refs) {
+            if (a.partner < 0 || a.piece->kind != Kind::Class) continue;
+            const Ref& b = new_.refs[static_cast<size_t>(a.partner)];
+            if (a.piece->packing == b.piece->packing) continue;
+            const auto name = [](const std::string& s) { return s.empty() ? std::string("no #pragma pack") : "#pragma pack " + s; };
+            out_.differences.push_back({label(*b.piece) + " stands under " + name(b.piece->packing) + ", was under " + name(a.piece->packing), placeOf(a), placeOf(b), {}});
+        }
+    }
+
+    // inline namespace a   became   namespace a, or the namespace has other attributes.
+    void namespaceWords() {
+        std::set<std::string> inlined;  // written so somewhere on the new side, which is enough for all other places
+        for (const Ref& r : new_.refs)
+            for (const Scope& scope : r.piece->scopes)
+                if (scope.isInline) inlined.insert(scope.name);
+        std::set<std::string> said;
+        for (const Ref& a : old_.refs) {
+            if (a.partner < 0) continue;
+            const Ref& b = new_.refs[static_cast<size_t>(a.partner)];
+            const auto spaces = [](const Piece& p) {
+                std::vector<const Scope*> all;
+                for (const Scope& scope : p.scopes)
+                    if (scope.what == Scope::What::Namespace) all.push_back(&scope);
+                return all;
+            };
+            const auto was = spaces(*a.piece), now = spaces(*b.piece);
+            for (size_t i = 0; i < was.size() && was.size() == now.size(); ++i) {
+                const Scope &x = *was[i], &y = *now[i];
+                const bool plain = x.isInline == y.isInline || (x.isInline && inlined.count(x.name));
+                if (x.name != y.name || (plain && x.words == y.words) || !said.insert(x.name).second) continue;
+                out_.differences.push_back({"namespace " + x.name + (plain ? " has other words at its name" : y.isInline ? " is inline now" : " is no longer inline"), placeOf(a), placeOf(b), {}});
+            }
+        }
     }
 
     // Says so, and counts the pieces that only left an #if behind.
@@ -865,14 +969,49 @@ private:
 
     // REGISTER(foo);   is a macro, and   Registrar r(foo);   makes an object when foo is no type. A second one is more code.
     static bool unclear(const Piece& p) {
-        static const std::unordered_set<std::string> types = {"void", "bool", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "auto", "wchar_t", "size_t", "..."};
         if (p.kind != Kind::Declaration || p.inClass() || std::find(p.head.linkage.begin(), p.head.linkage.end(), "extern") != p.head.linkage.end()) return false;
-        if (p.head.type.empty()) return true;
-        return !p.head.params.empty() && std::all_of(p.head.params.begin(), p.head.params.end(), [](const Ids& param) {
-            for (size_t i = 0; i < param.size(); ++i)
-                if (i % 2 == 0 ? !isWord(textOf(param[i])) || types.count(textOf(param[i])) : textOf(param[i]) != "::") return false;
-            return param.size() % 2 == 1;
-        });
+        const auto is = [](const Ids& ids, const char* word) { return ids.size() == 1 && textOf(ids[0]) == word; };
+        if (p.head.type.empty() || is(p.head.templ, "template")) return true;  // template int f<int>(int);   makes code
+        if (std::any_of(p.head.extras.begin(), p.head.extras.end(), [](const auto& extra) { return extra.second.find("alias") != std::string::npos; })) return true;  // and so does an alias
+        if (is(p.head.type, "void") || !p.head.trail.empty() || p.head.params.empty()) return false;
+        const bool plain = plainType(p.head.type);
+        bool anyType = false;
+        for (const Ids& param : p.head.params) {
+            const Param looks = looksLike(param, plain);
+            if (looks == Param::Value) return true;
+            anyType = anyType || looks == Param::Type;
+        }
+        return !anyType;
+    }
+
+    // int, uint32_t, T* and T&: nobody makes an object with a life of its own from them.
+    static bool plainType(const Ids& type) {
+        const std::string& last = textOf(type.back());
+        return kBuiltin.count(last) || last.ends_with("_t") || last == "*" || last == "&";
+    }
+
+    enum class Param { Type, Value, Either };
+
+    // Between the brackets of   T name(...);   stand the parameters of a function or the values for an object.
+    static Param looksLike(const Ids& param, bool plain) {
+        static const std::unordered_set<std::string> typeWords = {"const", "volatile", "struct", "class", "union", "enum", "typename", "..."};
+        static const std::unordered_set<std::string> values = {"nullptr", "true", "false", "this", "new", "sizeof", "alignof", "NULL"};
+        const std::string& first = textOf(param[0]);
+        if (values.count(first) || (!isWord(first) && first != "::" && first != "..." && !(first == "[" && param.size() > 1 && textOf(param[1]) == "["))) return Param::Value;
+        int depth = 0;  // in <>, () and []
+        for (size_t i = 0; i < param.size(); ++i) {
+            const std::string& s = textOf(param[i]);
+            const std::string& next = i + 1 < param.size() ? textOf(param[i + 1]) : first;
+            if (depth == 0 && (typeWords.count(s) || kBuiltin.count(s))) return Param::Type;
+            if (depth == (s == ">" ? 1 : s == ">>" ? 2 : 0) && i + 1 < param.size() && (isWord(s) || s[0] == '>') && isWord(next)) return Param::Type;  // T name, T<int> name
+            if (s == "(" && next == "*") return Param::Type;  // T (*name)(int)
+            if (s == "<" || s == "(" || s == "[") ++depth;
+            else if (s == ">" || s == ")" || s == "]") --depth;
+            else if (s == ">>") depth -= 2;
+            else if (depth == 0 && (s == "*" || s == "&" || s == "&&")) return i + 1 == param.size() || plain ? Param::Type : Param::Either;  // T* or a * b
+            else if (depth == 0 && s != "::" && !isWord(s)) return Param::Value;
+        }
+        return Param::Either;
     }
 
     // A declaration may appear or go when code moves. What the function is may not change.
@@ -1103,7 +1242,7 @@ private:
                 }
                 continue;
             }
-            if (p.kind == Kind::Using && oldSoft.count(tokenKey(p))) accept(r, true);
+            if (copyOf(p, old_)) accept(r, true);
             if (p.kind == Kind::Define && macroFollows(r, oldSoft, gotCode)) {
                 if (!isMainFile(p.file)) {
                     r.partner = kExplained;
@@ -1121,7 +1260,7 @@ private:
                 out_.notes.push_back({label(p) + " is copied into a new file, so that one stops the build too", {}, placeOf(r), {}});
             }
             if (p.kind == Kind::Directive && p.name.rfind("#undef ", 0) == 0 && !find(before_, p.file) && newCrowd.at(crowdKey(p)) == 1 && endsDefine(p)) accept(r, true);
-            if (gotCode.count(p.file) && p.kind == Kind::MacroLine && p.alone && oldSoft.count(tokenKey(p))) accept(r, true);
+            if (gotCode.count(p.file) && framing(p) && oldSoft.count(tokenKey(p))) accept(r, true);
             if (declares(p) && newCrowd.at(crowdKey(p)) == 1) {
                 r.partner = kExplained;
                 out_.notes.push_back({label(p) + " is new, and the line that defines it is on both sides", {}, placeOf(r), {}});
@@ -1140,13 +1279,17 @@ private:
                 r.partner = kExplained;
                 out_.notes.push_back({"function main is copied, so the new file is a program of its own", {}, placeOf(r), {}});
             }
-            if (p.kind == Kind::ForwardClass && oldWords.count(intern(p.name))) accept(r, true);
+            if (r.partner == -1 && gotCode.count(p.file) && !find(before_, p.file) && endsProgram(p) && newCrowd.at(crowdKey(p)) == 1 && sameLine(p)) {
+                r.partner = kExplained;
+                out_.notes.push_back({label(p) + " is copied to the end of a new file. By its name it is a main, so the file is a program of its own", {}, placeOf(r), {}});
+            }
+            if (p.kind == Kind::ForwardClass && namesOnlyAClass(p) && oldWords.count(intern(p.name))) accept(r, true);
             if (p.kind == Kind::Variable && hasWord(p, "extern") && !hasWord(p, "=") && oldVars.count(variableDeclKey(p))) accept(r, true);
         }
         for (Ref& r : old_.refs) {
             if (r.partner != -1) continue;
             const Piece& p = *r.piece;
-            if (p.kind == Kind::ForwardClass) accept(r, false);
+            if (p.kind == Kind::ForwardClass && namesOnlyAClass(p)) accept(r, false);
             if (p.kind == Kind::Include) {
                 if (lostCode.count(p.file) || newSoft.count(tokenKey(p)) || knownInclude(p)) {
                     accept(r, false);
@@ -1156,11 +1299,38 @@ private:
                 }
             }
             if (gaveCode.count(p.file) && unusedName(p)) accept(r, false);
-            if (p.kind == Kind::Using && newSoft.count(tokenKey(p))) accept(r, false);
+            if (copyOf(p, new_)) accept(r, false);
             if (p.kind == Kind::Directive && p.name.rfind("#undef ", 0) == 0) undefLeft(r);
-            if (p.kind == Kind::MacroLine && p.alone && !find(after_, p.file) && newSoft.count(tokenKey(p))) accept(r, false);
+            if (framing(p) && !find(after_, p.file) && newSoft.count(tokenKey(p))) accept(r, false);
             if (p.kind == Kind::Variable && hasWord(p, "extern") && !hasWord(p, "=") && newVars.count(variableDeclKey(p))) accept(r, false);
         }
+    }
+
+    // QT_BEGIN_NAMESPACE and its relatives, but not the macros that belong to one class or namespace.
+    static bool framing(const Piece& p) {
+        const std::string& word = textOf(p.ids[0]);
+        return p.kind == Kind::MacroLine && p.alone && word != "Q_OBJECT" && word != "Q_GADGET" && word != "Q_NAMESPACE";
+    }
+
+    // The other side has the same using line, under no #if that this one does not have. In a class such a line is a member.
+    static bool copyOf(const Piece& p, const Side& other) {
+        if (p.kind != Kind::Using || p.inClass()) return false;
+        return std::any_of(other.refs.begin(), other.refs.end(), [&](const Ref& r) {
+            const std::string& condition = r.piece->condition;
+            return r.piece->kind == p.kind && r.piece->ids == p.ids && !r.piece->inClass() && (condition.empty() || (p.condition + " / ").rfind(condition + " / ", 0) == 0);
+        });
+    }
+
+    // class X;   says nothing new. Inside A it is another class than ::X, unless A::X itself is on both sides.
+    bool namesOnlyAClass(const Piece& p) const {
+        if (!p.inClass()) return true;
+        const auto on = [&](const Side& side) {
+            return std::any_of(side.refs.begin(), side.refs.end(), [&](const Ref& r) {
+                const Piece& q = *r.piece;
+                return q.kind == Kind::Class && q.spaces() == p.spaces() && (q.inClass() ? q.classes() + "::" + q.name : q.name) == p.classes() + "::" + p.name;
+            });
+        };
+        return on(old_) && on(new_);
     }
 
     // The old side had this line under the same #if.
@@ -1235,13 +1405,30 @@ private:
     bool startsFile(const Piece& p, const Crowd& crowd) const {
         const bool pragma = p.kind == Kind::Directive && p.name.rfind("#pragma ", 0) == 0 && p.name.rfind("#pragma pack", 0) != 0;
         if ((!pragma && p.kind != Kind::MacroLine && !callsMacro(p)) || p.inClass() || crowd.at(crowdKey(p)) > 1) return false;
-        if (std::none_of(old_.refs.begin(), old_.refs.end(), [&](const Ref& r) { return r.piece->kind == p.kind && r.piece->ids == p.ids && r.piece->condition == p.condition; })) return false;
+        if (std::none_of(old_.refs.begin(), old_.refs.end(), [&](const Ref& r) { return r.piece->kind == p.kind && r.piece->ids == p.ids && r.piece->condition == p.condition && !r.piece->inClass(); })) return false;
         for (const Piece& q : find(after_, p.file)->pieces) {
             if (&q == &p) return true;
             const bool frame = preprocessor(q) || q.kind == Kind::Using || q.kind == Kind::ForwardClass || q.kind == Kind::MacroLine || callsMacro(q);
             if (!frame) return false;
         }
         return false;
+    }
+
+    // DEFINE_TEST_MAIN(LOG_DEBUG);   QTEST_MAIN(T)   TEST_HARNESS_MAIN   as the last code of a source file that has no other main.
+    bool endsProgram(const Piece& p) const {
+        const std::string& word = textOf(p.ids[0]);
+        if (!isShouting(word) || ("_" + word + "_").find("_MAIN_") == std::string::npos || !p.scopes.empty() || !isMainFile(p.file)) return false;
+        size_t end = p.ids.size();
+        if (textOf(p.ids[end - 1]) == ";") --end;
+        int depth = 0;
+        for (size_t i = 1; i < end; ++i) {  // the name and one pair of brackets
+            const std::string& s = textOf(p.ids[i]);
+            if (s == "(") ++depth;
+            if (depth == 0 || (s == ")" && --depth == 0 && i + 1 != end)) return false;
+        }
+        const auto& all = find(after_, p.file)->pieces;
+        const auto isMain = [](const Piece& q) { return q.kind == Kind::Function && q.name == "main"; };
+        return std::none_of(all.begin(), all.end(), isMain) && std::all_of(all.begin() + (&p - all.data()) + 1, all.end(), [](const Piece& q) { return preprocessor(q); });
     }
 
     // The old #include that this one stands for, when both name a generated file and the code went from one file to the other.
@@ -1420,12 +1607,20 @@ private:
         const bool small = gone.size() * added.size() < 250'000;
         std::unordered_map<std::string, std::vector<int>> byName;
         for (int j : added) byName[new_.refs[static_cast<size_t>(j)].piece->name].push_back(j);
+        std::unordered_map<const Piece*, Ids> inside;  // the words of a #define
+        const auto wordsIn = [&](const Ref& r) -> const Ids& {
+            const auto [it, fresh] = inside.try_emplace(r.piece);
+            if (fresh) it->second = wordsOf(*r.file, r.piece->tokens[0]).ids;
+            return it->second;
+        };
         auto consider = [&](int i, int j) {
             const Piece& p = *old_.refs[static_cast<size_t>(i)].piece;
             const Piece& q = *new_.refs[static_cast<size_t>(j)].piece;
             const bool related = p.kind == q.kind || (isFunction(p) && isFunction(q));
             if (!related) return;
-            double score = similarity(p.ids, q.ids);
+            const bool macro = p.kind == Kind::Define;
+            if (macro && p.name != q.name) return;
+            double score = macro ? similarity(wordsIn(old_.refs[static_cast<size_t>(i)]), wordsIn(new_.refs[static_cast<size_t>(j)])) + (p.condition == q.condition ? 0.35 : 0.3) : similarity(p.ids, q.ids);
             if (p.name == q.name) score += 0.3;
             if (p.file == q.file) score += 0.05;
             if (p.kind == q.kind) score += 0.05;
@@ -1781,13 +1976,19 @@ private:
         }
     }
 
+    // int x;   and   union { int a; char b; };   and   struct { ... } x;
+    static bool isData(const Piece& p) {
+        if (!p.inClass()) return false;
+        return p.kind == Kind::Variable ? !hasWord(p, "static") : p.kind == Kind::Class && (p.name == "{unnamed}" || (p.ids.size() > 1 && textOf(p.ids[p.ids.size() - 2]) != "}"));
+    }
+
     // Data members in another order: other layout, other initialization order.
     void dataMemberOrder() {
         std::map<std::string, std::vector<int>> classes;
         for (size_t i = 0; i < old_.refs.size(); ++i) {
             const Ref& r = old_.refs[i];
-            if (r.piece->kind == Kind::Variable && r.piece->inClass() && r.partner >= 0 && !hasWord(*r.piece, "static"))
-                classes[r.piece->file + "\n" + r.piece->spaces() + "\n" + r.piece->classes()].push_back(static_cast<int>(i));
+            if (r.partner >= 0 && (isData(*r.piece) || r.piece->head.extras.count(intern("virtual"))) && r.piece->inClass())
+                classes[(isData(*r.piece) ? "data members\n" : "virtual functions\n") + r.piece->file + "\n" + r.piece->spaces() + "\n" + r.piece->classes()].push_back(static_cast<int>(i));
         }
         for (const auto& [name, members] : classes) {
             for (size_t k = 1; k < members.size(); ++k) {
@@ -1795,7 +1996,7 @@ private:
                 const Ref& b = old_.refs[static_cast<size_t>(members[k])];
                 if (a.partner < b.partner) continue;
                 const Ref& at = new_.refs[static_cast<size_t>(a.partner)];
-                out_.notes.push_back({"data members of " + b.piece->classes() + " are in another order: " + a.piece->name + " came before " + b.piece->name, placeOf(a), placeOf(at), {}});
+                out_.notes.push_back({name.substr(0, name.find('\n')) + " of " + b.piece->classes() + " are in another order: " + a.piece->name + " came before " + b.piece->name, placeOf(a), placeOf(at), {}});
                 break;
             }
         }
@@ -1841,6 +2042,70 @@ private:
                 out_.notes.push_back({"moved code uses '" + textOf(id) + "', which " + b.piece->file + " defines in its own way: " + label(*b.piece), placeOf(a), placeOf(b), {}});
             }
         }
+    }
+
+    // Code that stayed in its file, and a macro or a static function there that is another one now. The lines only changed places.
+    void meaningsInPlace() {
+        std::unordered_map<const SourceFile*, std::vector<std::pair<const Ref*, const Ref*>>> stayed;
+        for (const Ref& a : old_.refs) {
+            if (a.partner < 0) continue;
+            const Ref& b = new_.refs[static_cast<size_t>(a.partner)];
+            if (a.piece->file == b.piece->file) stayed[a.file].push_back({&a, &b});
+        }
+        for (const SourceFile& f : before_) {
+            const auto it = stayed.find(&f);
+            if (it == stayed.end()) continue;
+            const SourceFile& g = *it->second[0].second->file;
+            const Meanings was = namesIn(f, old_, new_), now = namesIn(g, new_, old_);
+            std::set<int> said;
+            for (const auto& [a, b] : it->second) {
+                if (preprocessor(*a->piece)) continue;
+                for (const int id : a->piece->ids) {
+                    const auto w = was.find(id), n = now.find(id);
+                    if (w == was.end() || n == now.end() || textOf(id) == b->piece->name || said.count(id)) continue;
+                    if (sameMeaning(w->second, *a->piece, n->second, *b->piece)) continue;
+                    said.insert(id);
+                    out_.notes.push_back({label(*b->piece) + " stayed, but '" + textOf(id) + "' means something else there now", placeOf(*a), placeOf(*b), {}});
+                }
+            }
+            // #define NDEBUG   says something to the headers after it.
+            for (const auto& [a, b] : it->second) {
+                if (a->piece->kind != Kind::Define || a->piece->ids != b->piece->ids) continue;
+                for (const auto& [x, y] : it->second) {
+                    if (x->piece->kind != Kind::Include || x->piece->ids != y->piece->ids || (x < a) == (y < b)) continue;
+                    out_.notes.push_back({label(*b->piece) + " stands " + (y < b ? "after " : "before ") + label(*y->piece) + " now", placeOf(*a), placeOf(*b), {}});
+                    break;
+                }
+            }
+        }
+    }
+
+    // The lines of a file that give a name its meaning there. Only lines that the other side has as well: the others are reported anyway.
+    using Meanings = std::unordered_map<int, std::vector<const Piece*>>;
+    static Meanings namesIn(const SourceFile& f, const Side& side, const Side& others) {
+        Meanings names;
+        for (const Piece& p : f.pieces) {
+            const bool local = (p.kind == Kind::Function || p.kind == Kind::Variable) && !p.inClass() && (p.unnamedSpace() || textOf(p.ids[0]) == "static");
+            const bool undef = p.kind == Kind::Directive && p.name.rfind("#undef ", 0) == 0;
+            if (!local && !undef && p.kind != Kind::Define) continue;
+            const int partner = side.refs[static_cast<size_t>(side.index.at(&p))].partner;
+            if (partner >= 0 && others.refs[static_cast<size_t>(partner)].piece->ids == p.ids) names[intern(undef ? p.name.substr(7) : p.name)].push_back(&p);
+        }
+        return names;
+    }
+
+    // The last #define or #undef before the piece is the same one, and no static function took the place of another.
+    static bool sameMeaning(const std::vector<const Piece*>& was, const Piece& a, const std::vector<const Piece*>& now, const Piece& b) {
+        const auto macro = [](const std::vector<const Piece*>& lines, const Piece& at) {
+            Key last;
+            for (const Piece* p : lines)
+                if (preprocessor(*p) && p < &at) last = p->condition + "\n" + tokenKey(*p);
+            return last;
+        };
+        const auto other = [](const std::vector<const Piece*>& some, const std::vector<const Piece*>& all) {  // a function that all does not have
+            return std::any_of(some.begin(), some.end(), [&](const Piece* p) { return !preprocessor(*p) && std::none_of(all.begin(), all.end(), [&](const Piece* q) { return p->ids == q->ids; }); });
+        };
+        return macro(was, a) == macro(now, b) && !(other(was, now) && other(now, was));
     }
 
     void comments() {

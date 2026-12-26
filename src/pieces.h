@@ -48,6 +48,8 @@ struct Scope {
     enum class What { Namespace, Class, Language } what = What::Namespace;
     std::string name;
     std::string access;  // for classes: the label the piece stands under
+    std::string words;   // for namespaces: attributes and macros at the name
+    bool isInline = false;
 };
 
 struct Piece {
@@ -65,6 +67,7 @@ struct Piece {
     bool alone = false;       // MacroLine: a known one that never belongs to other code, like QT_BEGIN_NAMESPACE
     bool complete = false;    // MacroLine: what comes after it proves that it needs nothing after it
     bool closes = false;      // MacroLine: END_TABLE() belongs to the lines before it
+    std::string packing;      // Class: what #pragma pack asks for at its end
 
     std::string spaces() const;   // namespaces around it: a::b, without unnamed ones
     bool unnamedSpace() const;    // inside namespace { }
@@ -84,7 +87,9 @@ struct SourceFile {
     std::vector<std::string> innerGuards;  // names of guards around a part of the file
     std::string error;     // empty when every piece could be separated
     int errorLine = 0;
+    std::vector<size_t> lines;  // where each line starts in the text
 
+    size_t startOf(int line) const;  // or npos
     std::string lineText(int line) const;
 };
 
