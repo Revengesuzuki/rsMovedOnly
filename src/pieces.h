@@ -67,7 +67,7 @@ struct Piece {
     bool alone = false;       // MacroLine: a known one that never belongs to other code, like QT_BEGIN_NAMESPACE
     bool complete = false;    // MacroLine: what comes after it proves that it needs nothing after it
     bool closes = false;      // MacroLine: END_TABLE() belongs to the lines before it
-    std::string packing;      // Class: what #pragma pack asks for at its end
+    std::string packing;      // Class, or a function with a class in it: what #pragma pack asks for at its end
     std::map<std::string, std::string> settings;  // what other pragmas with a state ask for here, see findSettings in pieces.cpp
 
     std::string spaces() const;   // namespaces around it: a::b, without unnamed ones

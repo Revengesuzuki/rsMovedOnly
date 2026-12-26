@@ -75,6 +75,14 @@ struct UnchangedFile {
 struct Repository {
     // The files of the new side that an #include with this name could mean.
     std::function<std::vector<std::string>(const std::string& name)> files;
+    // The templates like config.h.in that the change touches, with their old text. Nothing for a new one.
+    struct Template {
+        std::string path;
+        std::optional<std::string> oldText;
+    };
+    std::vector<Template> templates;
+    // Whether two files of the new side can be one: they have the same text, or one of them is a link.
+    std::function<bool(const std::string& a, const std::string& b)> maybeSame;
     // Whether some file of the old side has this #include line, for example "#include <a/b.h>" or "@import A;". Nothing when nobody can tell.
     std::function<std::optional<bool>(const std::string& directive)> includedBefore;
     // Whether either side has a C++ source file. Without one, extern "C" means nothing.
@@ -83,6 +91,8 @@ struct Repository {
     std::function<std::optional<std::vector<UnchangedFile>>(const std::vector<std::string>& words)> withWords;
     // The #include and #if lines of all files on the new side. Nothing when nobody can tell.
     std::function<std::optional<std::vector<FileLines>>()> directives;
+    // The lines on the new side that define or undefine one of these macros. Asked only after directives gave an answer.
+    std::function<std::vector<Definition>(const std::vector<std::string>& names)> definitions;
 };
 
 Report compare(const std::vector<SourceFile>& before, const std::vector<SourceFile>& after, const Repository& repository = {});

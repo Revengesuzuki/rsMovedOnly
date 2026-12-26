@@ -14,7 +14,10 @@ namespace rsmo {
 
 namespace {
 
-// a/b/../c.h   is   a/c.h
+std::string lastPart(const std::string& path) { return path.substr(path.rfind('/') + 1); }
+
+}  // namespace
+
 std::string plainPath(const std::string& path) {
     std::vector<std::string> parts;
     std::istringstream text(path);
@@ -26,10 +29,6 @@ std::string plainPath(const std::string& path) {
     for (const std::string& part : parts) all += (all.empty() ? "" : "/") + part;
     return all;
 }
-
-std::string lastPart(const std::string& path) { return path.substr(path.rfind('/') + 1); }
-
-}  // namespace
 
 void addLine(FileLines& to, int number, const std::string& line) {
     size_t at = line.find_first_not_of(" \t");
@@ -66,6 +65,56 @@ FileLines linesOf(const std::string& path, const std::string& text) {
     std::istringstream lines(text);
     int number = 1;
     for (std::string line; std::getline(lines, line); ++number) addLine(all, number, line);
+    return all;
+}
+
+std::string templateOf(const std::string& path) {
+    for (const std::string end : {".cmake.in", ".in", ".cmake", ".meson"}) {
+        if (!path.ends_with(end)) continue;
+        const std::string written = path.substr(0, path.size() - end.size());
+        const std::string last = written.substr(std::min(written.rfind('.'), written.size()));
+        return last == ".h" || last == ".hpp" || last == ".hh" || last == ".hxx" ? written : std::string();
+    }
+    return {};
+}
+
+std::optional<Definition> definitionIn(const std::string& path, int number, const std::string& line) {
+    const auto part = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+    const auto skip = [&](size_t i) { return std::min(line.find_first_not_of(" \t", i), line.size()); };
+    const auto wordEnd = [&](size_t i) {
+        while (i < line.size() && part(line[i])) ++i;
+        return i;
+    };
+    size_t at = skip(0);
+    if (at == line.size() || line[at] != '#') return std::nullopt;
+    at = skip(at + 1);
+    const std::string word = line.substr(at, wordEnd(at) - at);
+    const bool written = !templateOf(path).empty();
+    if (word != "define" && word != "undef" && !(written && (word == "cmakedefine" || word == "cmakedefine01" || word == "mesondefine"))) return std::nullopt;
+    at = skip(at + word.size());
+    Definition found{path, number, line.substr(at, wordEnd(at) - at), {}, word == "undef" && !written};
+    if (found.name.empty()) return std::nullopt;
+    for (size_t i = at + found.name.size(); i < line.size(); ++i) {
+        if (line.compare(i, 2, "//") == 0) break;
+        if (line.compare(i, 2, "/*") == 0) {
+            const size_t close = line.find("*/", i + 2);
+            if (close == std::string::npos) break;
+            i = close + 1;
+            continue;
+        }
+        if (line[i] != ' ' && line[i] != '\t' && line[i] != '\r') found.value += line[i];
+        else if (!found.value.empty() && found.value.back() != ' ') found.value += ' ';
+    }
+    if (!found.value.empty() && found.value.back() == ' ') found.value.pop_back();
+    return found;
+}
+
+std::vector<Definition> definitionsOf(const std::string& path, const std::string& text) {
+    std::vector<Definition> all;
+    std::istringstream lines(text);
+    int number = 1;
+    for (std::string line; std::getline(lines, line); ++number)
+        if (auto found = definitionIn(path, number, line)) all.push_back(std::move(*found));
     return all;
 }
 

@@ -463,6 +463,31 @@ bool importsModule(const View& t) {
     return t[i] == ";" && i + 1 == t.size();
 }
 
+// _Pragma("pack(1)") and __pragma(pack(1)) are other ways to write #pragma pack(1). Only for pragmas with a state: the others
+// stay with the code after them. Nothing when more follows.
+std::string pragmaIn(const Ids& ids) {
+    const View t{ids};
+    if ((t[0] != "_Pragma" && t[0] != "__pragma") || t[1] != "(" || skipGroup(t, 1) != t.size()) return {};
+    std::string text = join(slice(ids, 2, ids.size() - 1));
+    if (t[0] == "_Pragma") {
+        const size_t open = text.find('"');
+        if (ids.size() != 4 || open == std::string::npos || text.back() != '"' || text.find('R') < open) return {};
+        std::string plain;
+        for (size_t i = open + 1; i + 1 < text.size(); ++i) {
+            if (text[i] == '\\' && (text[i + 1] == '"' || text[i + 1] == '\\')) ++i;
+            plain += text[i];
+        }
+        text = plain;
+    }
+    const LexResult line = lex("#pragma " + text + "\n");
+    if (line.tokens.size() != 1) return {};
+    const std::string& name = line.tokens[0].text();
+    for (const char* start : {"pack", "push_macro", "pop_macro", "optimize", "float_control", "runtime_checks", "data_seg", "bss_seg", "const_seg", "code_seg", "warning", "STDC ", "clang attribute", "clang diagnostic",
+                              "clang fp", "clang optimize", "clang section", "GCC diagnostic", "GCC optimize", "GCC pop_options", "GCC push_options", "GCC reset_options", "GCC target", "GCC visibility"})
+        if (name.compare(8, std::char_traits<char>::length(start), start) == 0 && name.rfind("#pragma optimize=", 0) != 0) return name;
+    return {};
+}
+
 void describe(Piece& piece) {
     const View t{piece.ids};
     const std::string& first = t[0];
@@ -475,6 +500,11 @@ void describe(Piece& piece) {
             const size_t end = first.find_first_of(" (", 8);
             piece.name = first.substr(8, end == std::string::npos ? end : end - 8);
         }
+        return;
+    }
+    if (std::string pragma = pragmaIn(piece.ids); !pragma.empty()) {
+        piece.kind = Kind::Directive;
+        piece.name = std::move(pragma);
         return;
     }
     if (first == "using" && t[1] == "namespace") {
@@ -835,6 +865,7 @@ private:
             if (openNamespace() || objectiveC()) return;
             if (accessLabel()) return;
             condition_ = condition();
+            if (statePragma()) return;
         }
         if (brackets_.empty() && s == "@end") return flush();
         if (brackets_.empty() && opensObjectiveC(s) && objectiveC()) return;  // EXPORT @interface
@@ -879,6 +910,22 @@ private:
         if (s == ";") return flush();
         if (s == "}" && bodyEnds()) return flush();
         if (macroLineEnds(s)) return flush();
+    }
+
+    // _Pragma("pack(1)")   is a line of its own, whatever stands behind it.
+    bool statePragma() {
+        if ((at(i_) != "_Pragma" && at(i_) != "__pragma") || at(i_ + 1) != "(") return false;
+        Ids ids;
+        for (size_t k = i_, depth = 0; k < t_.size() && !isDirective(at(k)); ++k) {
+            ids.push_back(t_[k].id);
+            if (opens(at(k))) ++depth;
+            if (closes(at(k)) && --depth == 0) break;
+        }
+        if (pragmaIn(ids).empty()) return false;
+        current_.assign(t_.begin() + static_cast<std::ptrdiff_t>(i_), t_.begin() + static_cast<std::ptrdiff_t>(i_ + ids.size()));
+        i_ += ids.size();
+        flush();
+        return true;
     }
 
     Ids currentIds(size_t drop = 0) const {
@@ -1237,7 +1284,11 @@ private:
                 return std::nullopt;
             },
             [](Piece& p, const std::string& now) {
-                if (p.kind == Kind::Class) p.packing = now;
+                // A function can have a class in it.
+                bool inside = false;
+                if (p.kind == Kind::Function && !now.empty())
+                    for (size_t i = 0; i + 2 < p.ids.size() && !inside; ++i) inside = classKey(textOf(p.ids[i])) && (textOf(p.ids[i + 1]) == "{" || textOf(p.ids[i + 2]) == "{");
+                if (p.kind == Kind::Class || inside) p.packing = now;
             });
     }
 
@@ -1306,8 +1357,14 @@ private:
         follow("clang optimize", [&](const Piece& p) { return unless(rest(p, "#pragma clang optimize"), "on"); });
         follow("optimize", [&](const Piece& p) -> std::optional<std::string> {
             const auto ask = rest(p, "#pragma optimize");
+            if (ask && ask->rfind('=', 0) == 0) return std::nullopt;
             return ask && ask->ends_with(",on") ? std::string() : ask;
         });
+        std::string next;  // #pragma optimize=low   of another compiler holds for one function
+        for (Piece& p : file_.pieces) {
+            if (const auto ask = rest(p, "#pragma optimize"); ask && ask->rfind('=', 0) == 0) next = *ask;
+            else if (p.kind == Kind::Function && !next.empty()) p.settings["optimize"] = std::exchange(next, "");
+        }
         follow("STDC FP_CONTRACT", [&](const Piece& p) { return unless(rest(p, "#pragma STDC FP_CONTRACT"), "DEFAULT"); });
         follow("STDC FENV_ACCESS", [&](const Piece& p) { return unless(rest(p, "#pragma STDC FENV_ACCESS"), "DEFAULT"); });
         follow("float_control", [&](const Piece& p) -> std::optional<std::string> {
