@@ -63,6 +63,8 @@ expect(1 "^NO" --direct changed moved)
 
 # an include of an outside library counts as known when an unchanged file has the same line
 file(WRITE "${WORK}/far.cpp" "#  include <outside/known.h>\nint far_away();\n")
+string(REPEAT "\n" 300000 empty)  # git must not look at each of these lines again and again
+file(WRITE "${WORK}/empty.cpp" "${empty}")
 file(WRITE "${WORK}/one.cpp" "int p() { return 1; }\nint q() { return 2; }\n")
 git(add -A)
 git(commit -q -m "before the include")
@@ -77,6 +79,23 @@ file(WRITE "${WORK}/two.cpp" "#include <outside/known_h>\nint p() { return 1; }\
 git(add -A)
 git(commit -q -m "unknown include")
 expect(1 "^NO .*outside/known_h" before)
+
+# a header gets a new guard, and a file outside of the change asks for the old one
+file(WRITE "${WORK}/guard.h" "#ifndef OLD_GUARD_H\n#define OLD_GUARD_H\nint in_guard();\n#endif\n")
+file(WRITE "${WORK}/a dir/asks.cpp" "#if defined(OLD_GUARD_H)\nint with_guard();\n#endif\n")
+git(add -A)
+git(commit -q -m "a guard")
+git(tag guard)
+file(WRITE "${WORK}/guard.h" "#ifndef NEW_GUARD_H\n#define NEW_GUARD_H\nint in_guard();\n#endif\n")
+git(commit -q -a -m "another guard")
+git(tag guarded)
+expect(1 "^NO .*a dir/asks.cpp did not change and asks for OLD_GUARD_H, the old include guard of guard.h\n    guard.h:1 -> a dir/asks.cpp:2" guard)
+file(WRITE "${WORK}/a dir/asks.cpp" "int with_guard();\n// OLD_GUARD_H\n")
+git(commit -q -a -m "nobody asks")
+git(tag unasked)
+file(WRITE "${WORK}/guard.h" "#ifndef OLD_GUARD_H\n#define OLD_GUARD_H\nint in_guard();\n#endif\n")
+git(commit -q -a -m "the old guard again")
+expect(0 "^YES .*same" --direct HEAD unasked)
 
 # the same for a module
 file(WRITE "${WORK}/far.mm" "  @import  Outside.Known;\nint far_mm();\n")
@@ -225,6 +244,8 @@ expect(0 "^YES .*outside/known.h" -C "${WORK}.partial" start beside)
 expect(0 "^YES .*outside/deep.h" -C "${WORK}.partial" start away)
 expect(0 "^YES .*@import Deep;" -C "${WORK}.partial" start faraway)
 expect(1 "^NO .*nowhere.h>' was in none of the old files, what it brings" -C "${WORK}.partial" start nowhere)
+# nobody looks for the old guard in all files there
+expect(0 "^YES .*OLD_GUARD_H, the include guard of guard.h, is gone. A partial clone cannot tell" -C "${WORK}.partial" guard guarded)
 # without a way to the other files
 file(REMOVE_RECURSE "${WORK}.cut")
 git(clone -q --bare --no-local --filter=blob:none "${WORK}" "${WORK}.cut")

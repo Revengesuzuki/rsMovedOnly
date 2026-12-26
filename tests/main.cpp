@@ -1,6 +1,7 @@
 // rsMovedOnly - https://github.com/Revengesuzuki/rsMovedOnly
 // Copyright (C) 2026 Revengesuzuki
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <algorithm>
 #include <iostream>
 #include <utility>
 #include <vector>
@@ -32,7 +33,7 @@ bool mentions(const std::vector<rsmo::Finding>& list, const std::string& text) {
     return false;
 }
 
-rsmo::Report check(const Files& before, const Files& after, bool onlyC) {
+rsmo::Report check(const Files& before, const Files& after, bool onlyC, const Files& unchanged) {
     std::vector<rsmo::SourceFile> a, b;
     for (const auto& [path, text] : before) a.push_back(rsmo::readSource(path, text));
     for (const auto& [path, text] : after) b.push_back(rsmo::readSource(path, text));
@@ -51,6 +52,15 @@ rsmo::Report check(const Files& before, const Files& after, bool onlyC) {
         return directive == "#include <outside/known.h>" || directive == "@import Known;" || directive == "@import Known.Part;";
     };
     repository.hasCpp = [&] { return !onlyC; };
+    repository.withWords = [&](const std::vector<std::string>& words) -> std::optional<std::vector<rsmo::UnchangedFile>> {
+        std::vector<rsmo::UnchangedFile> found;
+        for (const auto& [path, text] : unchanged) {
+            if (path == "partial clone") return std::nullopt;
+            const bool has = std::any_of(words.begin(), words.end(), [&](const std::string& word) { return text.find(word) != std::string::npos; });
+            if (has) found.push_back({path, text, !path.ends_with(".S")});
+        }
+        return found;
+    };
     return rsmo::compare(a, b, repository);
 }
 

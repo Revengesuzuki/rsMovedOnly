@@ -6,6 +6,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -225,6 +226,14 @@ int run(int argc, char** argv) {
         for (const rsmo::ChangedFile& f : change.sources) near.push_back(f.path);
         rsmo::Includes includes(repo, change.base, near);
         repository.includedBefore = [&](const std::string& directive) { return includes.has(directive); };
+        repository.withWords = [&](const std::vector<std::string>& words) -> std::optional<std::vector<rsmo::UnchangedFile>> {
+            auto files = rsmo::filesWithWords(repo, change.head, words);
+            if (!files) return std::nullopt;
+            std::vector<rsmo::UnchangedFile> unchanged;
+            for (rsmo::TextFile& f : *files)
+                if (std::find(near.begin(), near.end(), f.path) == near.end()) unchanged.push_back({f.path, std::move(f.text), rsmo::isSourcePath(f.path)});
+            return unchanged;
+        };
         const rsmo::Report r = rsmo::compare(before, after, repository);
         switch (r.verdict) {
             case rsmo::Verdict::Yes:

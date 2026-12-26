@@ -48,7 +48,7 @@ These are always a no, even if the code inside is equal:
 - another `#pragma pack` around a class
 - another state of the pragmas named [below](#other-pragmas-with-a-state) at a function
 - a function with a `static` variable in it that was `inline` in one header and is `static` in another, or the other way round. The `inline` one has one variable in the program, the `static` one has a variable in each file
-- a changed file that asks for the include guard of a header, like `#ifdef OLD_H`, when no header of the change has this guard any more. The tool does not look for such a question in unchanged files
+- a file that asks for the include guard of a header, like `#ifdef OLD_H`, when no header of the change has this guard any more, see [below](#old-include-guards)
 - `inline` or an attribute that a namespace lost or got. When code goes to a new file, `inline namespace v1` may be `namespace v1` there, as long as one place on the new side still has the `inline`
 - `Q_OBJECT`, `Q_GADGET` or `Q_NAMESPACE` that came or went, even when another class has one
 - a second copy, or one copy less, apart from the lines in the table
@@ -94,9 +94,22 @@ The layout of a class depends on the `#pragma pack` that holds where it ends. Th
 
 ## Other pragmas with a state
 
-The same is done for `GCC visibility`, `GCC optimize` and `GCC target` with `push_options`, `pop_options` and `reset_options`, `clang optimize`, `optimize` and `float_control` of Visual C++, and `STDC FP_CONTRACT` and `STDC FENV_ACCESS`. The state has to be the same at each function on both sides. `GCC visibility` also counts for variables, classes and declarations outside of classes. The report names each way between two files once. For `GCC optimize` and `GCC target` the last line counts, so two such lines after each other count as the second one. Other pragmas are not followed.
+The same is done for `GCC visibility`, `GCC optimize` and `GCC target` with `push_options`, `pop_options` and `reset_options`, `clang attribute`, `clang optimize`, `optimize` and `float_control` of Visual C++, and `STDC FP_CONTRACT` and `STDC FENV_ACCESS`. The state has to be the same at each function on both sides. `GCC visibility` also counts for variables, classes and declarations outside of classes, and `clang attribute` for all code, because its `apply_to` can name everything. The report names each way between two files once. Other pragmas are not followed.
+
+`GCC optimize`, `GCC target` and `clang attribute` add up. After `#pragma GCC optimize("O3")` and `#pragma GCC optimize("unroll-loops")` both hold, and the order counts, because the second line can take back what the first one says. `#pragma clang attribute NAME.push` ends only at the `pop` with the same name.
+
+A new file that has a copy of `#pragma GCC visibility push(hidden)` and its `pop` around the code it got stays a no, because of the second `pop`. The tool could accept the pair, but in no commit that was looked at is this all the difference.
 
 A function with a `static` variable that goes between a header and a source file, and is `static` in the header, gets a note: how many variables there are depends on how many files include the header.
+
+## Old include guards
+
+When a header gets another guard or goes away, a line like `#ifdef OLD_H` in another file has another answer from then on. The tool looks for such a line in the changed files, and with `git grep` in all other files of the new commit. A file that did not change and asks is named in the report, and the answer is no.
+
+- `#ifndef OLD_H` around the `#include` of a header that has a guard itself, or nothing but includes, is no such question. It saves the time to open the file.
+- A file that has the same guard, `#ifndef OLD_H` with `#define OLD_H` behind it, does not ask. When there is such a file, a question in a third one gets only a note, because nobody knows which of the two headers it means. When the file is a header itself, there is a note about that as well. Until now a compiler skipped one of the two when a file included both.
+- Files that are not C or C++, like assembler or a list of symbols for the linker, can ask too. They get a note.
+- In a partial clone `git grep` would download the whole repository. The report has a note there that nobody looked.
 
 ## Preprocessor lines
 

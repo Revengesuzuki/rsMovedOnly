@@ -65,7 +65,12 @@ struct Report {
 // is one directory of a bigger one and its files are written as if they still were there.
 bool canMean(const std::string& name, const std::string& path);
 
-// What the comparison may ask about the files that did not change. Both questions can cost time, so they are asked late.
+struct UnchangedFile {
+    std::string path, text;
+    bool isSource = false;  // C, C++ or Objective-C
+};
+
+// What the comparison may ask about the files that did not change. All questions can cost time, so they are asked late.
 struct Repository {
     // The files of the new side that an #include with this name could mean.
     std::function<std::vector<std::string>(const std::string& name)> files;
@@ -73,6 +78,8 @@ struct Repository {
     std::function<std::optional<bool>(const std::string& directive)> includedBefore;
     // Whether either side has a C++ source file. Without one, extern "C" means nothing.
     std::function<bool()> hasCpp;
+    // The unchanged files that have one of these words. Nothing when nobody can tell.
+    std::function<std::optional<std::vector<UnchangedFile>>(const std::vector<std::string>& words)> withWords;
 };
 
 Report compare(const std::vector<SourceFile>& before, const std::vector<SourceFile>& after, const Repository& repository = {});

@@ -1179,8 +1179,9 @@ private:
 
     // Follows the lines of one pragma with a state. askOf gives push, push,VALUE, pop, a value, or nothing when a piece is no
     // such line. Lines under an #if count with their condition. An #if and its #else may each have such a line, and both are one step.
+    // addsUp: a value does not end the ones before it.
     template <typename AskOf, typename Tell>
-    void followPragma(AskOf askOf, Tell tell) {
+    void followPragma(AskOf askOf, Tell tell, bool addsUp = false) {
         std::string now;
         std::vector<std::string> outer;
         const Piece* last = nullptr;  // the line before, when nothing but directives came after it
@@ -1196,6 +1197,11 @@ private:
             const bool other = last && !p.condition.empty() && !last->condition.empty() && p.condition != last->condition;  // the other branch
             const std::string condition = p.condition.empty() ? "" : " under '" + p.condition + "'";
             const auto set = [&](const std::string& value) {
+                if (addsUp) {
+                    if (value.empty() && condition.empty()) now.clear();
+                    else now += (now.empty() ? "" : ",") + (value.empty() ? "reset" : value) + condition;
+                    return;
+                }
                 const std::string kept = other ? now : p.condition.empty() || value.empty() ? std::string() : beforeLast;
                 now = kept + (kept.empty() || value.empty() ? "" : " or ") + (value.empty() ? "" : value + condition);
             };
@@ -1249,20 +1255,39 @@ private:
         };
         // on and DEFAULT are what holds without such a line.
         const auto unless = [](const std::optional<std::string>& value, const char* usual) { return value == usual ? std::optional(std::string()) : value; };
-        const auto follow = [&](const std::string& name, auto askOf) {
+        const auto follow = [&](const std::string& name, auto askOf, bool addsUp = false) {
             followPragma(askOf, [&](Piece& p, const std::string& now) {
                 const bool code = p.kind == Kind::Function;
                 const bool seen = !p.scopes.empty() && p.inClass() ? false : code || p.kind == Kind::Variable || p.kind == Kind::Class || p.kind == Kind::Declaration;
-                if (!now.empty() && (name == "GCC visibility" ? seen : code)) p.settings[name] = now;
-            });
+                const bool any = name.rfind("clang attribute", 0) == 0;  // apply_to can name everything
+                if (!now.empty() && (any || (name == "GCC visibility" ? seen : code))) p.settings[name] = now;
+            }, addsUp);
         };
         if (std::none_of(file_.pieces.begin(), file_.pieces.end(), [](const Piece& p) { return p.kind == Kind::Directive && p.name.rfind("#pragma ", 0) == 0; })) return;
         follow("GCC visibility", [&](const Piece& p) -> std::optional<std::string> {
             const auto ask = rest(p, "#pragma GCC visibility");
             return ask && ask->rfind("push", 0) == 0 ? "push," + ask->substr(4) : ask;
         });
-        follow("GCC optimize", [&](const Piece& p) { return options(p) ? options(p) : rest(p, "#pragma GCC optimize"); });
-        follow("GCC target", [&](const Piece& p) { return options(p) ? options(p) : rest(p, "#pragma GCC target"); });
+        follow("GCC optimize", [&](const Piece& p) { return options(p) ? options(p) : rest(p, "#pragma GCC optimize"); }, true);
+        follow("GCC target", [&](const Piece& p) { return options(p) ? options(p) : rest(p, "#pragma GCC target"); }, true);
+        // #pragma clang attribute push(...)   or   NAME.push(...)   which only NAME.pop ends
+        const std::string attribute = "clang attribute";
+        const auto owner = [&](const Piece& p) -> std::optional<std::string> {
+            if (p.kind != Kind::Directive || p.name.rfind("#pragma " + attribute, 0) != 0) return std::nullopt;
+            const std::string ask = p.name.substr(8 + attribute.size());
+            const size_t end = ask.find_first_of(".(");
+            return end != std::string::npos && ask[end] == '.' ? ask.substr(0, end + 1) : std::string();
+        };
+        std::set<std::string> owners;
+        for (const Piece& p : file_.pieces)
+            if (const auto name = owner(p)) owners.insert(*name);
+        for (const std::string& name : owners) {
+            follow(attribute + name, [&](const Piece& p) -> std::optional<std::string> {
+                if (owner(p) != name) return std::nullopt;
+                const auto ask = rest(p, ("#pragma " + attribute + name).c_str());
+                return ask && ask->rfind("push", 0) == 0 && ask->size() > 4 ? "push," + ask->substr(4) : ask;
+            }, true);
+        }
         follow("clang optimize", [&](const Piece& p) { return unless(rest(p, "#pragma clang optimize"), "on"); });
         follow("optimize", [&](const Piece& p) -> std::optional<std::string> {
             const auto ask = rest(p, "#pragma optimize");

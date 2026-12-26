@@ -94,7 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v0.10.0
+      - uses: Revengesuzuki/rsMovedOnly@v0.11.0
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
@@ -122,6 +122,8 @@ Then we ran it on 5,829 more commits to look at files that it cannot read, and f
 For 0.9.0 we looked for such answers on purpose, with lines copied to other places. 0.8.0 took `static Registrar r(&foo);` for a declaration, so a second one got a yes. It did not see that a class lost its `Q_OBJECT` when another class of the change had one, that a `struct` left its `#pragma pack`, or that an `#include` went out of its `#ifdef`. On 4,269 commits from 34 projects 0.8.0 said yes 360 times, and eight of these are a no now. We read all eight, and each one changes more than places. In seven an `#include` stands under another `#if`, and in one a class got a `Q_OBJECT`.
 
 0.10.0 closes more ways to a wrong yes. We wrote them down as small examples, and none came from a real commit: `<windows.h>` copied without its `#ifdef`, `<string.h>` for a `"string.h"` of your own, `class X;` in another namespace, an `inline` function with a `static` variable that became `static`, a question about an include guard that is gone, and code that left a `#pragma GCC visibility`, `GCC optimize` or `float_control`. On 3,142 commits from 20 projects 0.9.0 and 0.10.0 give the same answers, so none of these examples was in them.
+
+0.11.0 looks into files that did not change. When a header gets another include guard, a line like `#ifdef OLD_H` in one of them has another answer from then on. On 9,419 commits from 71 projects, 0.10.0 and 0.11.0 differ in two: a yes became a no because of such a line, and a no about two headers with the same guard became a yes with a note. 0.10.0 also did not finish in a repository that has a file with many empty lines. That is fixed.
 
 Many no answers are right, because "no functional change" is often more than a move. To see how many are not, we read 100 random ones in each round. Between 1 and 16 were false alarms, 1 in the last round: the code had only changed its place, and the tool did not accept something around it. The rules changed after each round, and what was found is fixed. New projects brought new kinds each time, so expect some in yours. [docs/status.md](docs/status.md) has the numbers of each round.
 
