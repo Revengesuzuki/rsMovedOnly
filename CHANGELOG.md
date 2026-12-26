@@ -1,5 +1,29 @@
 # Changes
 
+## 0.16.0
+
+New:
+
+- A `#pragma pack` or another open pragma also counts when a header gets it from one that it includes itself. Under an `#if` in such a far header it is a note.
+- `.tcc` files are read.
+
+Fixed, these were a no:
+
+- An `#include` that came or went in a file without other changes, when code went from one file to another. For a new one the repository has to have the header.
+- A new `#include` of `<sys/stat.h>` and other headers of Unix, or of another header of a library that is in use.
+- `"x-endian.h"` for `<x/x-endian.h>` when the repository has neither.
+- A new `#include` of a header that a build step writes from an `x.h.in` or `x.h.cmake`.
+- A header with nothing but `#include` lines that goes away.
+- A second `#include` of `<string>` or of an unchanged header with an include guard.
+- `"./x.h"`, `"..\x.h"`, and `"SubPic/x.h"` for `subpic/x.h`.
+- A macro line in front of other code, when its macro ends with another macro whose text ends with `}` or `;`.
+- `#if A ... #else` for `#if !A`, and code behind the `#else` of `#if 0`.
+
+Fixed, these were wrong states:
+
+- `vstpshpack4.h` and other names with `pshpack` in them were taken for the `pshpack4.h` of Windows.
+- `#ifdef _AIX`, `#pragma pack(pop)`, `#else`, `#pragma pack()`, `#endif` did not end a `#pragma pack(1)`.
+
 ## 0.15.0
 
 New:
@@ -18,20 +42,5 @@ Fixed, these were a no:
 - `#ifdef A` inside of `#ifdef A`.
 - `#ifdef A` with nothing but an `#error` in its `#else`, in files that have an `#include` before it.
 - `#pragma pack(push, before)` was read as if `before` were the number.
-
-## 0.14.0
-
-New:
-
-- A function that leaves a `#pragma` line about it behind is a no: `omp declare simd`, `acc routine`, `weak f`, `alloc_text(PAGE, f)`, `INTERRUPT(f)` and others. The same for `managed`, `fenv_access`, `fp_contract` and `omp declare target`, which hold from their line on.
-- Macros that stand for a `#pragma`, like `PACK_BEGIN` for `__pragma(pack(push, 1))`, count like the lines themselves.
-
-Fixed, these were a no:
-
-- `"a" "b"` for `"ab"`.
-- `"../../src/x.h"` for `"../src/x.h"` in a file that went one directory down, when a build step writes the header.
-- `ui_x.h`, `moc_x.cpp` and `x.moc`, when the repository has the file that Qt writes them from.
-- Copies of `#pragma warning`, `#pragma GCC diagnostic` and `#pragma clang diagnostic` lines.
-- `BEGIN_C_DECLS` in front of a class, and an `#undef X` in front of a copied `#define X`.
 
 The release page has the notes of the versions before.
