@@ -7,6 +7,9 @@
 
 namespace rsmo {
 
-bool isStandardHeader(std::string_view name);  // C++ and C standard library, up to C++26
+bool isStandardHeader(std::string_view name);
+
+// A header that every Unix has, like <sys/stat.h>.
+bool isPosixHeader(std::string_view name);  // C++ and C standard library, up to C++26
 
 }  // namespace rsmo

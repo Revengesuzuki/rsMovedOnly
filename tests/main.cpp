@@ -50,18 +50,24 @@ rsmo::Report check(const Files& before, const Files& after, bool onlyC, const Fi
         for (auto* files : {&a, &b})
             for (rsmo::SourceFile& f : *files) f = rsmo::readSource(f.path, f.text, macros);
     for (auto* files : {&a, &b}) {
-        std::map<std::string, rsmo::Leaves> headers;
+        std::vector<std::string> paths;
+        std::map<std::string, std::string> texts;
         for (const Files* some : {&unchanged, files == &a ? &before : &after})
-            for (const auto& [path, text] : *some) headers[path] = rsmo::readSource(path, text, macros).leaves;
+            for (const auto& [path, text] : *some) {
+                paths.push_back(path);
+                texts[path] = text;
+            }
+        rsmo::OpenPragmas open(paths, texts, macros);
         for (rsmo::SourceFile& f : *files)
-            if (const auto includes = rsmo::leavingIncludes(f, headers); !includes.empty()) f = rsmo::readSource(f.path, f.text, macros, includes);
+            if (const auto includes = open.of(f); !includes.empty()) f = rsmo::readSource(f.path, f.text, macros, includes);
     }
     // Some unchanged files stand in the repository besides the files of the test, and one line is known from an unchanged file.
     rsmo::Repository repository;
     repository.files = [&](const std::string& name) {
         std::vector<std::string> found;
-        std::vector<std::string> all = {"present.h", "one/twin.h", "two/twin.h", "proto/new/x.proto", "proto/new/y.mojom", "qapi/dump.json", "forms/window.ui"};
-        for (const auto& [path, text] : after) all.push_back(path);
+        std::vector<std::string> all = {"present.h", "other.h", "one/twin.h", "two/twin.h", "proto/new/x.proto", "proto/new/y.mojom", "qapi/dump.json", "forms/window.ui"};
+        for (const Files* files : {&after, &unchanged})
+            for (const auto& [path, text] : *files) all.push_back(path);
         for (const std::string& path : all)
             if (rsmo::canMean(name, path)) found.push_back(path);
         return found;
@@ -70,6 +76,7 @@ rsmo::Report check(const Files& before, const Files& after, bool onlyC, const Fi
         if (directive == "#include <outside/unknown.h>") return std::nullopt;
         return directive == "#include <outside/known.h>" || directive == "@import Known;" || directive == "@import Known.Part;";
     };
+    repository.libraryBefore = [](const std::string& library) { return library == "library/"; };
     repository.hasCpp = [&] { return !onlyC; };
     repository.withWords = [&](const std::vector<std::string>& asked) -> std::optional<std::vector<rsmo::UnchangedFile>> {
         std::vector<rsmo::UnchangedFile> found;
@@ -103,7 +110,7 @@ rsmo::Report check(const Files& before, const Files& after, bool onlyC, const Fi
                     if (std::find(names.begin(), names.end(), d.name) != names.end()) all.push_back(std::move(d));
         return all;
     };
-    repository.text = [&](const std::string& path) { return after.count(path) ? after.at(path) : unchanged.at(path); };
+    repository.text = [&](const std::string& path) { return after.count(path) ? after.at(path) : unchanged.count(path) ? unchanged.at(path) : std::string(); };
     return rsmo::compare(a, b, repository);
 }
 

@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0.15.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 to 0.15.0 on 26 December, all in this private repository.
+Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0.16.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 to 0.16.0 on 26 December, all in this private repository.
 
 ## Done
 
@@ -48,10 +48,12 @@ Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0
 - `#pragma` lines about one function: `findNeighbours` in `src/pieces.cpp`
 - Macros that stand for a `#pragma`: `maybePragmas` and `readPragmaMacros` in `src/pieces.cpp`, `pragmaMacros` in `src/main.cpp`, `headersWithPragmas` in `src/git.cpp`. The files are read a second time with the macros
 - Strings in two parts: `joinStrings` in `src/pieces.cpp`. The same path from another directory: `samePlaceBefore`. Lines that only switch warnings: `switchesWarnings`. Both in `src/compare.cpp`
-- Headers that leave a pragma open: `followPragma` in `src/pieces.cpp` writes down what is open at the end of a file, `leavingIncludes` in `src/reach.cpp` finds the headers of each `#include`, and `readWithHeaders` in `src/main.cpp` reads the files again with them. `otherState` and `throughOthers` in `src/compare.cpp` print it
+- Headers that leave a pragma open: `followPragma` in `src/pieces.cpp` writes down what is open at the end of a file, `OpenPragmas` in `src/reach.cpp` finds the headers of each `#include` and the ones that they include, and `HeaderPragmas` in `src/main.cpp` reads the files again with them. It reads only headers on the way from a changed file to one that leaves something. `otherState`, `maybeFarAway` and `throughOthers` in `src/compare.cpp` print it
 - `init_seg`, `execution_character_set` and `options align`: the end of `findSettings`, with `madeAtStart`, `foreignText` and `hasLayout`, all in `src/pieces.cpp`
 - Spaces in a `#define`: `separates` and `directive` in `src/lexer.cpp`
-- Macro lines that are whole by their definition: `endWithCode` in `src/compare.cpp`, with `definitions` and `text` of `Repository`
+- Macro lines that are whole by their definition, also when it ends with another macro: `endOf` and `endWithCode` in `src/compare.cpp`, with `definitions` and `text` of `Repository`
+- Includes that came or went in files without other changes, new headers of a library that is in use, `isPosixHeader`, headers that a build step writes, umbrella headers that go away, and paths that nobody can look up: `softLeftovers`, `libraryOf`, `writtenByBuild`, `onlyIncluded`, `otherDirectoryBefore` and `otherFileBefore` in `src/compare.cpp`, with `libraryBefore` of `Repository`
+- `#if A ... #else` and `#if 0 ... #else`: `withElse` in `src/pieces.cpp`
 - `X_DEPRECATED_HEADER("...")`: `onlyForwards`. `static_assert(false, ...)`: `stopsBuild`. A directory with a new name whose headers are not there: `otherDirectoryBefore`. All in `src/compare.cpp`
 - `#ifdef A` inside of `#ifdef A`: `asksAgain` in `src/pieces.cpp`
 - Assembler in `.inc` files: `isAssembler` in `src/git.cpp`
@@ -60,9 +62,9 @@ Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0
 
 ## Next, in this order
 
-1. A header that gets an open pragma from a header that it includes itself. Now this is only a note for the side that has no state. Round 15 has such files in 26 of 607 projects.
-2. A macro line whose macro ends with another macro, like `#define A(x) B(x)` with a `B` that ends with `}`. `endWithCode` looks at one step only.
-3. Of the commits in round 15, 73 have a no with nothing else than an `#include` that no old file had, and 62 one with nothing else than an `#include` that is gone. Read them and see whether a note is enough for some.
+1. A header that is read between two others gets their state too: `#include "pack_on.h"`, `#include "types.h"`, `#include "pack_off.h"` in one source file. When a class leaves `types.h`, nobody sees that it was packed. First look how many projects do that.
+2. `#include "part.h"` that stands several times in a file, with another `#define` before each. When `part.h` gets a new name, the answer is a no because of the second line. Round 16 has one such commit.
+3. A file that goes to another `#include` of the same name, `extensions/wkt.hpp` to `domains/wkt.hpp`, when one of them has nothing but an `#include` of the other. Now this is a no.
 
 ## How to release
 
@@ -94,6 +96,7 @@ Which commits: the subject has "move only", "moveonly", "pure move" or "code mot
 | 7 | 2,600 | any | 2,600 | 513, now 564 | 2,055, now 2,009 | 32, now 27 | 1 |
 | 12 | 3,323 | any, only new projects | 3,310 | 1,225, now 1,236 | 2,066, now 2,062 | 32, now 25 | 1 |
 | 14 | 1,627 | any, projects of round 13 | 1,598 | 566, now 573 | 1,019, now 1,012 | 13 | 2 |
+| 16 | 5,934 | any, only new projects | 5,934 | 1,298, now 1,334 | 4,602, now 4,567 | 32 | 0 |
 
 The later numbers are after the rules changed. Rounds 1 to 6 were not counted again with later rules. The 273, the 190, the 173, the 175, the 298 and the 564 were checked the second way, no wrong yes. Before 0.7.0 the partial clones could not answer the question about outside includes, so two more commits that needed it were no there. One of them was tried again in a full clone and is a yes.
 
@@ -286,6 +289,33 @@ Round 15, on 26 December 2026. The rules for the choice are those of the [first 
 743 commits of these 34 projects change one of those files and another C or C++ file, at most 80 from one project. 0.14.0 and 0.15.0 give the same answers. The report names such a header in 20 of them, all a no before. In two it says that the other file may get the header through another one, and that is why the note exists. The first form called these a difference. It also did not see an `#include` that stands between a class and its semicolon.
 
 **The other three pragmas.** In the 607 projects, nine have an `init_seg`, seven an `options align`, and five an `execution_character_set`. None has a `bitfield_order` or a `scalar_storage_order`, one has a `ms_struct` and one a `vtordisp`, so these are not followed.
+
+## Headers of headers, and includes that are all the difference
+
+Round 16, on 26 December 2026, in full clones of 430 projects. GitHub search gave 2,137 projects as in round 15, 15 to 110 MB, and 430 of those up to 90 MB were drawn at random. The tests from `a_header_gets_an_open_pragma_from_another_header` to `includes_of_files_without_other_changes` in `tests/cases.cpp` failed with 0.15.0.
+
+**Open pragmas through other headers.** The newest commit of each project. 216 headers in 63 projects leave a pragma open or end one that they did not begin. In 35 projects another file gets that through a header that it includes, and in 18 a class or a function there has another state then. Most of these lines stand under an `#if` for one compiler. One header of a widely used library says `#pragma runtime_checks("c", off)` for Visual C++, and in two projects more than 20,000 functions, classes and variables get it. That is why a line under an `#if` in a header that the file does not name itself is a note, once for each header. The first form printed it for each class.
+
+- The survey found two old mistakes. `vstpshpack4.h` was taken for the `pshpack4.h` of Windows, so 44 classes and functions of a project with a file of this name had a wrong state. And a header that ends `pack(1)` with `pack(pop)` for AIX and `pack()` for others never ended it.
+- The note comes in 12 of the 5,934 commits below and in 4 of 1,353 more, which were picked from the 35 projects because they add a file and change another one. All have a no for other reasons. One of the 1,353 went from no to yes, because of an `#include`.
+- It costs one `git grep` for headers with such lines. The `#include` lines are read only when a header leaves something. 0.15.0 asked git for each side. All 5,934 commits took 5,208 seconds of computing with 0.15.0 and 4,178 with 0.16.0, with other work beside both.
+
+**Macros that end with a macro.** In 18 of the commits a macro line that stands before other code now is a note and was a difference before.
+
+**Includes.** Round 15 left 73 commits with nothing but a new `#include` in their list of differences, and 62 with one that is gone. Nobody kept their names, so this was read in the new projects. Two sets of commits: 5,934 that add a C or C++ file, change another one, add at least 20 lines and remove between 70 % and 130 % as many, at most 25 from one project, whatever their subject says. And 6,888 picked like in round 8, at most 30 from one project. With 0.15.0, 57 of the first set and 47 of the second have only includes among their differences. What they were:
+
+- The new line stands in a file without other changes. It got the header through another one before. Most of them.
+- The line is gone from a file without other changes, because somebody cleaned up on the way.
+- An outside header that no file had, from a library that the project uses all the time.
+- A name that the tool did not understand: `./x.h`, `..\x.h`, `SubPic/x.h` for `subpic/x.h`, `x.h` when the repository has `x.h.in`.
+- Another path of a header that is not in the repository.
+- A second `#include <utility>`.
+
+These are accepted now, all but the last with a note. What stays a no: the first header of a library, a header that is another file of the repository with the same name, another `#if` around the line, and commits where no code goes to another file and only includes change.
+
+- 36 of the 5,934 commits went from no to yes, none the other way. All were read with the second script. It left declarations, `using namespace` lines, a namespace around a new declaration, `extern "C"` around nothing and the end of a `#pragma region`. In the 36, one word or number of the new code got a letter or a digit more, 419 times. None got a yes.
+- 100 no answers of 0.16.0 were drawn. None is a false alarm. One has nothing but the first `#include` of a test library that the project did not use before.
+- A second script looked for no answers where the statements of both sides are the same, 249 of them. That found `.tcc` files, which nobody had read, and `#if A ... #else` for `#if !A`. One of the 100 had code behind `#if 0 ... #else`. Most others stand under another `#if` or have another order of statements in a function.
 
 ## Whole pull requests
 

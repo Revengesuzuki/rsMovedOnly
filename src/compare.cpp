@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <set>
@@ -894,16 +895,24 @@ private:
     static const Piece* leftBy(const std::vector<SourceFile>& files, const Piece& piece, const std::string& pragma) {
         const auto file = std::find_if(files.begin(), files.end(), [&](const SourceFile& f) { return f.path == piece.file; });
         const Piece* last = nullptr;
+        std::vector<const Piece*> outer;  // for each push
         if (file == files.end()) return nullptr;
         for (const Piece& p : file->pieces) {
             if (p.line >= piece.line) break;
             if (p.leaves.count(pragma)) last = &p;
-            if (p.kind == Kind::Directive && p.name.rfind("#pragma " + pragma, 0) == 0) last = nullptr;
+            if (p.kind != Kind::Directive || p.name.rfind("#pragma " + pragma, 0) != 0) continue;
+            if (p.name.find("pop") != std::string::npos && !outer.empty()) {
+                last = outer.back();
+                outer.pop_back();
+                continue;
+            }
+            if (p.name.find("push") != std::string::npos) outer.push_back(last);
+            last = nullptr;
         }
         return last;
     }
 
-    // Whether the file without the state can get the same header through another one. The tool looks only at the headers that a file names.
+    // Whether the file without the state can get the same header through another one. OpenPragmas is silent when a name can mean two files.
     bool throughOthers(const Piece& a, const Piece& b, const std::string& pragma, bool stateBefore) {
         const Piece* from = leftBy(stateBefore ? before_ : after_, stateBefore ? a : b, pragma);
         const SourceFile* other = find(stateBefore ? after_ : before_, stateBefore ? b.file : a.file);
@@ -930,12 +939,21 @@ private:
         return names;
     }
 
+    // The header that the state comes from, when the file does not name it itself and the state holds only under an #if. Or nothing.
+    static std::string maybeFarAway(const std::vector<SourceFile>& files, const Piece& p, const std::string& pragma, const std::optional<std::string>& value) {
+        const Piece* from = value && value->find(" under '") != std::string::npos ? leftBy(files, p, pragma) : nullptr;
+        const std::vector<std::string> names = from ? includeNames(*from) : std::vector<std::string>();
+        return names.empty() || canMean(names.back(), from->leaves.at(pragma).from) ? std::string() : from->leaves.at(pragma).from;
+    }
+
     // State of a pragma at a piece, for people.
     static std::string stateAt(const std::vector<SourceFile>& files, const Piece& p, const std::string& pragma, const std::optional<std::string>& value) {
         if (!value) return "no #pragma " + pragma;
         const Piece* from = leftBy(files, p, pragma);
         const std::vector<std::string> names = from ? includeNames(*from) : std::vector<std::string>();
-        return "#pragma " + pragma + " " + *value + (names.empty() ? "" : " from " + names.back());
+        if (names.empty()) return "#pragma " + pragma + " " + *value;
+        const std::string header = from->leaves.at(pragma).from;
+        return "#pragma " + pragma + " " + *value + " from " + (canMean(names.back(), header) ? "" : header + " through ") + names.back();
     }
 
     void otherState(const Ref& a, const Ref& b, const std::string& pragma, const std::optional<std::string>& was, const std::optional<std::string>& now, std::set<std::string>* said = nullptr) {
@@ -947,8 +965,12 @@ private:
         std::string what = " stands under " + stateAt(after_, *b.piece, pragma, brief(now)) + ", was under " + stateAt(before_, *a.piece, pragma, brief(was));
         if (said && !said->insert(a.piece->file + "\n" + b.piece->file + "\n" + what).second) return;
         const bool maybeSame = was.has_value() != now.has_value() && throughOthers(*a.piece, *b.piece, pragma, was.has_value());
+        std::string header = maybeFarAway(before_, *a.piece, pragma, was);
+        if (header.empty()) header = maybeFarAway(after_, *b.piece, pragma, now);
+        const bool far = !header.empty();
+        if (!maybeSame && far && !saidFar_.insert(pragma + "\n" + header).second) return;  // half of the files may have it
         if (maybeSame) what += ". " + (now ? a.piece->file : b.piece->file) + " can get that header through another one, and then it is the same";
-        (maybeSame ? out_.notes : out_.differences).push_back({label(*b.piece) + what, placeOf(a), placeOf(b), {}});
+        (maybeSame || far ? out_.notes : out_.differences).push_back({label(*b.piece) + what, placeOf(a), placeOf(b), {}});
     }
 
     // #pragma pack around a class is part of its layout.
@@ -1739,24 +1761,63 @@ private:
         for (auto& [macro, finding] : found) (whole.count(macro) ? out_.notes : out_.differences).push_back(std::move(finding));
     }
 
-    // The macros of these whose text ends with } or ; in each place that defines them.
+    // How the text of a #define line ends: "" for } and ;, the name of a macro for   ... NAME(x)   or   ... NAME,   and "?" for anything else.
+    static std::string endOf(const std::string& define) {
+        std::vector<std::string> words;
+        for (const Token& token : lexDirective(define).tokens) words.push_back(token.text());
+        size_t body = 3;  // # define NAME
+        std::set<std::string> parameters;
+        if (const size_t open = define.find_first_of(" (", 8); open != std::string::npos && define[open] == '(')
+            for (; body < words.size() && words[body - 1] != ")"; ++body) parameters.insert(words[body]);
+        if (words.size() <= body) return "?";
+        size_t last = words.size() - 1;
+        if (words[last] == "}" || words[last] == ";") return {};
+        if (words[last] == ")") {
+            for (int depth = 0; last > body; --last) {
+                depth += words[last] == ")" ? 1 : words[last] == "(" ? -1 : 0;
+                if (depth == 0) break;
+            }
+            if (last == body) return "?";
+            --last;
+        }
+        const bool name = isWord(words[last]) && !parameters.count(words[last]) && (last == body || words[last - 1].back() != '#');
+        return name ? words[last] : "?";
+    }
+
+    // The macros of these whose text ends with } or ; in each place that defines them, or with another macro of this kind.
     std::vector<std::string> endWithCode(const std::set<std::string>& names) const {
         if (names.empty() || !repository_.definitions || !repository_.text) return {};
-        std::map<std::string, bool> ends;
-        std::set<std::string> read;
-        for (const Definition& d : repository_.definitions({names.begin(), names.end()})) {
-            if (d.undefines || !read.insert(d.path).second) continue;
-            const SourceFile* changed = find(after_, d.path);
-            for (const Token& token : lex(changed ? changed->text : repository_.text(d.path)).tokens) {
-                const std::string& line = token.text();
-                if (line.rfind("#define ", 0) != 0) continue;
-                const std::string name = line.substr(8, line.find_first_of(" (", 8) - 8);
-                if (names.count(name)) ends.try_emplace(name, true).first->second &= line.back() == '}' || line.back() == ';';
+        std::map<std::string, std::set<std::string>> ends;
+        std::map<std::string, std::vector<std::string>> defines;  // path -> its #define lines
+        std::set<std::string> next = names;
+        for (int step = 0; step < 8 && !next.empty(); ++step) {
+            for (const std::string& name : next) ends[name];
+            std::set<std::string> files;
+            for (const Definition& d : repository_.definitions({next.begin(), next.end()}))
+                if (!d.undefines) files.insert(d.path);
+            std::set<std::string> more;
+            for (const std::string& path : files) {
+                const auto [lines, fresh] = defines.try_emplace(path);
+                const SourceFile* changed = fresh ? find(after_, path) : nullptr;
+                if (fresh)
+                    for (const Token& token : lex(changed ? changed->text : repository_.text(path)).tokens)
+                        if (token.text().rfind("#define ", 0) == 0) lines->second.push_back(token.text());
+                for (const std::string& line : lines->second) {
+                    const std::string name = line.substr(8, line.find_first_of(" (", 8) - 8);
+                    if (!next.count(name)) continue;
+                    const std::string end = endOf(line);
+                    ends[name].insert(end);
+                    if (!end.empty() && end != "?" && !ends.count(end)) more.insert(end);
+                }
             }
+            next = std::move(more);
         }
         std::vector<std::string> all;
-        for (const auto& [name, yes] : ends)
-            if (yes) all.push_back(name);
+        const std::function<bool(const std::string&, int)> whole = [&](const std::string& name, int deep) {
+            const auto it = ends.find(name);
+            return deep < 8 && it != ends.end() && !it->second.empty() && std::all_of(it->second.begin(), it->second.end(), [&](const std::string& end) { return end.empty() || whole(end, deep + 1); });
+        };
+        std::copy_if(names.begin(), names.end(), std::back_inserter(all), [&](const std::string& name) { return whole(name, 0); });
         return all;
     }
 
@@ -1813,6 +1874,11 @@ private:
                     out_.notes.push_back({label(*ref.piece) + " stands there more than once. The header has an include guard", {}, placeOf(ref), {}});
                     return;
                 }
+                if (const std::string name = includeName(ref.piece->name); isNew && isStandardHeader(name) && (ref.piece->name.back() == '>' || filesNamed(ref.piece->file, name).empty())) {
+                    ref.partner = kExplained;
+                    out_.adjusted.push_back({label(*ref.piece) + " stands there more than once, which means nothing for a header of the language", {}, placeOf(ref), {}});
+                    return;
+                }
                 if (isNew && !ref.piece->leaves.empty() && gotCode.count(ref.piece->file)) {  // each class and function is compared with what this header does to it
                     ref.partner = kExplained;
                     out_.adjusted.push_back({label(*ref.piece) + " stands there once more, and it only switches a pragma", {}, placeOf(ref), {}});
@@ -1829,6 +1895,7 @@ private:
             (isNew ? x.newAt : x.oldAt) = placeOf(ref);
             out_.adjusted.push_back(std::move(x));
         };
+        std::string why;
         for (Ref& r : new_.refs) {
             if (r.partner != -1) continue;
             const Piece& p = *r.piece;
@@ -1836,9 +1903,10 @@ private:
                 if (const Ref* same = samePlaceBefore(p, sources[p.file])) {
                     r.partner = kExplained;
                     out_.adjusted.push_back({label(p) + " is " + label(*same->piece) + " from another directory", placeOf(*same), placeOf(r), {}});
-                } else if (const Ref* outside = otherDirectoryBefore(p, sources[p.file])) {
+                } else if (const Ref* outside = otherDirectoryBefore(p, sources[p.file], &why)) {
                     r.partner = kExplained;
-                    out_.notes.push_back({label(p) + " was " + label(*outside->piece) + ". Neither is in the repository, but the directory changed as in other #include lines", placeOf(*outside), placeOf(r), {}});
+                    if (Ref& was = old_.refs[static_cast<size_t>(outside - old_.refs.data())]; was.partner == -1 && was.piece->file == p.file) was.partner = kExplained;
+                    out_.notes.push_back({label(p) + " was " + label(*outside->piece) + ". Neither is in the repository, " + (why[0] == 't' ? "but " : "and ") + why, placeOf(*outside), placeOf(r), {}});
                 } else if (const Ref* other = otherHeaderBefore(p, sources[p.file])) {
                     out_.differences.push_back({label(p) + " is another file than " + label(*other->piece), placeOf(*other), placeOf(r), {}});
                     r.partner = kExplained;
@@ -1847,6 +1915,9 @@ private:
                     (knownInclude(p) || !filesNamed(p.file, includeName(p.name)).empty() ? out_.notes : out_.differences).push_back({label(p) + " " + stands(p, *only->piece), placeOf(*only), placeOf(r), {}});
                 } else if (oldSoft.count(tokenKey(p)) || knownInclude(p)) {
                     accept(r, true);
+                } else if (Ref* twin = otherFileBefore(p)) {
+                    out_.differences.push_back({label(p) + " is another file than " + label(*twin->piece), placeOf(*twin), placeOf(r), {}});
+                    r.partner = twin->partner = kExplained;
                 } else if (gotCode.count(p.file) && readsNdebug(p)) {
                     r.partner = kExplained;
                     out_.notes.push_back({label(p) + " is new here, assert depends on NDEBUG", {}, placeOf(r), {}});
@@ -1854,8 +1925,16 @@ private:
                     r.partner = kExplained;
                     out_.notes.push_back({label(p) + " was " + label(*was) + ". Neither is in the repository, so a tool may write it", {was->file, was->line}, placeOf(r), {}});
                 } else if (concerned(p.file)) {
-                    std::optional<bool> known = !filesNamed(p.file, includeName(p.name)).empty() || namesNewFile(includeName(p.name));
+                    std::optional<bool> known = !filesNamed(p.file, includeName(p.name)).empty() || namesNewFile(includeName(p.name)) || writtenByBuild(includeName(p.name));
                     if (!*known && repository_.includedBefore) known = repository_.includedBefore(p.name);
+                    if (known && !*known && newCrowd.at(crowdKey(p)) == 1) {
+                        const std::string library = libraryOf(includeName(p.name));
+                        const bool system = isPosixHeader(includeName(p.name));
+                        if (!system && (library.empty() || !repository_.libraryBefore || !repository_.libraryBefore(library))) continue;
+                        r.partner = kExplained;
+                        out_.notes.push_back({label(p) + " was in none of the old files, " + (system ? "it is a header of the system" : "but other headers of " + (library == "Q" ? "Qt" : library) + " were. What it brings is not checked"), {}, placeOf(r), {}});
+                        continue;
+                    }
                     if (known && (!*known || newCrowd.at(crowdKey(p)) > 1)) continue;
                     r.partner = kExplained;
                     if (known) {
@@ -1864,6 +1943,9 @@ private:
                         ++out_.notLookedUp;
                         out_.differences.push_back({label(p) + " was in none of the old files, and a partial clone cannot tell whether unchanged files use it", {}, placeOf(r), {}});
                     }
+                } else if (!gaveCode.empty() && newCrowd.at(crowdKey(p)) == 1 && !filesNamed(p.file, includeName(p.name)).empty()) {
+                    r.partner = kExplained;
+                    out_.notes.push_back({label(p) + " is new in " + p.file + ", where no code came or went. What it brings is not checked", {}, placeOf(r), {}});
                 }
                 continue;
             }
@@ -1922,6 +2004,7 @@ private:
                 (isNew ? x.newAt : x.oldAt) = placeOf(r);
                 out_.adjusted.push_back(std::move(x));
             }
+        std::set<std::string> emptied;
         for (Ref& r : old_.refs) {
             if (r.partner != -1) continue;
             const Piece& p = *r.piece;
@@ -1929,9 +2012,12 @@ private:
             if (p.kind == Kind::Include) {
                 if (lostCode.count(p.file) || newSoft.count(tokenKey(p)) || knownInclude(p)) {
                     accept(r, false);
-                } else if (find(after_, p.file) && (concerned(p.file) || includesOneOf(after_, p.file, fresh))) {
+                } else if (find(after_, p.file) && (!gaveCode.empty() || concerned(p.file) || includesOneOf(after_, p.file, fresh))) {
                     r.partner = kExplained;
                     out_.notes.push_back({label(p) + " is gone, what it brought is not checked", placeOf(r), {}, {}});
+                } else if (onlyIncluded(p.file)) {
+                    r.partner = kExplained;
+                    if (emptied.insert(p.file).second) out_.notes.push_back({p.file + " is gone. It had nothing but includes", placeOf(r), {}, {}});
                 }
             }
             if (gaveCode.count(p.file) && unusedName(p)) accept(r, false);
@@ -2163,6 +2249,24 @@ private:
         return std::any_of(after_.begin(), after_.end(), [&](const SourceFile& f) { return pathEndsWith(f.path, last) && !find(before_, f.path); });
     }
 
+    // config.h, when the repository has a config.h.in.
+    bool writtenByBuild(const std::string& name) const {
+        return !name.empty() && repository_.files && std::any_of(std::begin(kTemplates), std::end(kTemplates), [&](const char* end) { return !repository_.files(name + end).empty(); });
+    }
+
+    // A header with nothing but includes says nothing when nobody has it any more. A source file like that was compiled.
+    bool onlyIncluded(const std::string& path) const {
+        const SourceFile* was = isMainFile(path) || find(after_, path) ? nullptr : find(before_, path);
+        return was && was->error.empty() && std::all_of(was->pieces.begin(), was->pieces.end(), [](const Piece& p) { return p.kind == Kind::Include || p.name == "#pragma once"; });
+    }
+
+    // <boost/a.hpp> is of   boost/,   <QString> of   Q   and "x.h" of nothing.
+    static std::string libraryOf(const std::string& name) {
+        const size_t slash = name.find('/');
+        if (slash != std::string::npos) return slash == 0 || name[0] == '.' ? std::string() : name.substr(0, slash + 1);
+        return name.size() > 1 && name[0] == 'Q' && std::isupper(static_cast<unsigned char>(name[1])) ? "Q" : std::string();
+    }
+
     // Does this file include one of these files, on this side?
     bool includesOneOf(const std::vector<SourceFile>& side, const std::string& file, const std::unordered_set<std::string>& targets) const {
         const SourceFile* was = find(side, file);
@@ -2183,11 +2287,13 @@ private:
         return files.size() == 1 ? files[0] : std::string();
     }
 
-    // Whether an include names a header of the change that has a guard.
+    // Whether each header that an include can mean has a guard.
     bool readOnce(const Piece& p) const {
         const std::vector<std::string> files = filesNamed(p.file, includeName(p.name));
-        const SourceFile* header = files.size() == 1 ? find(after_, files[0]) : nullptr;
-        return header && header->guarded;
+        return !files.empty() && files.size() < 10 && std::all_of(files.begin(), files.end(), [&](const std::string& path) {
+            if (const SourceFile* header = find(after_, path)) return header->guarded;
+            return repository_.text && readSource(path, repository_.text(path)).guarded;
+        });
     }
 
     // The files of the new side that an include in this file can mean. A file next to it wins.
@@ -2238,17 +2344,28 @@ private:
     }
 
     // <asm/arch/x.h> became <mach/x.h>, and nobody has either of them. Another line shows that asm/arch/ is mach/ now, with a header that is there.
-    const Ref* otherDirectoryBefore(const Piece& p, const std::unordered_set<std::string>& from) const {
+    // Or one path is the end of the other, "x-endian.h" for <x/x-endian.h>.
+    const Ref* otherDirectoryBefore(const Piece& p, const std::unordered_set<std::string>& from, std::string* why) const {
         const std::string name = includeName(p.name);
-        if (name.find('/') == std::string::npos || !filesNamed(p.file, name).empty()) return nullptr;
+        const auto outside = [&](const Ref& r) {
+            const std::string old = includeName(r.piece->name);
+            return filesNamed(r.piece->file, old).empty() && std::none_of(before_.begin(), before_.end(), [&](const SourceFile& f) { return canMean(old, f.path); });
+        };
+        if (name.empty() || !filesNamed(p.file, name).empty()) return nullptr;
         for (const Ref& r : old_.refs) {
             const std::string old = r.piece->kind == Kind::Include ? includeName(r.piece->name) : std::string();
-            if (old.empty() || old == name || r.piece->name.back() != p.name.back() || r.piece->condition != p.condition || (r.piece->file != p.file && !from.count(r.piece->file))) continue;
+            if (old.empty() || old == name || r.piece->condition != p.condition || (r.piece->file != p.file && !from.count(r.piece->file))) continue;
+            if (name.ends_with("/" + old) || old.ends_with("/" + name)) {
+                if (isStandardHeader(name) || isStandardHeader(old) || isPosixHeader(name) || isPosixHeader(old) || !outside(r)) continue;
+                *why = "one path is the end of the other";
+                return &r;
+            }
             size_t same = 0;  // from the end
             for (size_t i = 0; i < std::min(old.size(), name.size()) && old[old.size() - 1 - i] == name[name.size() - 1 - i]; ++i)
                 if (old[old.size() - 1 - i] == '/') same = i;
             if (same == 0 || same + 1 >= old.size() || same + 1 >= name.size()) continue;
-            if (!filesNamed(r.piece->file, old).empty() || std::any_of(before_.begin(), before_.end(), [&](const SourceFile& f) { return canMean(old, f.path); })) continue;
+            if (!outside(r)) continue;
+            *why = "the directory changed as in other #include lines";
             if (becameDirectory(old.substr(0, old.size() - same), name.substr(0, name.size() - same))) return &r;
         }
         return nullptr;
@@ -2264,6 +2381,22 @@ private:
             const std::string old = was + name.substr(now.size());
             return gone.count(old) && !there.count(old) && !filesNamed({}, name).empty();
         });
+    }
+
+    // "a/x.h" became "b/x.h" in a file, and the repository has both.
+    Ref* otherFileBefore(const Piece& p) {
+        const std::string name = includeName(p.name);
+        std::vector<std::string> now;
+        for (Ref& r : old_.refs) {
+            if (r.partner != -1 || r.piece->kind != Kind::Include || r.piece->file != p.file) continue;
+            const std::string old = includeName(r.piece->name);
+            if (old.empty() || old == name || old.substr(old.rfind('/') + 1) != name.substr(name.rfind('/') + 1)) continue;
+            if (now.empty()) now = filesNamed(p.file, name);
+            const std::vector<std::string> was = filesNamed(p.file, old);
+            if (now.empty() || was.empty()) continue;
+            if (std::none_of(was.begin(), was.end(), [&](const std::string& path) { return std::find(now.begin(), now.end(), path) != now.end(); })) return &r;
+        }
+        return nullptr;
     }
 
     // The same for code that went to another file: <string.h> there, and "string.h" in the file it came from.
@@ -3046,6 +3179,7 @@ private:
 
     const std::vector<SourceFile>& before_;
     const std::vector<SourceFile>& after_;
+    std::set<std::string> saidFar_;  // headers of headers that have a note about a state
     std::map<std::pair<std::string, bool>, std::vector<char>> readersOf_;  // #include line that leaves a pragma open, and whether it is an old one -> files
     const Repository& repository_;
     Side old_, new_;
@@ -3066,7 +3200,7 @@ private:
 
 bool canMean(const std::string& name, const std::string& path) {
     std::string_view tail = name;
-    while (tail.starts_with("../")) tail.remove_prefix(3);
+    while (tail.starts_with("../") || tail.starts_with("./")) tail.remove_prefix(tail.find('/') + 1);
     return pathEndsWith(path, tail) || (path.find('/') != std::string::npos && pathEndsWith(tail, path));
 }
 

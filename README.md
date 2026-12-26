@@ -94,14 +94,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v0.15.0
+      - uses: Revengesuzuki/rsMovedOnly@v0.16.0
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
 
 ## What a yes does not say
 
-Names can mean something else in another file, and global variables may be initialized in another order. The tool does not compile anything. It follows `#include` lines only to see which files get a macro.
+Names can mean something else in another file, and global variables may be initialized in another order. The tool does not compile anything. It follows `#include` lines only to see which files get a macro or an open `#pragma`.
 
 Files in other languages are listed, not checked. A yes says nothing about your `CMakeLists.txt`. MATLAB and others use `.m` too, so such a file counts as Objective-C only when it has a line like `#import` or `@implementation`. An `.inc` file that looks like assembler is listed too.
 
@@ -109,13 +109,13 @@ Some differences are ignored that can matter in rare code: spaces between tokens
 
 ## How it was tried
 
-The tests take a clean move and spoil it in one spot at a time: a letter, a digit, an operator, a space in a string, a line removed or added. None of the 1,193 spoiled versions gets a yes. The tests also put a second copy of a line in another place, 1,115 times, and change something behind a character that the reader may not know, 4,968 times. None of these gets a yes either.
+The tests take a clean move and spoil it in one spot at a time: a letter, a digit, an operator, a space in a string, a line removed or added. None of the 1,190 spoiled versions gets a yes. The tests also put a second copy of a line in another place, 1,115 times, and change something behind a character that the reader may not know, 4,968 times. None of these gets a yes either.
 
-The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were nine rounds with different commits, 12,810 of them with C or C++ in them, and 3,604 got a yes. Most commits of the last three rounds split or move a file and do not claim that nothing else changed. 2,373 of these 7,508 got a yes.
+The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were ten rounds with different commits, 18,744 of them with C or C++ in them, and 4,938 got a yes. Most commits of the last four rounds split or move a file and do not claim that nothing else changed. 3,707 of these 13,442 got a yes.
 
 It ran on whole pull requests too, 542 in one round and 790 in another, with 2 to 30 commits each, whose title or commits speak of a move or a split. 114 got a yes. We read 199 of the no answers, drawn at random, and found no false alarm. Then we grouped all of them by kind, and that found ten that only moved code. They are among the 114 now. One of the ten moves 31,344 functions, macros and other pieces.
 
-To look for a wrong yes, a second script compares statements instead of pieces, and we read what it leaves over. It found none. In three of the rounds we also changed one word at a time in code that had a yes, 4,998 times. Fifteen of these got a yes again: six were the name of an Objective-C category, where the tool accepts another name, six stood under `#if 0`, two were a directory in an `#include`, and one was the parameter name of a template that is only declared.
+To look for a wrong yes, a second script compares statements instead of pieces, and we read what it leaves over. It found none. In four of the rounds we also changed one word at a time in code that had a yes, 5,417 times. Fifteen of these got a yes again: six were the name of an Objective-C category, where the tool accepts another name, six stood under `#if 0`, two were a directory in an `#include`, and one was the parameter name of a template that is only declared.
 
 Then we ran it on 5,829 more commits to look at files that it cannot read, and found eight wrong yes answers of version 0.7.0. In five, a file had a character that C++ does not use, the tool stopped there, and the change came later in the file. In three, a line like `REGISTER(foo);` came a second time and was taken for a declaration. 0.8.0 says no to all eight.
 
@@ -125,8 +125,9 @@ Since then each version looks for more ways to a wrong yes. Most were found by t
 - 0.11.0: a header gets another include guard, and an unchanged file still has `#ifdef OLD_H` in it. On 9,419 commits from 71 projects, one yes became a no because of such a line.
 - 0.12.0 and 0.13.0: a macro goes to another header, or code with `#ifdef X` goes to a file that does not get `X`. No compiler says a word about it. The tool follows the `#include` lines of the whole repository and names such files under "Look at these yourself". In one commit that 0.11.0 gave a yes, the code under an `#ifndef` in an unchanged file was no longer compiled.
 - 0.14.0 and 0.15.0: a function leaves a `#pragma` line about it behind, or a header with `#pragma pack(push, 1)` in it. We looked at the newest commit of 607 projects, and in 34 of them a class or a function depends on a header like that. On 743 commits that touch such files no answer changed.
+- 0.16.0: the same when the header only includes another one that has the `#pragma`. In 430 projects, 35 have such headers. On 7,287 commits the report names one in 16, all with a no for other reasons.
 
-Many no answers are right, because "no functional change" is often more than a move. To see how many are not, we read 100 random ones in each round. Between 1 and 16 of them were false alarms: the code had only changed its place, and the tool did not accept something around it. The rules changed after each round, and what was found is fixed. New projects brought new kinds each time, so expect some in yours. [docs/status.md](docs/status.md) has the numbers of each round.
+Many no answers are right, because "no functional change" is often more than a move. To see how many are not, we read 100 random ones in each round. Up to 16 of them were false alarms: the code had only changed its place, and the tool did not accept something around it. The rules changed after each round, and what was found is fixed. New projects brought new kinds each time, so expect some in yours. [docs/status.md](docs/status.md) has the numbers of each round.
 
 ## License
 

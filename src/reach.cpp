@@ -69,7 +69,7 @@ FileLines linesOf(const std::string& path, const std::string& text) {
 }
 
 std::string templateOf(const std::string& path) {
-    for (const std::string end : {".cmake.in", ".in", ".cmake", ".meson"}) {
+    for (const std::string end : kTemplates) {
         if (!path.ends_with(end)) continue;
         const std::string written = path.substr(0, path.size() - end.size());
         const std::string last = written.substr(std::min(written.rfind('.'), written.size()));
@@ -122,28 +122,45 @@ std::string includeName(const std::string& directive) {
     const size_t a = directive.find(' ') + 1;  // after "#include " or "#import "
     if (directive.size() < a + 3 || (directive[a] != '<' && directive[a] != '"')) return {};
     const size_t b = directive.find(directive[a] == '<' ? '>' : '"', a + 1);
-    return b == directive.size() - 1 ? directive.substr(a + 1, b - a - 1) : std::string();
+    if (b != directive.size() - 1) return {};
+    std::string name = directive.substr(a + 1, b - a - 1);
+    std::replace(name.begin(), name.end(), '\\', '/');  // Visual C++ takes both
+    return name;
 }
 
-LeavingIncludes leavingIncludes(const SourceFile& file, const std::map<std::string, Leaves>& headers) {
+OpenPragmas::OpenPragmas(const std::vector<std::string>& paths, std::map<std::string, std::string> texts, PragmaMacros macros) : texts_(std::move(texts)), macros_(std::move(macros)) {
+    if (!texts_.empty())
+        for (const std::string& path : paths) named_[lastPart(path)].push_back(path);
+}
+
+const Leaves& OpenPragmas::leftBy(const std::string& path) {
+    const auto [it, fresh] = known_.try_emplace(path);  // empty for now, for headers that include each other
+    const auto text = texts_.find(path);
+    if (!fresh || text == texts_.end()) return it->second;
+    SourceFile file = readSource(path, text->second, macros_);
+    if (const LeavingIncludes includes = of(file); !includes.empty()) file = readSource(path, text->second, macros_, includes);
+    return it->second = std::move(file.leaves);
+}
+
+LeavingIncludes OpenPragmas::of(const SourceFile& file) {
     LeavingIncludes found;
-    if (std::all_of(headers.begin(), headers.end(), [](const auto& header) { return header.second.empty(); })) return found;
+    if (texts_.empty()) return found;
+    const auto same = [](const Leaves& a, const Leaves& b) {
+        return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const auto& x, const auto& y) { return x.first == y.first && x.second.steps == y.second.steps; });
+    };
     const std::string directory = file.path.substr(0, file.path.rfind('/') + 1);
     for (const std::string& line : includeLines(file)) {
         const std::string name = includeName(line);
-        if (name.empty()) continue;
-        const Leaves* leaves = nullptr;
-        bool same = true;
-        if (const auto beside = headers.find(plainPath(directory + name)); line.back() == '"' && beside != headers.end()) {
-            leaves = &beside->second;
-        } else {
-            for (const auto& [path, left] : headers) {
-                if (!canMean(name, path)) continue;
-                same = same && (!leaves || *leaves == left);
-                leaves = &left;
-            }
-        }
-        if (leaves && same && !leaves->empty()) found[line] = *leaves;
+        const auto some = named_.find(lastPart(name));
+        if (name.empty() || some == named_.end()) continue;
+        std::vector<std::string> meant;
+        for (const std::string& path : some->second)
+            if (canMean(name, path)) meant.push_back(path);
+        const std::string beside = plainPath(directory + name);
+        if (line.back() == '"' && std::find(some->second.begin(), some->second.end(), beside) != some->second.end()) meant = {beside};
+        if (meant.empty() || std::none_of(meant.begin(), meant.end(), [&](const std::string& path) { return texts_.count(path) > 0; })) continue;
+        const Leaves& first = leftBy(meant[0]);
+        if (!first.empty() && std::all_of(meant.begin(), meant.end(), [&](const std::string& path) { return same(first, leftBy(path)); })) found[line] = first;
     }
     return found;
 }
@@ -185,6 +202,23 @@ std::vector<char> IncludeGraph::reading(const std::set<std::string>& paths, bool
         next.pop_back();
         for (const Reader& reader : readers_[i])
             if ((reader.sure || !sure) && !std::exchange(found[reader.file], 1)) next.push_back(reader.file);
+    }
+    return found;
+}
+
+std::vector<char> IncludeGraph::readBy(const std::set<std::string>& paths) const {
+    std::vector<std::vector<size_t>> reads(files_.size());
+    for (size_t i = 0; i < files_.size(); ++i)
+        for (const Reader& reader : readers_[i]) reads[reader.file].push_back(i);
+    std::vector<char> found(files_.size(), 0);
+    std::vector<size_t> next;
+    for (const std::string& path : paths)
+        if (const auto it = index_.find(path); it != index_.end() && !std::exchange(found[it->second], 1)) next.push_back(it->second);
+    while (!next.empty()) {
+        const size_t i = next.back();
+        next.pop_back();
+        for (const size_t k : reads[i])
+            if (!std::exchange(found[k], 1)) next.push_back(k);
     }
     return found;
 }

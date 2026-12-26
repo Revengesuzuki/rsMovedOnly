@@ -85,6 +85,9 @@ struct Repository {
     std::function<bool(const std::string& a, const std::string& b)> maybeSame;
     // Whether some file of the old side has this #include line, for example "#include <a/b.h>" or "@import A;". Nothing when nobody can tell.
     std::function<std::optional<bool>(const std::string& directive)> includedBefore;
+    // Whether some file of the old side includes a header whose name starts with this, "boost/" for example, and the repository does
+    // not have that header. "Q" stands for <QString> and the like. False when nobody can tell.
+    std::function<bool(const std::string& library)> libraryBefore;
     // Whether either side has a C++ source file. Without one, extern "C" means nothing.
     std::function<bool()> hasCpp;
     // The unchanged files that have one of these words. Nothing when nobody can tell.

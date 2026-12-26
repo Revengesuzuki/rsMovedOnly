@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <functional>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -58,8 +60,12 @@ std::optional<std::vector<TextFile>> filesWithWords(const std::string& repo, con
 // The headers of a commit with _Pragma or __pragma in them. Nothing in a partial clone.
 std::vector<TextFile> headersWithPragmas(const std::string& repo, const std::string& commit);
 
-// Those of these files of a commit that have a #pragma with a state in them, like pack. Nothing in a partial clone.
-std::vector<TextFile> withStatePragmas(const std::string& repo, const std::string& commit, const std::vector<std::string>& paths);
+// The headers of a commit that have a #pragma with a state in them, like pack, and other files with one of these names.
+// Not the ones to skip. Nothing in a partial clone.
+std::vector<TextFile> withStatePragmas(const std::string& repo, const std::string& commit, const std::unordered_set<std::string>& names, const std::set<std::string>& skip);
+
+// These files of a commit, read in one go.
+std::vector<TextFile> readFiles(const std::string& repo, const std::string& commit, const std::vector<std::string>& paths);
 
 // The #include and #if lines of all C and C++ files of a commit. Nothing in a partial clone.
 std::optional<std::vector<FileLines>> directivesOf(const std::string& repo, const std::string& commit);
@@ -73,9 +79,11 @@ public:
     // near: changed files. In a partial clone only the files next to them are read, because git would download all others.
     Includes(std::string repo, std::string commit, std::vector<std::string> near);
     std::optional<bool> has(const std::string& directive);  // nothing when a partial clone has it in none of the files it could read
+    std::vector<std::string> ofLibrary(const std::string& library);  // the names that start with it, see libraryBefore in compare.h
     int filesRead() const { return static_cast<int>(read_); }
 
 private:
+    void readAll();
     void sortFiles();
     bool readMore(size_t most);
 

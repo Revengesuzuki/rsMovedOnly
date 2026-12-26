@@ -55,7 +55,11 @@ struct Scope {
 
 // What a header leaves behind for the file that includes it: the name of a pragma -> push, pop or values, in their order.
 // #pragma pack(push, 1) without its pop gives   pack -> push, 1.
-using Leaves = std::map<std::string, std::vector<std::string>>;
+struct Left {
+    std::vector<std::string> steps;
+    std::string from;  // the header with the last of these lines
+};
+using Leaves = std::map<std::string, Left>;
 
 struct Piece {
     Kind kind = Kind::Other;
