@@ -9,7 +9,7 @@ These differences are accepted, and the answer lists each of them:
 |---|---|
 | `static`, `inline`, `extern` in front of a function or variable outside a class, `G_GNUC_INTERNAL`, `DECLSPEC_HIDDEN` or `Q_DECL_HIDDEN` at a function | everything else is equal |
 | `Class::` in front of the name, or the same path spelled as a namespace block | the full path is equal |
-| A declaration added or removed | the function is on both sides, with the same types, defaults, `virtual`, `noexcept`, access label and macros. It stands under the same `#if`, or the function itself is defined under the same `#if` on both sides. A new declaration outside a class may leave parameter names out, and one that goes away may have had any names. `REGISTER(foo);` and `Registrar r(foo);` look like declarations too, but they may run code. Without the function itself on both sides, another copy of such a line, or one copy less, is a no |
+| A declaration added or removed | the function is on both sides, with the same types, defaults, `virtual`, `noexcept`, access label and macros. It stands under the same `#if`, or the function itself is defined under the same `#if` on both sides. A new declaration outside a class may leave parameter names out, and one that goes away may have had any names. `REGISTER(foo);` and `Registrar r(foo);` look like declarations too, but they may run code. Without the function itself on both sides, another copy of such a line, or one copy less, is a no. See [below](#objects-that-look-like-declarations) |
 | A declaration removed from a `.c` file, however its types are written | the function is in the same file and is still there. In C one name is one function, so a compiler has compared the two |
 | `class A::B { };` behind `A` for `class B { };` inside it, or the other way round | `class B;` stands in `A` under the same access label. A base class from inside `A` may get `A::` in front of it |
 | `f` in the global namespace becomes `N::f`, or the other way round | the file with the short name says `using namespace N;` |
@@ -17,9 +17,9 @@ These differences are accepted, and the answer lists each of them:
 | An `#include` or an `@import X;` added | an old file had it, it is a standard header, or it names a file of this change. If it names another file of the repository, or an outside header that some unchanged file includes with the same line, the file has to be new, give or receive code, get the declaration of a function that moved, or have included a file that gave code away. The answer then asks you to look |
 | An `#include` removed | code left that file, or the line is still used elsewhere in the change. It is also fine when the file included one that gave code away, or includes a new one that got code. The answer then asks you to look |
 | One of two equal `#include` lines in a file removed | always, but the answer asks you to look, because a header without a guard is read once less. A second line that comes is a no. For `@import X;` there is nothing to look at |
-| `class X;` or `template <class T> class X;` added or removed | the old code already used the name, and the line has no default arguments |
+| `class X;` or `template <class T> class X;` added or removed | the old code already used the name, and the line has no default arguments. Inside a class `A` it names `A::X`, so there `A::X` itself has to be on both sides |
 | Another path in an `#include`, also inside a function or an enum | `a//b.h` is `a/b.h`. Otherwise the last part is equal, the new path exists (for `x.pb.h` or `x.grpc.pb.h` it is enough that `x.proto` does, for `x_generated.h` `x.fbs`, for `x.capnp.h` `x.capnp`, for `x.mojom.h` and its relatives `x.mojom`, for `qapi-types-x.h` and its relatives `x.json`), and the old path is gone or means the same file. For a name that ends in `.inc` it is enough that the repository has neither path and the code went from one file to the other. A build step writes such files, and the answer asks you to look |
-| `using` lines | they are copies of lines that were there, or a source file says `using namespace N;` for code that stood in `N`. `using N::X;` may go from a source file that gave code away and no longer has the name `X` |
+| `using` and `typedef` lines outside of classes | they are copies of lines that were there, under the same `#if` or with one more around them, or a source file says `using namespace N;` for code that stood in `N`. `using N::X;` may go from a source file that gave code away and no longer has the name `X` |
 | A `#define` copied | the file received code, the line and its `#if` are equal, and nothing that was in that file uses the name. A name with one form for `#if` and one for `#else` may be copied with both. In a new file an `#undef` may follow |
 | A macro line, `TRACE_MODULE(x)` or `CHANNEL(x);`, or a `#pragma` copied | it stands before all code of a new file that received code, and an old file had the same line. The answer asks you to look. `#pragma pack` is not accepted. Frames like `QT_BEGIN_NAMESPACE`, `NS_ASSUME_NONNULL_BEGIN` or `X_BEGIN_DECLARATIONS;` may stand anywhere |
 | `X_DECLARE_Y(a)` added, or `DECLARE_y(a)` | `X_DEFINE_Y(a)` with the same first arguments is on both sides. It is the `extern` line of a macro. The answer asks you to look |
@@ -29,6 +29,7 @@ These differences are accepted, and the answer lists each of them:
 | An `#error` line copied | it stands in a new file that received code, under the same `#if`. The answer asks you to look, because that file stops the build too now |
 | An `#error` line that names its header | the header has a new name, the text has the new name in its place, and everything else in the text is equal. The `#if` around it may ask for one other macro. The answer asks you to look |
 | Another version control id, `$Id: ...$` or the same with another word, in a string | everything else is equal. The text between the dollar signs has to look like one that CVS writes. A line with nothing but such an id may also come with a new file and go with an old one |
+| `DEFINE_TEST_MAIN(x);` or another macro with the word `MAIN` in its name copied | it is the last code of a new source file that received code and has no other `main`, and an old file had the same line. The answer asks you to look |
 | A copy of `main` | it stands in a new source file that received code, and an old file had the same one. The answer asks you to look |
 | Code under `#if 0` changed | always, it is never compiled and counts as a comment |
 | An `#undef` removed | the `#define` went to another file and the old file no longer uses the name. The answer asks you to look |
@@ -40,11 +41,16 @@ These differences are accepted, and the answer lists each of them:
 These are always a no, even if the code inside is equal:
 
 - another class, another access label, another namespace
-- another `#if` around the piece
+- another `#if` around the piece, also around an `#include` that stays in its file
+- another `#pragma pack` around a class
+- `inline` or an attribute that a namespace lost or got. When code goes to a new file, `inline namespace v1` may be `namespace v1` there, as long as one place on the new side still has the `inline`
+- `Q_OBJECT`, `Q_GADGET` or `Q_NAMESPACE` that came or went, even when another class has one
 - a second copy, or one copy less, apart from the lines in the table
 - a macro line without a semicolon that now stands before other code, because such a macro can belong to what follows. If the same macro also ends a scope or a source file somewhere in the change, or stands before a `namespace` or a `BEGIN_TABLE(x)` line, it needs nothing after it, and the answer only asks you to look. A line like `END_TABLE()` belongs to the lines before it, so any code may follow
 
-Data members in another order are a yes with a note. The text only moved, but layout and initialization order follow it.
+Data members in another order are a yes with a note. The text only moved, but layout and initialization order follow it. Virtual functions in another order get a note too, because code that was built before finds them by their number.
+
+Code that stays in its file can change its meaning when lines around it change places. The answer is a yes, and it asks you to look, in three cases: the last `#define` or `#undef` of a name before the code is another one now, a `static` function or variable of the file was replaced by one with the same name from another file, or a `#define` went to the other side of an `#include`, like `#define NDEBUG` behind `<assert.h>`.
 
 Code that left an `#if` behind when it went to another file stays a no. The report counts these pieces, names the condition, and shows what may stand for it now: each `#include` of the new file in the change, with the `#if` it stands under or without one, and lines of the changed build files. A line that has both a name from the condition and the name of the new file comes first. If there is none, the line with the file is shown, together with the `if` and `else` lines around it, whatever they ask, and with the last line above it that has the name from the condition. An `if` that ended before that line is not shown. If nothing in the change names the file, the report says so. The tool does not read the build file as a build system does, so it does not say that the two are the same. It knows the `if` lines of CMake, GNU make, BSD make, Automake and Meson. When they do not add up in a file, it shows none of them.
 
@@ -70,7 +76,27 @@ Code that moved to another place and got or lost a namespace in front of a name,
 
 The question about unchanged files with the same `#include` line needs all files of the old commit. In a partial clone git would download them one by one. There the tool sorts them by their distance from the changed files, fetches the first 300 in one go, and 700 more when the line is in none of these. A line that is found counts like in a full clone. When all files of the repository have been read, the answer counts too. Otherwise the answer stays a no, and the report names the reason and how many files were read. The files stay in the clone, like all others that git fetches.
 
+## Objects that look like declarations
+
+`T name(...);` declares a function when types stand between the brackets, and makes an object when values do. The tool looks at each parameter. A literal, `&x`, `a.b`, `a + b` or `nullptr` is a value. `const T&`, `T name`, `T*`, `int` or `...` is a type. `foo`, `a::b`, `make()`, `a[1]` and `a * b` can be both. The line is a declaration only when no parameter is a value and at least one is a type. A function that returns `void`, takes nothing, or has `const` or `noexcept` behind the brackets is always a declaration. For `a * b` the return type decides: nobody makes an `int` or a pointer that way, so `int f(T *p);` is a declaration.
+
+`template int f<int>(int);` makes code, and so does a declaration with an `alias` attribute. A second copy of them is a no.
+
+## `#pragma pack`
+
+The layout of a class depends on the `#pragma pack` that holds where it ends. The tool follows `push`, `pop` and plain numbers through a file, and `pshpack1.h` and `poppack.h` too. A line under an `#if` counts with its condition. When both branches of an `#if` have such a line, they count as one step. Other pragmas with a state, like `GCC visibility`, are not followed.
+
+## Preprocessor lines
+
+A preprocessor line is one token for the comparison. When a `#define` with the same name is on both sides, the report takes both lines apart and shows only the words that differ. For a line of more than 160 characters it shows the words around the spot. Two macros with different names are never put together.
+
+## Several common ancestors
+
 Two commits can have more than one common ancestor, when two branches were merged into each other. The tool takes the first one, as `git diff A...B` does, and says that there are others.
+
+## Files that cannot be read
+
+A carriage return in the middle of a `//` comment or of code under `#if 0` stops the reader. Some compilers start a new line there and see code, others do not.
 
 When the brackets of a file do not add up, the tool reads it once more and lets every `#if` without `#else` leave the brackets as they were before it. That is accepted only when each condition closes what it opened. `extern "C" {` under `#ifdef __cplusplus` with an `#else` counts as open, like the same lines without the `#else`. A file that still does not add up is never guessed at.
 
