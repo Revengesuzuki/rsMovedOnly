@@ -138,6 +138,19 @@ TEST(odd_characters) {
     EXPECT(stuck.pieces.size() == 2);
 }
 
+TEST(a_carriage_return_inside_a_line) {
+    // some compilers start a new line there
+    EXPECT(!rsmo::readSource("a.c", "// x\r int q;\nint a;").error.empty());
+    EXPECT(!rsmo::readSource("a.c", "#if 0\n x\r#endif\r int q;\n#endif\nint a;").error.empty());
+    for (const char* fine : {"// x\r\nint a;", "// x\r\r\nint a;", "// x \r", "/* x\r y */ int a;", "#if 0\r\n x\r\n#endif\r\nint a;"}) EXPECT(rsmo::readSource("a.c", fine).error.empty());
+}
+
+TEST(two_slashes_between_angle_brackets) {
+    EXPECT(outline("#include <a//b.h>") == outline("#include <a/b.h>"));
+    EXPECT(outline("#include <a//b.h>") != outline("#include <a//c.h>"));
+    EXPECT(outline("#include <a.h> // why\n") == outline("#include <a.h>"));
+}
+
 TEST(a_function_with_its_name_in_a_macro) {
     const rsmo::SourceFile f = rsmo::readSource("a.c", "static int UNUSED(f)(int a, int b)\n{\n  return a;\n}\nint g(void) { return 2; }");
     EXPECT(f.pieces.size() == 2);
