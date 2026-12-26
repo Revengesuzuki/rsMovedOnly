@@ -68,6 +68,7 @@ struct Piece {
     bool complete = false;    // MacroLine: what comes after it proves that it needs nothing after it
     bool closes = false;      // MacroLine: END_TABLE() belongs to the lines before it
     std::string packing;      // Class: what #pragma pack asks for at its end
+    std::map<std::string, std::string> settings;  // what other pragmas with a state ask for here, see findSettings in pieces.cpp
 
     std::string spaces() const;   // namespaces around it: a::b, without unnamed ones
     bool unnamedSpace() const;    // inside namespace { }
@@ -84,6 +85,7 @@ struct SourceFile {
     Ids allTokens;
     bool whole = false;    // allTokens has the whole file, even when it could not be taken apart
     bool guarded = false;  // include guard or #pragma once
+    std::string guardName; // of an include guard around the whole file
     std::vector<std::string> innerGuards;  // names of guards around a part of the file
     std::string error;     // empty when every piece could be separated
     int errorLine = 0;

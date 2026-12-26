@@ -351,7 +351,10 @@ public:
         matchMisplaced();
         matchOtherConditions();
         comparePacking();
+        compareSettings();
         namespaceWords();
+        staticVariables();
+        oldGuards();
         findConditions();
         words_.first = out_.differences.size();
         compareEntities();
@@ -892,6 +895,65 @@ private:
         }
     }
 
+    // GCC visibility, GCC optimize, float_control and other pragmas with a state. Once for all code that went the same way.
+    void compareSettings() {
+        std::set<std::string> said;
+        for (const Ref& a : old_.refs) {
+            if (a.partner < 0) continue;
+            const Ref& b = new_.refs[static_cast<size_t>(a.partner)];
+            if (a.piece->settings == b.piece->settings) continue;
+            std::set<std::string> names;
+            for (const Piece* p : {a.piece, b.piece})
+                for (const auto& [name, value] : p->settings) names.insert(name);
+            for (const std::string& name : names) {
+                const auto of = [&](const Piece& p) { return p.settings.count(name) ? "#pragma " + name + " " + p.settings.at(name) : "no #pragma " + name; };
+                const std::string was = of(*a.piece), now = of(*b.piece);
+                if (was == now || !said.insert(a.piece->file + "\n" + b.piece->file + "\n" + was + "\n" + now).second) continue;
+                out_.differences.push_back({label(*b.piece) + " stands under " + now + ", was under " + was, placeOf(a), placeOf(b), {}});
+            }
+        }
+    }
+
+    // inline int next() { static int n; return ++n; }   has one n in the program. As a static function in a header it has one in each file.
+    void staticVariables() {
+        const int word = intern("static");
+        const auto inEachFile = [&](const Piece& p) {
+            const bool local = p.unnamedSpace() || std::find(p.head.linkage.begin(), p.head.linkage.end(), "static") != p.head.linkage.end();
+            return local && !p.inClass() && !isMainFile(p.file);
+        };
+        for (const Ref& a : old_.refs) {
+            if (a.partner < 0 || a.piece->kind != Kind::Function || std::find(a.piece->head.rest.begin(), a.piece->head.rest.end(), word) == a.piece->head.rest.end()) continue;
+            const Ref& b = new_.refs[static_cast<size_t>(a.partner)];
+            if (inEachFile(*a.piece) == inEachFile(*b.piece)) continue;
+            const std::string what = label(*b.piece) + " has a static variable, and " + (inEachFile(*b.piece) ? "each file that includes " + b.piece->file + " gets one of its own now" : "all files share one now");
+            const bool words = a.piece->head.linkage != b.piece->head.linkage && !isMainFile(a.piece->file) && !isMainFile(b.piece->file);
+            (words ? out_.differences : out_.notes).push_back({what, placeOf(a), placeOf(b), {}});
+        }
+    }
+
+    // #ifdef OLD_H in another file, when the header has a new name and a new guard.
+    void oldGuards() {
+        const auto asks = [](const std::string& text, const std::string& name) {
+            const auto part = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+            for (size_t at = text.find(name); at != std::string::npos; at = text.find(name, at + 1))
+                if ((at == 0 || !part(text[at - 1])) && (at + name.size() == text.size() || !part(text[at + name.size()]))) return true;
+            return false;
+        };
+        for (const SourceFile& f : before_) {
+            const std::string& name = f.guardName;
+            if (name.empty() || std::any_of(after_.begin(), after_.end(), [&](const SourceFile& g) { return g.guardName == name; })) continue;
+            const SourceFile* same = find(after_, f.path);
+            if (same && !same->error.empty()) continue;
+            std::set<std::string> said;
+            for (const Ref& r : new_.refs) {
+                const auto inside = [&](int id) { return textOf(id)[0] == '#' && textOf(id).rfind("#error", 0) != 0 && textOf(id).rfind("#include", 0) != 0 && asks(textOf(id), name); };
+                if (!asks(r.piece->condition, name) && std::none_of(r.piece->ids.begin(), r.piece->ids.end(), inside)) continue;
+                if (!said.insert(r.piece->file).second) continue;
+                out_.differences.push_back({r.piece->file + " asks for " + name + ", the old include guard of " + f.path, {f.path, 1}, placeOf(r), {}});
+            }
+        }
+    }
+
     // inline namespace a   became   namespace a, or the namespace has other attributes.
     void namespaceWords() {
         std::set<std::string> inlined;  // written so somewhere on the new side, which is enough for all other places
@@ -918,6 +980,11 @@ private:
         }
     }
 
+    static std::string stands(const Piece& now, const Piece& was) {
+        const auto name = [](const std::string& condition) { return condition.empty() ? "no #if" : "'" + condition + "'"; };
+        return "stands under " + name(now.condition) + ", was under " + name(was.condition);
+    }
+
     // Says so, and counts the pieces that only left an #if behind.
     std::string otherCondition(const Piece& p, const Piece& q) {
         if (const std::string left = leftBehind(p, q); !left.empty()) {
@@ -926,8 +993,7 @@ private:
             if (it == all.end()) it = all.insert(all.end(), {left, q.file, 0, {}, {}});
             ++it->pieces;
         }
-        const auto name = [](const std::string& condition) { return condition.empty() ? "no #if" : "'" + condition + "'"; };
-        return "stands under " + name(q.condition) + ", was under " + name(p.condition);
+        return stands(q, p);
     }
 
     void findConditions() {
@@ -1220,7 +1286,13 @@ private:
             if (r.partner != -1) continue;
             const Piece& p = *r.piece;
             if (p.kind == Kind::Include) {
-                if (oldSoft.count(tokenKey(p)) || knownInclude(p)) {
+                if (const Ref* other = otherHeaderBefore(p, sources[p.file])) {
+                    out_.differences.push_back({label(p) + " is another file than " + label(*other->piece), placeOf(*other), placeOf(r), {}});
+                    r.partner = kExplained;
+                } else if (const Ref* only = oldSoft.count(tokenKey(p)) ? onlyUnderIf(p) : nullptr) {
+                    r.partner = kExplained;
+                    (knownInclude(p) || !filesNamed(p.file, includeName(p.name)).empty() ? out_.notes : out_.differences).push_back({label(p) + " " + stands(p, *only->piece), placeOf(*only), placeOf(r), {}});
+                } else if (oldSoft.count(tokenKey(p)) || knownInclude(p)) {
                     accept(r, true);
                 } else if (gotCode.count(p.file) && readsNdebug(p)) {
                     r.partner = kExplained;
@@ -1289,7 +1361,7 @@ private:
         for (Ref& r : old_.refs) {
             if (r.partner != -1) continue;
             const Piece& p = *r.piece;
-            if (p.kind == Kind::ForwardClass && namesOnlyAClass(p)) accept(r, false);
+            if (p.kind == Kind::ForwardClass && (!p.inClass() || namesOnlyAClass(p))) accept(r, false);
             if (p.kind == Kind::Include) {
                 if (lostCode.count(p.file) || newSoft.count(tokenKey(p)) || knownInclude(p)) {
                     accept(r, false);
@@ -1322,8 +1394,9 @@ private:
     }
 
     // class X;   says nothing new. Inside A it is another class than ::X, unless A::X itself is on both sides.
+    // The same in a namespace, where code on the same side has to use the name from inside or as space::X.
     bool namesOnlyAClass(const Piece& p) const {
-        if (!p.inClass()) return true;
+        if (!p.inClass()) return namesOneInItsSpace(p);
         const auto on = [&](const Side& side) {
             return std::any_of(side.refs.begin(), side.refs.end(), [&](const Ref& r) {
                 const Piece& q = *r.piece;
@@ -1331,6 +1404,25 @@ private:
             });
         };
         return on(old_) && on(new_);
+    }
+
+    bool namesOneInItsSpace(const Piece& p) const {
+        const std::string space = p.spaces();
+        const int word = intern(p.name), last = intern(space.substr(space.rfind(':') + 1)), colons = intern("::");
+        bool elsewhere = false, used = false;
+        for (const Ref& r : old_.refs) {
+            const Piece& q = *r.piece;
+            if (!q.inClass() && q.name == p.name && (q.kind == Kind::Class || q.kind == Kind::ForwardClass) && &q != &p) {
+                if (q.spaces() == space) return true;
+                elsewhere = true;
+            }
+            if (space.empty() || q.spaces() == space || q.spaces().rfind(space + "::", 0) == 0) {
+                used = used || std::find(q.ids.begin(), q.ids.end(), word) != q.ids.end();
+            } else {
+                for (size_t i = 2; i < q.ids.size() && !used; ++i) used = q.ids[i] == word && q.ids[i - 1] == colons && q.ids[i - 2] == last;
+            }
+        }
+        return used && !elsewhere;
     }
 
     // The old side had this line under the same #if.
@@ -1513,12 +1605,49 @@ private:
     // Two spellings of one header, or a header that went from the first path to the second.
     bool sameHeader(const Piece& oldPiece, const std::string& oldName, const Piece& newPiece, const std::string& newName) const {
         if (oldName.empty() || newName.empty() || oldName.substr(oldName.rfind('/') + 1) != newName.substr(newName.rfind('/') + 1)) return false;
-        if (oldName == newName) return true;
+        if (oldName == newName) return !otherQuotes(oldPiece, newPiece, newName);
         if (isStandardHeader(oldName) != isStandardHeader(newName)) return false;
         const std::vector<std::string> now = filesNamed(newPiece.file, newName);
         if (now.empty()) return generated(oldPiece, oldName, newPiece, newName);
         const std::vector<std::string> was = filesNamed(oldPiece.file, oldName);
         return was.empty() || std::any_of(was.begin(), was.end(), [&](const std::string& path) { return std::find(now.begin(), now.end(), path) != now.end(); });
+    }
+
+    // "string.h" is the file next to this one, <string.h> is not, when the language has a header with that name.
+    bool otherQuotes(const Piece& p, const Piece& q, const std::string& name) const {
+        if (!isStandardHeader(name)) return false;
+        const auto own = [&](const Piece& x) {  // also inside a function
+            const bool quoted = std::any_of(x.ids.begin(), x.ids.end(), [&](int id) { return textOf(id)[0] == '#' && textOf(id).ends_with("\"" + name + "\""); });
+            return quoted && !filesNamed(x.file, name).empty();
+        };
+        return own(p) != own(q);
+    }
+
+    // The same for code that went to another file: <string.h> there, and "string.h" in the file it came from.
+    const Ref* otherHeaderBefore(const Piece& p, const std::unordered_set<std::string>& from) const {
+        const std::string name = includeName(p.name);
+        if (!isStandardHeader(name)) return nullptr;
+        const Ref* found = nullptr;
+        for (const Ref& r : old_.refs) {
+            if (r.piece->kind != Kind::Include || includeName(r.piece->name) != name || (r.piece->file != p.file && !from.count(r.piece->file))) continue;
+            if (!otherQuotes(*r.piece, p, name)) return nullptr;
+            found = &r;
+        }
+        if (!found) return nullptr;
+        const SourceFile* now = find(after_, p.file);  // which may have both
+        const bool both = std::any_of(now->pieces.begin(), now->pieces.end(), [&](const Piece& q) { return q.kind == Kind::Include && includeName(q.name) == name && !otherQuotes(*found->piece, q, name); });
+        return both ? nullptr : found;
+    }
+
+    // The old side had this line, but each time under an #if that is not here.
+    const Ref* onlyUnderIf(const Piece& p) const {
+        const Ref* found = nullptr;
+        for (const Ref& r : old_.refs) {
+            if (r.piece->kind != Kind::Include || r.piece->ids != p.ids) continue;
+            if (r.piece->condition.empty() || (p.condition + " / ").rfind(r.piece->condition + " / ", 0) == 0) return nullptr;
+            if (!found) found = &r;
+        }
+        return found;
     }
 
     // #include "values.def" inside an enum or a function, after values.def went to another directory.
@@ -1574,7 +1703,10 @@ private:
         match([&](const Piece& p) { return p.kind == Kind::Include && !includeName(p.name).empty() ? base(p) : Key(); },
               [&](Ref& a, Ref& b) {
                   if (sameHeader(*a.piece, includeName(a.piece->name), *b.piece, includeName(b.piece->name))) {
-                      out_.adjusted.push_back({label(*a.piece) + " is now " + label(*b.piece), placeOf(a), placeOf(b), {}});
+                      if ((a.piece->name.rfind("#import", 0) == 0) != (b.piece->name.rfind("#import", 0) == 0))
+                          out_.notes.push_back({label(*a.piece) + " is now " + label(*b.piece) + ". #import reads a file once, #include each time", placeOf(a), placeOf(b), {}});
+                      else
+                          out_.adjusted.push_back({label(*a.piece) + " is now " + label(*b.piece), placeOf(a), placeOf(b), {}});
                       return;
                   }
                   a.partner = b.partner = -1;
