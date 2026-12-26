@@ -94,14 +94,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v0.12.0
+      - uses: Revengesuzuki/rsMovedOnly@v0.13.0
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
 
 ## What a yes does not say
 
-Names can mean something else in another file, and global variables may be initialized in another order. The tool does not compile anything and does not follow includes.
+Names can mean something else in another file, and global variables may be initialized in another order. The tool does not compile anything. It follows `#include` lines only to see which files get a macro.
 
 Files in other languages are listed, not checked. A yes says nothing about your `CMakeLists.txt`. MATLAB and others use `.m` too, so such a file counts as Objective-C only when it has a line like `#import` or `@implementation`.
 
@@ -126,6 +126,8 @@ For 0.9.0 we looked for such answers on purpose, with lines copied to other plac
 0.11.0 looks into files that did not change. When a header gets another include guard, a line like `#ifdef OLD_H` in one of them has another answer from then on. On 9,419 commits from 71 projects, 0.10.0 and 0.11.0 differ in two: a yes became a no because of such a line, and a no about two headers with the same guard became a yes with a note. 0.10.0 also did not finish in a repository that has a file with many empty lines. That is fixed.
 
 0.12.0 looks at macros that went to another header. A file that includes only the old header and has `#ifdef X` in it takes the other branch from then on, and no compiler says a word. The tool follows the `#include` lines of the whole repository and names such files under "Look at these yourself". This is not only an example: in one commit that 0.11.0 gave a yes, the code under an `#ifndef` in an unchanged file was no longer compiled. It also says no when a variable left a `#pragma data_seg`, or a function a `runtime_checks` or `clang fp`. On 12,479 commits from 331 projects 27 have such a note about a macro, 6 of them with a yes. Arduino sketches are read now, which changed 17 answers.
+
+0.13.0 asks what the surroundings of moved code say. Code with `#ifdef X` in it can go to a file that does not include the header with `X`, and a compiler says nothing. `#include "util.h"` can mean another file in another directory, and 0.12.0 gave a yes for that. Code can leave a `#pragma push_macro`, or a `_Pragma("pack(1)")`. The last one makes the answer a no, the second one too when the line went with its file, and the others are listed under "Look at these yourself". On 10,627 commits from 302 projects these came up in 32, and no answer changed. A vague note about `#undef` lines, which came in 386 of them, is gone.
 
 Many no answers are right, because "no functional change" is often more than a move. To see how many are not, we read 100 random ones in each round. Between 1 and 16 were false alarms, 1 in the last round: the code had only changed its place, and the tool did not accept something around it. The rules changed after each round, and what was found is fixed. New projects brought new kinds each time, so expect some in yours. [docs/status.md](docs/status.md) has the numbers of each round.
 
