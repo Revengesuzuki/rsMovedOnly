@@ -685,6 +685,7 @@ public:
         if (!open_.empty() || !brackets_.empty()) return fail("a bracket is never closed", current_.empty() ? lastLine() : current_[0].line);
         if (!current_.empty()) flush();
         linkMacroLines();
+        findPacking();
     }
 
 private:
@@ -1053,7 +1054,7 @@ private:
             ++k;
         } else {
             if (at(k) == "export") ++k;
-            if (at(k) == "inline") ++k;
+            if (at(k) == "inline") ++k, open.scope.isInline = true;
             if (at(k) != "namespace") return false;
             ++k;
             std::string name;
@@ -1063,12 +1064,12 @@ private:
                     do {
                         if (opens(at(k))) ++depth;
                         if (closes(at(k))) --depth;
-                        ++k;
+                        open.scope.words += at(k++);
                     } while (k < t_.size() && depth > 0);
                     continue;
                 }
                 if (at(k) == "inline" || (isWord(at(k + 1)) && at(k) != "::")) {
-                    ++k;
+                    open.scope.words += at(k++) + " ";
                     continue;
                 }
                 name += at(k++);
@@ -1173,6 +1174,53 @@ private:
         }
     }
 
+    // #pragma pack(push, 1)  struct A { ... };  #pragma pack(pop)     The layout of A follows these lines, not only its own text.
+    // Lines under an #if count with their condition. An #if and its #else may each have such a line, and both are one step.
+    void findPacking() {
+        std::string now;
+        std::vector<std::string> outer;
+        const Piece* last = nullptr;  // the line before, when nothing but directives came after it
+        std::string beforeLast;
+        for (Piece& p : file_.pieces) {
+            std::string ask;
+            if (p.kind == Kind::Directive && p.name.rfind("#pragma pack", 0) == 0) {
+                for (const char c : p.name.substr(12))
+                    if (c != ' ' && c != '(' && c != ')') ask += c;
+                if (ask == "show") continue;
+            } else if (p.kind == Kind::Include && p.name.find("poppack.h") != std::string::npos) {
+                ask = "pop";
+            } else if (const size_t at = p.kind == Kind::Include ? p.name.find("pshpack") : std::string::npos; at != std::string::npos) {
+                ask = "push," + p.name.substr(at + 7, 1);
+            } else {
+                if (!preprocessorLine(p)) last = nullptr;
+                if (p.kind == Kind::Class) p.packing = now;
+                continue;
+            }
+            const bool other = last && !p.condition.empty() && !last->condition.empty() && p.condition != last->condition;  // the other branch
+            const std::string condition = p.condition.empty() ? "" : " under '" + p.condition + "'";
+            const auto set = [&](const std::string& value) {
+                const std::string kept = other ? now : p.condition.empty() || value.empty() ? std::string() : beforeLast;
+                now = kept + (kept.empty() || value.empty() ? "" : " or ") + (value.empty() ? "" : value + condition);
+            };
+            const std::string was = now;
+            beforeLast = now;
+            if (ask.rfind("pop", 0) == 0) {
+                if (!other && !outer.empty()) {
+                    now = outer.back();
+                    outer.pop_back();
+                }
+            } else if (ask.rfind("push", 0) == 0) {
+                if (!other) outer.push_back(was);
+                if (const size_t comma = ask.rfind(','); comma != std::string::npos) set(ask.substr(comma + 1));
+            } else {
+                set(ask);
+            }
+            last = &p;
+        }
+    }
+
+    static bool preprocessorLine(const Piece& p) { return p.kind == Kind::Directive || p.kind == Kind::Include || p.kind == Kind::Define; }
+
     static constexpr size_t kNoGuard = static_cast<size_t>(-1);
 
     SourceFile& file_;
@@ -1235,13 +1283,11 @@ std::string Piece::access() const {
     return scopes.back().access;
 }
 
+size_t SourceFile::startOf(int line) const { return line < 1 || static_cast<size_t>(line) > lines.size() ? std::string::npos : lines[static_cast<size_t>(line) - 1]; }
+
 std::string SourceFile::lineText(int line) const {
-    size_t from = 0;
-    for (int i = 1; i < line; ++i) {
-        from = text.find('\n', from);
-        if (from == std::string::npos) return {};
-        ++from;
-    }
+    const size_t from = startOf(line);
+    if (from == std::string::npos) return {};
     size_t end = text.find('\n', from);
     if (end == std::string::npos) end = text.size();
     std::string s = text.substr(from, end - from);
@@ -1260,6 +1306,8 @@ SourceFile readSource(std::string path, std::string text) {
     SourceFile file;
     file.path = std::move(path);
     file.text = std::move(text);
+    file.lines.push_back(0);
+    for (size_t at = file.text.find('\n'); at != std::string::npos; at = file.text.find('\n', at + 1)) file.lines.push_back(at + 1);
     LexResult lexed = lex(file.text);
     file.comments = std::move(lexed.comments);
     file.error = lexed.error;

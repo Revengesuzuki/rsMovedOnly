@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0.8.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 to 0.8.0 on 26 December, all in this private repository.
+Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0.9.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 to 0.9.0 on 26 December, all in this private repository.
 
 ## Done
 
@@ -26,14 +26,21 @@ Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0
 - The `if` lines around a file in a build file: `BuildConditions` in `src/build.cpp`
 - Unreadable files that change nothing, and a no in spite of them: `unreadable`, `findUnread` and `certain` in `src/compare.cpp`
 - Lines that only look like a declaration: `unclear` and `callsMacro` in `src/compare.cpp`
+- Objects and declarations: `looksLike` in `src/compare.cpp`
+- Members that only name something: `copyOf`, `namesOnlyAClass` and `framing` in `src/compare.cpp`
+- `#pragma pack`: `findPacking` in `src/pieces.cpp`, `comparePacking` in `src/compare.cpp`
+- `inline` and attributes of namespaces: `namespaceWords` in `src/compare.cpp`
+- Lines that change places around code that stays: `meaningsInPlace` in `src/compare.cpp`
+- Macros that are a `main`: `endsProgram` in `src/compare.cpp`
+- The words of a changed `#define`: `lexDirective` in `src/lexer.cpp`, `editsInside` in `src/compare.cpp`. Lists too long for the table of `differences` are cut at rows of tokens that stand once in each: `anchors` in `src/align.cpp`
 - GitHub Action: `action.yml`. `test.yml` runs it on a small repository with one clean and one spoiled move
 - Tests: `tests/cases.cpp` for rules, `tests/build.cpp` for build files, `tests/reading.cpp` for the parser, `tests/spoil.cpp` for spoiled moves, `tests/command_line.cmake` for the program itself
 
 ## Next, in this order
 
-1. A changed `#define` is reported as gone and new. Its text is one token, so nothing shows which word is another one. A settings list of 400,000 characters makes that hard to read.
-2. `DEFINE_TEST_MAIN(x);` at the end of a new test program is a no, while a copied `main` is a yes with a note. Two commits have it. The macro is not known to be a `main`, so look at how other projects write it first.
-3. Look for more wrong yes answers. The eight of round 8 came from places that no spoiled test had touched. The spoiled tests could also add a second copy of a line, and change something behind a character that the reader does not know.
+1. Look at the wrong yes answers that are known and still there. None of them was seen in a real commit. An `#include` that stood under an `#if` is copied to a new file without it. `#import` becomes `#include`, or `"string.h"` becomes `<string.h>`. A header got a new name and a new guard, and another file asks for the old guard with `#ifdef`. `class X;` comes in another namespace than the `X` of the old code. An `inline` function with a `static` variable in it becomes a `static` function, so each file has a variable of its own.
+2. Other pragmas with a state: `GCC visibility push`, `GCC push_options`, `float_control`. `findPacking` in `src/pieces.cpp` does it for `#pragma pack`.
+3. When two test programs become one, the second `main` is gone and the answer is a no. Count how often this is all the difference.
 
 ## How to release
 
@@ -106,6 +113,33 @@ Round 8, on 26 December 2026. It was made for unreadable files and not to count 
 - The second script went over the yes answers too. It left lines in 76 of them, and one was the first of the three macro lines. It does not look at lines that can be a declaration, so another pass looked only for `NAME(...);` without a type. That left four lines of 0.8.0: three constructors that are declared in their class, and a macro line at the top of a new file.
 - The `if` lines of build files: 109 reports have code that left its `#if`, and 53 of them show a line of a build file. 12 of these show an `if` around it that 0.7.0 did not show, most of them in CMake. In one more, 0.7.0 had shown an `if` that ended long before the line.
 - A partial clone without a way to its server asked for the old files again for each include. One report took 86 seconds, now 4.
+
+## Lines in other places
+
+Round 9, on 26 December 2026, was made to find wrong yes answers. First the tests in `tests/spoil.cpp` got two new kinds. One puts a second copy of each line at the top and at the end of each file of a move. The other one changes a spot behind 23 odd characters or marks, each in eight places. A second move with registration objects, `Q_OBJECT`, `#pragma pack` and types under an `#if` was added to the old one. 112 tries got a yes with 0.8.0. Some were harmless, like a `typedef` written twice, and are skipped now. The others are fixed:
+
+- `static Registrar r(&foo);`, also with `make()`, `a.b` and the like between the brackets, was taken for a declaration.
+- A `using` or `typedef` line in a class counted as a line that only names something, and so did `class X;` in a class.
+- `Q_OBJECT` counted as a frame like `QT_BEGIN_NAMESPACE`.
+- A `typedef` under an `#if` could be copied without the `#if`.
+- Behind a carriage return in a `//` comment some compilers see code. The tool saw a comment.
+
+Then about 150 small changes were written by hand and tried. They showed `#pragma pack`, an `#include` that leaves its `#if` in the same file, `inline` in front of a namespace, `<a//b.h>`, which was cut at the slashes, and lines that change the meaning of code that stays. What is left of them stands under "Next".
+
+5,276 commits of 34 projects, at most 160 from one, picked like in round 8. 4,269 of them change C or C++ files.
+
+| | 0.8.0 | 0.9.0 |
+|---|---|---|
+| Yes | 360 | 354 |
+| No | 3,908 | 3,914 |
+| Cannot tell because of a file | 1 | 1 |
+
+- Eight commits went from yes to no. All were read, and none is a false alarm. In seven an `#include` in the same file stands under another `#if`. In one a new class got a `Q_OBJECT`.
+- Two went from no to yes. Both split a test program, and `DEFINE_TEST_MAIN` was the only difference.
+- The second script left lines in 57 of the 354. All are of kinds that [decisions.md](decisions.md) names, most of them functions that lost a `static` or got `X::` in front.
+- In 174 of the moves a random line was copied to a random place 6,332 times, and a random line was taken away 6,094 times. Tries that changed only comments do not count. 177 copies and 477 losses got a yes. They were includes, declarations, `class X;`, access labels without effect, `#pragma once` and copies of a `#define`, which the rules accept.
+
+How other projects write a `main` in a macro: in 39 projects, 1,700 source files have a line with a name like `DEFINE_TEST_MAIN(x);`, `QTEST_MAIN(X)` or `TEST_HARNESS_MAIN` as their last code. The names have `MAIN` as a word of its own. Where the definition is in the same project, a script looked into it. All have a `main` in them, apart from one that writes the entry point of a firmware program. No line of another meaning stood in this place. About 60 more stand before other code, all but one of them from one test library. A new file with such a line further up stays a no, unless it is the first line.
 
 ## Whole pull requests
 

@@ -71,6 +71,7 @@ A no often has a small reason. The report says so when it knows one:
   ```
 
 - Only a namespace came in front of names, like `llvm::`, or only the name of a parameter in a declaration is another one.
+- One word in a long `#define` is another one. The report shows the word and its line, also when the macro goes over thousands of lines.
 - A file could not be read, but the change is in another one. The answer is no only if the unreadable files cannot have the missing code. The report lists them.
 - The repository is a partial clone, made with `git clone --filter`. A new include is fine when unchanged files have the same line, but there the old files are missing. The tool fetches the 1,000 files next to the change and looks in them. If the line is in none of them, the report says that it cannot tell. Try it in a full clone then.
 
@@ -93,7 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v0.8.0
+      - uses: Revengesuzuki/rsMovedOnly@v0.9.0
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
@@ -108,7 +109,7 @@ Two kinds of spacing are ignored that can matter in rare code: spaces between to
 
 ## How it was tried
 
-The tests take a clean move and spoil it in one spot at a time: a letter, a digit, an operator, a space in a string, a line removed or added. None of the 832 spoiled versions gets a yes.
+The tests take a clean move and spoil it in one spot at a time: a letter, a digit, an operator, a space in a string, a line removed or added. None of the 1,201 spoiled versions gets a yes. The tests also put a second copy of a line in another place, 1,115 times, and change something behind a character that the reader may not know, 4,968 times. None of these gets a yes either.
 
 The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were seven rounds with different commits, 7,902 of them with C or C++ in them, and 1,795 got a yes. The commits of the last round split a file or a class and do not claim that nothing else changed. Only 564 of these 2,600 got a yes.
 
@@ -117,6 +118,8 @@ It ran on 542 whole pull requests too, with 2 to 30 commits each, whose title or
 To look for a wrong yes, a second script compares statements instead of pieces, and we read what it leaves over. It found none. In the last two rounds we also changed one word at a time in commits that had a yes, 4,522 times. Eleven of these got a yes again: six were the name of an Objective-C category, where the tool accepts another name, four stood under `#if 0`, and one was the parameter name of a template that is only declared.
 
 Then we ran it on 5,829 more commits to look at files that it cannot read, and found eight wrong yes answers of version 0.7.0. In five, a file had a character that C++ does not use, the tool stopped there, and the change came later in the file. In three, a line like `REGISTER(foo);` came a second time and was taken for a declaration. 0.8.0 says no to all eight.
+
+For 0.9.0 we looked for such answers on purpose, with lines copied to other places. 0.8.0 took `static Registrar r(&foo);` for a declaration, so a second one got a yes. It did not see that a class lost its `Q_OBJECT` when another class of the change had one, that a `struct` left its `#pragma pack`, or that an `#include` went out of its `#ifdef`. On 4,269 commits from 34 projects 0.8.0 said yes 360 times, and eight of these are a no now. We read all eight, and each one changes more than places. In seven an `#include` stands under another `#if`, and in one a class got a `Q_OBJECT`.
 
 Many no answers are right, because "no functional change" is often more than a move. To see how many are not, we read 100 random ones in each round. Between 1 and 16 were false alarms, 1 in the last round: the code had only changed its place, and the tool did not accept something around it. The rules changed after each round, and what was found is fixed. New projects brought new kinds each time, so expect some in yours. [docs/status.md](docs/status.md) has the numbers of each round.
 

@@ -29,6 +29,9 @@ struct LexResult {
 
 LexResult lex(std::string_view source);
 
+// The words of the preprocessor line at the start of this text. '#' is a word like others here.
+LexResult lexDirective(std::string_view source);
+
 bool isWord(std::string_view text);       // identifier or keyword
 bool isDirective(std::string_view text);  // '#' followed by something other than '#'
 bool isShouting(std::string_view text);   // looks like a macro: FOO_BAR2

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lexer.h"
 
+#include <algorithm>
 #include <array>
 #include <deque>
 #include <unordered_map>
@@ -32,9 +33,11 @@ constexpr std::array<std::string_view, 25> kOperators = {
     "<=>", "<<=", ">>=", "...", "->*", "::", "->", "++", "--", "<<", ">>", "<=", ">=",
     "==",  "!=",  "&&",  "||",  "+=",  "-=", "*=", "/=", "%=", "&=", "|=", "^="};
 
+const char* const kOpenComment = "a comment never ends";
+
 class Lexer {
 public:
-    explicit Lexer(std::string_view source) : src_(source) { splice(); }
+    explicit Lexer(std::string_view source, bool directiveOnly = false) : src_(source), directiveOnly_(directiveOnly) { splice(); }
 
     LexResult run() {
         size_t i = 0;
@@ -45,6 +48,8 @@ public:
             const char c = buf_[i];
             if (c == '\0') {
                 fail(i, "not a text file");
+            } else if (c == '\n' && directiveOnly_) {
+                break;
             } else if (c == '\n') {
                 lineStart = gap = true;
                 ++i;
@@ -54,7 +59,7 @@ public:
             } else if (atComment(i)) {
                 comment(i);
                 gap = true;
-            } else if (c == '#' && lineStart) {
+            } else if (c == '#' && lineStart && !directiveOnly_) {
                 directive(i);
             } else {
                 const size_t from = i;
@@ -99,6 +104,17 @@ private:
 
     bool atComment(size_t i) const { return buf_[i] == '/' && i + 1 < buf_.size() && (buf_[i + 1] == '/' || buf_[i + 1] == '*'); }
 
+    // Some compilers end a line at a carriage return alone, others do not. What stands behind it is code or a comment then.
+    bool hidesLine(size_t from, size_t to) {
+        for (size_t i = buf_.find('\r', from); i < to; i = buf_.find('\r', i + 1)) {
+            const size_t next = buf_.find_first_not_of(" \t\r\f\v", i);
+            if (next >= to || buf_[next] == '\n') continue;
+            fail(i, "a carriage return inside a line");
+            return true;
+        }
+        return false;
+    }
+
     void comment(size_t& i) {
         const size_t from = i;
         if (buf_[i + 1] == '/') {
@@ -106,12 +122,13 @@ private:
         } else {
             const size_t end = buf_.find("*/", i + 2);
             if (end == std::string::npos) {
-                fail(from, "a comment never ends");
+                fail(from, kOpenComment);
                 i = buf_.size();
                 return;
             }
             i = end + 2;
         }
+        if (buf_[from + 1] == '/' && hidesLine(from, i)) return;
         std::string text = buf_.substr(from, i - from);
         while (!text.empty() && blank(text.back())) text.pop_back();
         out_.comments.push_back(std::move(text));
@@ -231,6 +248,7 @@ private:
                 const auto is = [&](std::string_view name) { return buf_.compare(w, name.size(), name) == 0 && (w + name.size() >= buf_.size() || !wordChar(buf_[w + name.size()])); };
                 if (is("if") || is("ifdef") || is("ifndef")) ++depth;
                 const bool ends = is("endif");
+                if (depth == 0 && hidesLine(from, k)) return true;
                 if (depth == 0 && (ends || is("else") || is("elif") || is("elifdef") || is("elifndef"))) {
                     if (const size_t text = buf_.find_first_not_of(" \t\r\f\v\n", from); text < k) out_.comments.push_back(buf_.substr(text, k - text));
                     i = k;
@@ -265,6 +283,13 @@ private:
         return false;
     }
 
+    // Just past the '>' of #include <a//b.h>, which has no comment in it, or i.
+    size_t headerEnd(size_t i, const std::string& text) const {
+        if (buf_[i] != '<' || (text != "#include" && text != "#include " && text != "#import" && text != "#import ")) return i;
+        const size_t end = buf_.find_first_of(">\n", i);
+        return end == std::string::npos || buf_[end] == '\n' ? i : end + 1;
+    }
+
     // Runs of white space become one space. "#define F(x)" and "#define F (x)" stay different.
     void directive(size_t& i) {
         const size_t from = i;
@@ -292,7 +317,10 @@ private:
                 text += rawString(i, i);
             else if (buf_[i] == '"' || buf_[i] == '\'')
                 text += quoted(i, false);
-            else
+            else if (const size_t end = headerEnd(i, text); end > i) {
+                text += buf_.substr(i, end - i);
+                i = end;
+            } else
                 text += buf_[i++];
         }
         if (text == "#if 0" && disabled(i)) return;
@@ -310,6 +338,7 @@ private:
     }
 
     std::string_view src_;
+    bool directiveOnly_;
     std::string buf_;
     std::vector<size_t> from_;
     std::vector<int> line_;
@@ -330,6 +359,22 @@ int intern(std::string_view text) {
 const std::string& textOf(int id) { return interner().texts[static_cast<size_t>(id)]; }
 
 LexResult lex(std::string_view source) { return Lexer(source).run(); }
+
+LexResult lexDirective(std::string_view source) {
+    LexResult words;
+    for (size_t end = 0; end < source.size();) {
+        // to the end of a line that no backslash continues, and further when a comment is open there
+        for (end = source.find('\n', end + 1); end != std::string_view::npos; end = source.find('\n', end + 1)) {
+            size_t last = end;
+            while (last > 0 && blank(source[last - 1])) --last;
+            if (last == 0 || source[last - 1] != '\\') break;
+        }
+        end = std::min(end, source.size());
+        words = Lexer(source.substr(0, end), true).run();
+        if (words.error != kOpenComment) break;
+    }
+    return words;
+}
 
 bool isWord(std::string_view text) { return !text.empty() && wordChar(text[0]) && !digit(text[0]) && text.back() != '"' && text.back() != '\''; }
 

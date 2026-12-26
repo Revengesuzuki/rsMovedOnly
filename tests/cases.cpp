@@ -1011,3 +1011,160 @@ TEST(who_includes_a_header_without_its_if) {
     EXPECT(r.leftConditions.at(0).includedElse.at(0).place.file == "c.c");
     EXPECT(r.leftConditions.at(0).includedElse.at(0).condition.empty());
 }
+
+// ---- wrong yes answers that were found by copying lines, and by changes behind odd characters
+
+TEST(an_object_that_looks_like_a_declaration) {
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n";
+    const auto copied = [&](const std::string& line) { return yes(check({{"a.cpp", line + f + g}}, {{"a.cpp", line + g}, {"b.cpp", f + line}})); };
+    for (const char* line : {"static Registrar r(&foo);\n", "static Registrar r(make());\n", "static Registrar r(make<Foo>());\n", "static Registrar r(foo, &bar);\n", "static Registrar r(a.b);\n",
+                             "static Registrar r(a + b);\n", "static Registrar r(!foo);\n", "static Registrar r(n::foo, [] { go(); });\n", "static Registrar r(A::b<int>);\n", "static Registrar r(a * b);\n",
+                             "static Registrar r(foo[1]);\n", "static Registrar r((foo));\n", "std::thread t(&A::run, a);\n", "template int h<int>(int);\n", "int h(int) __attribute__((alias(\"f\")));\n"})
+        EXPECT(!copied(line));
+    for (const char* line : {"void h(Foo);\n", "void h(Foo* a, Bar& b);\n", "int h(Foo* a);\n", "Foo* h(Foo& a);\n", "Foo h(const Foo&);\n", "Foo h(Foo a);\n", "Foo h(Foo&&);\n", "Foo h(std::vector<int> a);\n",
+                             "Foo h(int (*go)(int));\n", "Foo h();\n", "Foo h(...);\n", "uint32_t h(Foo* a);\n", "Foo h(::Foo a);\n", "Foo h([[maybe_unused]] int a);\n"})
+        EXPECT(copied(line));
+}
+
+TEST(a_member_that_only_names_something) {
+    for (const std::string line : {"using Base::show;", "using Row = int;", "typedef int Row;", "class Part;"}) {
+        const std::string a = "struct A : Base {\n" + line + "\nPart* p;\n};\n", b = "struct B : Base {\nint x;\n};\n", more = "struct B : Base {\n" + line + "\nint x;\n};\n";
+        EXPECT(no(check({{"a.h", "#pragma once\n" + a + b}}, {{"a.h", "#pragma once\n" + a + more}})));
+        EXPECT(no(check({{"a.h", "#pragma once\n" + a + more}}, {{"a.h", "#pragma once\n" + a + b}})));
+        EXPECT(yes(check({{"a.h", "#pragma once\n" + a + more}}, {{"a.h", "#pragma once\n" + a}, {"b.h", "#pragma once\n" + more}})));
+    }
+    // Q_OBJECT went lost when the class got a file of its own
+    const std::string a = "class A {\nQ_OBJECT\nint x;\n};\n", b = "class B {\nQ_OBJECT\nint y;\n};\n";
+    EXPECT(yes(check({{"a.h", "#pragma once\n" + a + b}}, {{"a.h", "#pragma once\n" + a}, {"b.h", "#pragma once\n" + b}})));
+    EXPECT(no(check({{"a.h", "#pragma once\n" + a + b}}, {{"c.h", "#pragma once\n" + a}, {"b.h", "#pragma once\nclass B {\nint y;\n};\n"}})));
+    EXPECT(no(check({{"a.h", "#pragma once\n" + a + "int f();\n"}, {"b.h", "#pragma once\nclass B {\nint y;\n};\n"}}, {{"a.h", "#pragma once\n" + a}, {"b.h", "#pragma once\n" + b + "int f();\n"}})));
+}
+
+TEST(a_using_line_under_an_if) {
+    const std::string two = "#ifdef W\ntypedef long T;\n#else\ntypedef int T;\n#endif\n", f = "T f() { return 0; }\n", g = "T g() { return 1; }\n";
+    EXPECT(yes(check({{"a.cpp", two + f + g}}, {{"a.cpp", two + f}, {"b.cpp", two + g}})));
+    EXPECT(no(check({{"a.cpp", two + f + g}}, {{"a.cpp", two + f}, {"b.cpp", "typedef int T;\n" + g}})));
+    // without an #if on the old side it may get one
+    EXPECT(yes(check({{"a.cpp", "typedef int T;\n#ifdef W\n" + f + g + "#endif\n"}}, {{"a.cpp", "typedef int T;\n#ifdef W\n" + f + "#endif\n"}, {"b.cpp", "#ifdef W\ntypedef int T;\n" + g + "#endif\n"}})));
+}
+
+TEST(pragma_pack_around_a_class) {
+    const std::string s = "struct S { char a; int b; };\n", push = "#pragma pack(push, 1)\n", pop = "#pragma pack(pop)\n", once = "#pragma once\n";
+    const Report r = check({{"a.h", once + push + s + pop}}, {{"a.h", once + push + pop + s}});
+    EXPECT(no(r));
+    EXPECT(mentions(r.differences, "class S stands under no #pragma pack, was under #pragma pack 1"));
+    EXPECT(no(check({{"a.h", once + push + s + pop}, {"b.h", once}}, {{"a.h", once + s}, {"b.h", once + push + pop}})));
+    EXPECT(no(check({{"a.h", once + push + s + pop}, {"b.h", once + push + pop}}, {{"a.h", once + push + pop}, {"b.h", once + push + pop + s}})));
+    EXPECT(yes(check({{"a.h", once + push + s + pop}, {"b.h", once + push + pop}}, {{"a.h", once + push + pop}, {"b.h", once + push + s + pop}})));
+    // the same place, asked for in another way
+    EXPECT(yes(check({{"a.h", once + "#pragma pack(1)\n" + s + "#pragma pack()\nint x;\n"}, {"b.h", once + push + pop}}, {{"a.h", once + "#pragma pack(1)\n#pragma pack()\nint x;\n"}, {"b.h", once + push + s + pop}})));
+    const std::string each = "#ifdef W\n#pragma pack(push, 1)\n#else\n#pragma pack(push, 2)\n#endif\n", t = "struct T { char c; int d; };\n";
+    EXPECT(yes(check({{"a.h", once + each + s + pop + t}, {"b.h", once}}, {{"a.h", once + each + s + pop}, {"b.h", once + t}})));
+    EXPECT(no(check({{"a.h", once + each + s + pop + t}, {"b.h", once}}, {{"a.h", once + each + pop + t}, {"b.h", once + s}})));
+    EXPECT(no(check({{"a.h", once + "#include <pshpack1.h>\n" + s + "#include <poppack.h>\n"}}, {{"a.h", once + "#include <pshpack1.h>\n#include <poppack.h>\n" + s}})));
+}
+
+TEST(an_include_under_another_if) {
+    const std::string x = "#include \"x.h\"\n", y = "#include \"y.h\"\n", f = "int f() { return 1; }\n";
+    const Report r = check({{"a.c", "#ifdef A\n" + x + "#endif\n" + f}}, {{"a.c", x + f}});
+    EXPECT(no(r));
+    EXPECT(mentions(r.differences, "'#include \"x.h\"' stands under no #if, was under '#ifdef A'"));
+    EXPECT(no(check({{"a.c", "#ifdef A\n" + x + "#else\n" + y + "#endif\n" + f}}, {{"a.c", "#ifdef A\n" + y + "#else\n" + x + "#endif\n" + f}})));
+}
+
+TEST(words_in_front_of_a_namespace) {
+    const std::string f = "int f(int a) { return a; }\n", g = "int g(int a) { return a + 1; }\n";
+    EXPECT(no(check({{"a.h", "#pragma once\ninline namespace v1 {\n" + f + "}\n"}}, {{"a.h", "#pragma once\nnamespace v1 {\n" + f + "}\n"}})));
+    EXPECT(no(check({{"a.h", "#pragma once\nnamespace v1 {\n" + f + "}\n"}}, {{"a.h", "#pragma once\ninline namespace v1 {\n" + f + "}\n"}})));
+    EXPECT(no(check({{"a.h", "#pragma once\nnamespace [[deprecated]] v1 {\n" + f + "}\n"}}, {{"a.h", "#pragma once\nnamespace v1 {\n" + f + "}\n"}})));
+    // once is enough
+    EXPECT(yes(check({{"a.h", "#pragma once\ninline namespace v1 {\n" + f + g + "}\n"}}, {{"a.h", "#pragma once\ninline namespace v1 {\n" + f + "}\n"}, {"b.h", "#pragma once\nnamespace v1 {\n" + g + "}\n"}})));
+}
+
+TEST(lines_that_mean_something_to_the_code_that_stayed) {
+    const std::string one = "static int k(void) { return 1; }\n", two = "static int k(void) { return 2; }\n", u = "int u(void) { return k(); }\n", v = "int v(void) { return k(); }\n";
+    const Report swapped = check({{"a.c", one + u}, {"b.c", two + v}}, {{"a.c", two + u}, {"b.c", one + v}});
+    EXPECT(yes(swapped));
+    EXPECT(mentions(swapped.notes, "function u stayed, but 'k' means something else there now"));
+    const std::string w = "int w(void) { return K; }\n";
+    EXPECT(mentions(check({{"a.c", "#define K 1\n" + w + "#undef K\n#define K 2\n"}}, {{"a.c", "#define K 2\n" + w + "#undef K\n#define K 1\n"}}).notes, "'K' means something else"));
+    EXPECT(mentions(check({{"a.c", "#define NDEBUG\n#include <assert.h>\n" + w}}, {{"a.c", "#include <assert.h>\n#define NDEBUG\n" + w}}).notes, "macro NDEBUG stands after '#include <assert.h>' now"));
+    // one of two overloads that leaves is a plain move
+    const std::string p = "static void p(int) {}\n", q = "static void p(char) {}\n", use = "void m() { p(1); }\n";
+    EXPECT(check({{"a.cpp", p + q + use}}, {{"a.cpp", p + use}, {"b.cpp", q}}).notes.empty());
+}
+
+TEST(members_that_a_binary_interface_counts) {
+    const Report r = check({{"a.h", "struct A { virtual void f(); virtual void g(); };"}}, {{"a.h", "struct A { virtual void g(); virtual void f(); };"}});
+    EXPECT(yes(r));
+    EXPECT(mentions(r.notes, "virtual functions of A are in another order: f came before g"));
+    EXPECT(mentions(check({{"a.h", "struct A { union { int a; char b; }; int c; };"}}, {{"a.h", "struct A { int c; union { int a; char b; }; };"}}).notes, "data members of A are in another order"));
+}
+
+TEST(a_macro_that_is_the_main_of_a_program) {
+    const std::string f = "TEST(f) { run(1); }\n", g = "TEST(g) { run(2); }\n";
+    const auto copied = [&](const std::string& line, const std::string& path = "b.c") { return check({{"a.c", f + g + line}}, {{"a.c", f + line}, {path, g + line}}); };
+    for (const char* line : {"DEFINE_TEST_MAIN(LOG_DEBUG);\n", "DEFINE_TEST_MAIN_WITH_INTRO(LOG_DEBUG, intro);\n", "UNIT_MAIN(\"name\", 3);\n", "QTEST_MAIN(T)\n", "TEST_HARNESS_MAIN\n", "QTEST_MAIN(T)\n#include \"a.moc\"\n"}) {
+        const Report r = copied(line);
+        EXPECT(yes(r));
+        EXPECT(mentions(r.notes, "is copied to the end of a new file. By its name it is a main"));
+    }
+    EXPECT(no(copied("DEFINE_TEST_DOMAIN(LOG_DEBUG);\n")));
+    EXPECT(no(copied("REGISTER(x);\n")));
+    EXPECT(no(copied("DEFINE_TEST_MAIN(LOG_DEBUG);\n", "b.h")));
+    const std::string line = "DEFINE_TEST_MAIN(LOG_DEBUG);\n";
+    EXPECT(no(check({{"a.c", f + g + "int h;\n" + line}}, {{"a.c", f + line}, {"b.c", g + line + "int h;\n"}})));              // not at the end
+    EXPECT(no(check({{"a.c", f + g + line}}, {{"a.c", f + line}, {"b.c", g + "DEFINE_TEST_MAIN(LOG_INFO);\n"}})));             // another one
+    EXPECT(no(check({{"a.c", f + g + line}}, {{"a.c", f + line}, {"b.c", g + line + line}})));                                // twice
+    EXPECT(no(check({{"a.c", f + g + line}, {"b.c", "int x;\n"}}, {{"a.c", f + line}, {"b.c", "int x;\n" + g + line}})));      // the file was there
+    EXPECT(no(check({{"a.c", f + g + line}, {"c.c", "int main() { return 0; }\n"}}, {{"a.c", f + line}, {"b.c", "int main() { return 0; }\n" + g + line}})));
+}
+
+// ---- which word of a #define changed
+
+TEST(a_changed_define_shows_its_words) {
+    const std::string f = "int f() { return 1; }\n";
+    const Report r = check({{"a.h", "#pragma once\n#define LIST(X) \\\n  X(one, 1) \\\n  X(two, 2) /* a\n   note */ \\\n  X(three, 3)\n" + f}}, {{"b.h", "#pragma once\n\n#define LIST(X) \\\n  X(one, 1) \\\n  X(two, 2) \\\n  X(three, 4)\n" + f}});
+    EXPECT(no(r));
+    EXPECT(r.differences.size() == 1);
+    EXPECT(r.differences.at(0).title == "macro LIST moved and changed");
+    EXPECT(r.differences.at(0).edits.size() == 1);
+    const rsmo::Edit& e = r.differences.at(0).edits.at(0);
+    EXPECT(e.oldCode == "3" && e.newCode == "4");
+    EXPECT(e.oldAt.line == 6 && e.newAt.line == 6);
+    EXPECT(e.oldLine == "X(three, 3)");
+    // a space that turns a macro with an argument into one without
+    const Report space = check({{"a.h", "#define F(x) 1\n" + f}}, {{"a.h", "#define F (x) 1\n" + f}});
+    EXPECT(no(space));
+    EXPECT(space.differences.at(0).edits.size() == 1);
+    // a line that is no C, and a line inside a function
+    EXPECT(check({{"a.h", "#define SAY don't stop\n" + f}}, {{"a.h", "#define SAY don't start\n" + f}}).differences.at(0).edits.at(0).newCode == "start");
+    EXPECT(check({{"a.c", "int g() {\n#define N 10\n  return N;\n}\n"}}, {{"a.c", "int g() {\n#define N 12\n  return N;\n}\n"}}).differences.at(0).edits.at(0).newCode == "12");
+    // another name is another macro
+    EXPECT(check({{"a.h", "#define A 1\n" + f}}, {{"a.h", "#define B 1\n" + f}}).differences.size() == 2);
+}
+
+TEST(a_change_in_a_very_long_line) {
+    std::string was = "#define ALL(X)", now = was;
+    for (int i = 0; i < 100; ++i) {
+        was += " X(setting_" + std::to_string(i) + ", int)";
+        now += " X(setting_" + std::to_string(i) + (i == 70 ? ", long)" : ", int)");
+    }
+    const Report r = check({{"a.h", was + "\nint a;"}}, {{"a.h", now + "\nint a;"}});
+    EXPECT(r.differences.at(0).edits.size() == 1);
+    EXPECT(r.differences.at(0).edits.at(0).newLine.find("setting_70, long") != std::string::npos);
+}
+
+TEST(two_changes_far_apart_in_a_long_define) {
+    std::string was = "#define ALL(X) \\\n", now = was;
+    for (int i = 0; i < 9000; ++i) {
+        const std::string line = "  X(setting_" + std::to_string(i) + ", int, " + std::to_string(i % 7) + ") \\\n";
+        was += line;
+        now += i == 10 ? "  X(setting_10, long, 3) \\\n" : i == 8990 ? line + "  X(late, int, 1) \\\n" : line;
+    }
+    const Report r = check({{"a.h", was + "\nint a;"}}, {{"a.h", now + "\nint a;"}});
+    EXPECT(r.differences.size() == 1);
+    EXPECT(r.differences.at(0).edits.size() == 2);
+    EXPECT(r.differences.at(0).edits.at(0).oldCode == "int" && r.differences.at(0).edits.at(0).newCode == "long");
+    EXPECT(r.differences.at(0).edits.at(1).newCode.find("late, int, 1") != std::string::npos);
+}
