@@ -10,6 +10,7 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "build.h"
@@ -187,6 +188,27 @@ rsmo::PragmaMacros pragmaMacros(const std::string& repo, const rsmo::Change& cha
     return macros;
 }
 
+// Reads the files again when a header leaves a #pragma pack or something like it open. In a partial clone git would download
+// the headers one by one, so there only the changed ones count.
+void readWithHeaders(const std::string& repo, const std::string& commit, const rsmo::PragmaMacros& macros, std::vector<rsmo::SourceFile>& files) {
+    std::map<std::string, rsmo::Leaves> headers;
+    if (rsmo::isPartial(repo)) {
+        for (const rsmo::SourceFile& f : files) headers[f.path] = f.leaves;
+    } else {
+        const auto lastPart = [](const std::string& path) { return path.substr(path.rfind('/') + 1); };
+        std::unordered_set<std::string> names;
+        for (const rsmo::SourceFile& f : files)
+            for (const std::string& line : rsmo::includeLines(f)) names.insert(lastPart(rsmo::includeName(line)));
+        std::vector<std::string> meant;
+        for (const std::string& path : rsmo::listFiles(repo, commit))
+            if (names.count(lastPart(path))) meant.push_back(path);
+        for (const std::string& path : meant) headers[path];
+        for (rsmo::TextFile& f : rsmo::withStatePragmas(repo, commit, meant)) headers[f.path] = rsmo::readSource(f.path, std::move(f.text), macros).leaves;
+    }
+    for (rsmo::SourceFile& f : files)
+        if (const rsmo::LeavingIncludes includes = rsmo::leavingIncludes(f, headers); !includes.empty()) f = rsmo::readSource(f.path, f.text, macros, includes);
+}
+
 int run(int argc, char** argv) {
     std::string repo = ".";
     std::vector<std::string> names;
@@ -225,9 +247,12 @@ int run(int argc, char** argv) {
         if (f.hasOld) before.push_back(rsmo::readSource(f.path, f.oldText));
         if (f.hasNew) after.push_back(rsmo::readSource(f.path, f.newText));
     }
-    if (const rsmo::PragmaMacros macros = pragmaMacros(repo, change, before, after); !macros.empty())
+    const rsmo::PragmaMacros macros = pragmaMacros(repo, change, before, after);
+    if (!macros.empty())
         for (auto* files : {&before, &after})
             for (rsmo::SourceFile& f : *files) f = rsmo::readSource(f.path, f.text, macros);
+    readWithHeaders(repo, change.base, macros, before);
+    readWithHeaders(repo, change.head, macros, after);
 
     const std::string range = change.base.substr(0, 12) + " -> " + change.head.substr(0, 12);
     int code = kCannotTell;
@@ -270,7 +295,8 @@ int run(int argc, char** argv) {
             return unchanged;
         };
         repository.directives = [&] { return rsmo::directivesOf(repo, change.head); };
-        repository.definitions = [&](const std::vector<std::string>& macros) { return rsmo::definitionsIn(repo, change.head, macros); };
+        repository.definitions = [&](const std::vector<std::string>& defined) { return rsmo::definitionsIn(repo, change.head, defined); };
+        repository.text = [&](const std::string& path) { return rsmo::readFile(repo, change.head, path); };
         const rsmo::Report r = rsmo::compare(before, after, repository);
         switch (r.verdict) {
             case rsmo::Verdict::Yes:

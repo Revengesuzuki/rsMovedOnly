@@ -269,13 +269,6 @@ using Entities = std::unordered_map<Key, Entity>;
 
 // ---- includes -------------------------------------------------------------
 
-std::string includeName(const std::string& directive) {
-    const size_t a = directive.find(' ') + 1;  // after "#include " or "#import "
-    if (directive.size() < a + 3 || (directive[a] != '<' && directive[a] != '"')) return {};
-    const size_t b = directive.find(directive[a] == '<' ? '>' : '"', a + 1);
-    return b == directive.size() - 1 ? directive.substr(a + 1, b - a - 1) : std::string();
-}
-
 bool pathEndsWith(std::string_view path, std::string_view tail) {
     if (tail.empty() || path.size() < tail.size() || path.compare(path.size() - tail.size(), tail.size(), tail) != 0) return false;
     return path.size() == tail.size() || path[path.size() - tail.size() - 1] == '/';
@@ -897,14 +890,75 @@ private:
             [&](Ref& a, Ref& b) { out_.differences.push_back({label(*b.piece) + " " + otherCondition(*a.piece, *b.piece), placeOf(a), placeOf(b), {}}); });
     }
 
+    // Where to look for a state that no line of the file itself asks for: the last header before the piece that leaves the pragma open.
+    static const Piece* leftBy(const std::vector<SourceFile>& files, const Piece& piece, const std::string& pragma) {
+        const auto file = std::find_if(files.begin(), files.end(), [&](const SourceFile& f) { return f.path == piece.file; });
+        const Piece* last = nullptr;
+        if (file == files.end()) return nullptr;
+        for (const Piece& p : file->pieces) {
+            if (p.line >= piece.line) break;
+            if (p.leaves.count(pragma)) last = &p;
+            if (p.kind == Kind::Directive && p.name.rfind("#pragma " + pragma, 0) == 0) last = nullptr;
+        }
+        return last;
+    }
+
+    // Whether the file without the state can get the same header through another one. The tool looks only at the headers that a file names.
+    bool throughOthers(const Piece& a, const Piece& b, const std::string& pragma, bool stateBefore) {
+        const Piece* from = leftBy(stateBefore ? before_ : after_, stateBefore ? a : b, pragma);
+        const SourceFile* other = find(stateBefore ? after_ : before_, stateBefore ? b.file : a.file);
+        if (!from || !other || std::any_of(other->pieces.begin(), other->pieces.end(), [&](const Piece& p) { return p.leaves.count(pragma) > 0; })) return false;
+        const World* world = readWorld();
+        if (!world) return false;
+        const IncludeGraph& graph = stateBefore ? *world->after : *world->before;
+        const auto [readers, fresh] = readersOf_.try_emplace({from->name, stateBefore});
+        if (fresh) {
+            std::set<std::string> paths;
+            for (const std::string& name : includeNames(*from))
+                for (size_t i = 0; i < graph.size(); ++i)
+                    if (canMean(name, graph.file(i).path)) paths.insert(graph.file(i).path);
+            readers->second = graph.reading(paths, false);
+        }
+        const auto at = graph.find(other->path);
+        return at && readers->second[*at];
+    }
+
+    static std::vector<std::string> includeNames(const Piece& p) {
+        std::vector<std::string> names;
+        for (const Token& token : p.tokens)
+            if (std::string name = isDirective(token.text()) ? includeName(token.text()) : std::string(); !name.empty()) names.push_back(std::move(name));
+        return names;
+    }
+
+    // State of a pragma at a piece, for people.
+    static std::string stateAt(const std::vector<SourceFile>& files, const Piece& p, const std::string& pragma, const std::optional<std::string>& value) {
+        if (!value) return "no #pragma " + pragma;
+        const Piece* from = leftBy(files, p, pragma);
+        const std::vector<std::string> names = from ? includeNames(*from) : std::vector<std::string>();
+        return "#pragma " + pragma + " " + *value + (names.empty() ? "" : " from " + names.back());
+    }
+
+    void otherState(const Ref& a, const Ref& b, const std::string& pragma, const std::optional<std::string>& was, const std::optional<std::string>& now, std::set<std::string>* said = nullptr) {
+        // A header can ask for ten compilers before the line. All of it only helps when there is something to compare it with.
+        const auto brief = [&](std::optional<std::string> value) {
+            if (value && was.has_value() != now.has_value() && value->size() > 160) value = value->substr(0, 157) + "...";
+            return value;
+        };
+        std::string what = " stands under " + stateAt(after_, *b.piece, pragma, brief(now)) + ", was under " + stateAt(before_, *a.piece, pragma, brief(was));
+        if (said && !said->insert(a.piece->file + "\n" + b.piece->file + "\n" + what).second) return;
+        const bool maybeSame = was.has_value() != now.has_value() && throughOthers(*a.piece, *b.piece, pragma, was.has_value());
+        if (maybeSame) what += ". " + (now ? a.piece->file : b.piece->file) + " can get that header through another one, and then it is the same";
+        (maybeSame ? out_.notes : out_.differences).push_back({label(*b.piece) + what, placeOf(a), placeOf(b), {}});
+    }
+
     // #pragma pack around a class is part of its layout.
     void comparePacking() {
         for (const Ref& a : old_.refs) {
             if (a.partner < 0) continue;
             const Ref& b = new_.refs[static_cast<size_t>(a.partner)];
             if (a.piece->packing == b.piece->packing) continue;
-            const auto name = [](const std::string& s) { return s.empty() ? std::string("no #pragma pack") : "#pragma pack " + s; };
-            out_.differences.push_back({label(*b.piece) + " stands under " + name(b.piece->packing) + ", was under " + name(a.piece->packing), placeOf(a), placeOf(b), {}});
+            const auto of = [](const Piece& p) { return p.packing.empty() ? std::nullopt : std::optional(p.packing); };
+            otherState(a, b, "pack", of(*a.piece), of(*b.piece));
         }
     }
 
@@ -919,10 +973,8 @@ private:
             for (const Piece* p : {a.piece, b.piece})
                 for (const auto& [name, value] : p->settings) names.insert(name);
             for (const std::string& name : names) {
-                const auto of = [&](const Piece& p) { return p.settings.count(name) ? "#pragma " + name + " " + p.settings.at(name) : "no #pragma " + name; };
-                const std::string was = of(*a.piece), now = of(*b.piece);
-                if (was == now || !said.insert(a.piece->file + "\n" + b.piece->file + "\n" + was + "\n" + now).second) continue;
-                out_.differences.push_back({label(*b.piece) + " stands under " + now + ", was under " + was, placeOf(a), placeOf(b), {}});
+                const auto of = [&](const Piece& p) { return p.settings.count(name) ? std::optional(p.settings.at(name)) : std::nullopt; };
+                if (of(*a.piece) != of(*b.piece)) otherState(a, b, name, of(*a.piece), of(*b.piece), &said);
             }
         }
     }
@@ -1659,6 +1711,7 @@ private:
 
     // An unknown macro line may belong to the code after it, so it has to stay in front of the same code.
     // A macro that also stands at the very end of a scope, or before a namespace, needs nothing after it.
+    // So does one whose text ends with a bracket or a semicolon, like   #define DEFINE_FREE(T) void free_##T(T* p) { free(p); }
     void macroNeighbours() {
         std::unordered_set<int> whole;
         for (const Side* side : {&old_, &new_})
@@ -1667,6 +1720,8 @@ private:
         auto follower = [](const Ref& ref) -> const Piece* {
             return ref.piece->follower < 0 ? nullptr : &ref.file->pieces[static_cast<size_t>(ref.piece->follower)];
         };
+        std::vector<std::pair<int, Finding>> found;  // the macro, and what to say
+        std::set<std::string> unknown;
         for (Ref& a : old_.refs) {
             if (a.piece->kind != Kind::MacroLine || a.piece->closes || a.partner < 0) continue;
             const Ref& b = new_.refs[static_cast<size_t>(a.partner)];
@@ -1677,8 +1732,32 @@ private:
             const Piece* code = codeAfter(a);
             if (const Piece* now = codeAfter(b); code && now && code->ids == now->ids) continue;
             Finding finding{"macro line " + a.piece->name + " now stands before " + (y ? label(*y) : "nothing") + ", was before " + (x ? label(*x) : "nothing"), placeOf(a), placeOf(b), {}};
-            (whole.count(a.piece->ids[0]) ? out_.notes : out_.differences).push_back(std::move(finding));
+            if (!whole.count(a.piece->ids[0])) unknown.insert(textOf(a.piece->ids[0]));
+            found.emplace_back(a.piece->ids[0], std::move(finding));
         }
+        for (const std::string& name : endWithCode(unknown)) whole.insert(intern(name));
+        for (auto& [macro, finding] : found) (whole.count(macro) ? out_.notes : out_.differences).push_back(std::move(finding));
+    }
+
+    // The macros of these whose text ends with } or ; in each place that defines them.
+    std::vector<std::string> endWithCode(const std::set<std::string>& names) const {
+        if (names.empty() || !repository_.definitions || !repository_.text) return {};
+        std::map<std::string, bool> ends;
+        std::set<std::string> read;
+        for (const Definition& d : repository_.definitions({names.begin(), names.end()})) {
+            if (d.undefines || !read.insert(d.path).second) continue;
+            const SourceFile* changed = find(after_, d.path);
+            for (const Token& token : lex(changed ? changed->text : repository_.text(d.path)).tokens) {
+                const std::string& line = token.text();
+                if (line.rfind("#define ", 0) != 0) continue;
+                const std::string name = line.substr(8, line.find_first_of(" (", 8) - 8);
+                if (names.count(name)) ends.try_emplace(name, true).first->second &= line.back() == '}' || line.back() == ';';
+            }
+        }
+        std::vector<std::string> all;
+        for (const auto& [name, yes] : ends)
+            if (yes) all.push_back(name);
+        return all;
     }
 
     // Includes, using lines and forward declarations have to follow moved code. Only copies are accepted.
@@ -1734,6 +1813,11 @@ private:
                     out_.notes.push_back({label(*ref.piece) + " stands there more than once. The header has an include guard", {}, placeOf(ref), {}});
                     return;
                 }
+                if (isNew && !ref.piece->leaves.empty() && gotCode.count(ref.piece->file)) {  // each class and function is compared with what this header does to it
+                    ref.partner = kExplained;
+                    out_.adjusted.push_back({label(*ref.piece) + " stands there once more, and it only switches a pragma", {}, placeOf(ref), {}});
+                    return;
+                }
                 if (isNew || ref.piece->kind != Kind::Include || (!module && includeName(ref.piece->name).empty())) return;
                 ref.partner = kExplained;
                 if (module) out_.adjusted.push_back({label(*ref.piece) + " was there more than once", placeOf(ref), {}, {}});
@@ -1752,6 +1836,9 @@ private:
                 if (const Ref* same = samePlaceBefore(p, sources[p.file])) {
                     r.partner = kExplained;
                     out_.adjusted.push_back({label(p) + " is " + label(*same->piece) + " from another directory", placeOf(*same), placeOf(r), {}});
+                } else if (const Ref* outside = otherDirectoryBefore(p, sources[p.file])) {
+                    r.partner = kExplained;
+                    out_.notes.push_back({label(p) + " was " + label(*outside->piece) + ". Neither is in the repository, but the directory changed as in other #include lines", placeOf(*outside), placeOf(r), {}});
                 } else if (const Ref* other = otherHeaderBefore(p, sources[p.file])) {
                     out_.differences.push_back({label(p) + " is another file than " + label(*other->piece), placeOf(*other), placeOf(r), {}});
                     r.partner = kExplained;
@@ -1789,11 +1876,11 @@ private:
                     accept(r, true);
                 }
             }
-            if (p.kind == Kind::Directive && lostCode.count(p.file) && onlyForwards(p)) {
+            if (r.partner == -1 && lostCode.count(p.file) && onlyForwards(p)) {
                 r.partner = kExplained;
                 out_.notes.push_back({label(p) + " is new in a header that only includes others now. With -Werror it stops the build", {}, placeOf(r), {}});
             }
-            if (p.kind == Kind::Directive && p.name.rfind("#error", 0) == 0 && gotCode.count(p.file) && !find(before_, p.file) && newCrowd.at(crowdKey(p)) == 1 && sameLine(p)) {
+            if (r.partner == -1 && stopsBuild(p) && gotCode.count(p.file) && !find(before_, p.file) && newCrowd.at(crowdKey(p)) == 1 && sameLine(p)) {
                 r.partner = kExplained;
                 out_.notes.push_back({label(p) + " is copied into a new file, so that one stops the build too", {}, placeOf(r), {}});
             }
@@ -1956,13 +2043,24 @@ private:
         return on(old_) && on(new_);
     }
 
-    // #warning "this header has moved" in an old header that has nothing left but includes.
+    // #warning "this header has moved" in an old header that has nothing left but includes. X_DEPRECATED_HEADER("...") is a macro for that.
     bool onlyForwards(const Piece& p) const {
-        const auto speaks = [](const Piece& q) { return q.name.rfind("#warning ", 0) == 0 || q.name.rfind("#pragma message", 0) == 0; };
+        const auto speaks = [](const Piece& q) {
+            if (q.name.rfind("#warning ", 0) == 0 || q.name.rfind("#pragma message", 0) == 0) return true;
+            const std::string& word = textOf(q.ids[0]);
+            return (q.ids.size() == 4 || (q.ids.size() == 5 && textOf(q.ids[4]) == ";")) && word.find("DEPRECAT") != std::string::npos && textOf(q.ids[1]) == "(" && textOf(q.ids[2])[0] == '"';
+        };
         if (!speaks(p) || !isHeader(p.file) || !find(before_, p.file)) return false;
         const auto& all = find(after_, p.file)->pieces;
         return std::all_of(all.begin(), all.end(), [&](const Piece& q) { return q.kind == Kind::Include || speaks(q); }) &&
                std::any_of(all.begin(), all.end(), [](const Piece& q) { return q.kind == Kind::Include; });
+    }
+
+    // #error, or  static_assert(false, "...")
+    static bool stopsBuild(const Piece& p) {
+        if (p.kind == Kind::Directive) return p.name.rfind("#error", 0) == 0;
+        const auto is = [&](size_t i, const char* word) { return i < p.ids.size() && textOf(p.ids[i]) == word; };
+        return !p.inClass() && (is(0, "static_assert") || is(0, "_Static_assert")) && is(1, "(") && (is(2, "false") || is(2, "0")) && (is(3, ",") || is(3, ")"));
     }
 
     // The same #define line in a second file that received code. Nothing that was there before may use the name.
@@ -2137,6 +2235,35 @@ private:
         for (const Ref& r : old_.refs)
             if (r.piece->kind == Kind::Include && r.piece->ids != p.ids && from.count(r.piece->file) && place(*r.piece) == wanted && (p.condition + " / ").rfind(r.piece->condition.empty() ? "" : r.piece->condition + " / ", 0) == 0) return &r;
         return nullptr;
+    }
+
+    // <asm/arch/x.h> became <mach/x.h>, and nobody has either of them. Another line shows that asm/arch/ is mach/ now, with a header that is there.
+    const Ref* otherDirectoryBefore(const Piece& p, const std::unordered_set<std::string>& from) const {
+        const std::string name = includeName(p.name);
+        if (name.find('/') == std::string::npos || !filesNamed(p.file, name).empty()) return nullptr;
+        for (const Ref& r : old_.refs) {
+            const std::string old = r.piece->kind == Kind::Include ? includeName(r.piece->name) : std::string();
+            if (old.empty() || old == name || r.piece->name.back() != p.name.back() || r.piece->condition != p.condition || (r.piece->file != p.file && !from.count(r.piece->file))) continue;
+            size_t same = 0;  // from the end
+            for (size_t i = 0; i < std::min(old.size(), name.size()) && old[old.size() - 1 - i] == name[name.size() - 1 - i]; ++i)
+                if (old[old.size() - 1 - i] == '/') same = i;
+            if (same == 0 || same + 1 >= old.size() || same + 1 >= name.size()) continue;
+            if (!filesNamed(r.piece->file, old).empty() || std::any_of(before_.begin(), before_.end(), [&](const SourceFile& f) { return canMean(old, f.path); })) continue;
+            if (becameDirectory(old.substr(0, old.size() - same), name.substr(0, name.size() - same))) return &r;
+        }
+        return nullptr;
+    }
+
+    bool becameDirectory(const std::string& was, const std::string& now) const {
+        std::set<std::string> gone, there;
+        for (const Side* side : {&old_, &new_})
+            for (const Ref& r : side->refs)
+                if (r.piece->kind == Kind::Include) (side == &old_ ? gone : there).insert(includeName(r.piece->name));
+        return std::any_of(there.begin(), there.end(), [&](const std::string& name) {
+            if (name.rfind(now, 0) != 0) return false;
+            const std::string old = was + name.substr(now.size());
+            return gone.count(old) && !there.count(old) && !filesNamed({}, name).empty();
+        });
     }
 
     // The same for code that went to another file: <string.h> there, and "string.h" in the file it came from.
@@ -2919,6 +3046,7 @@ private:
 
     const std::vector<SourceFile>& before_;
     const std::vector<SourceFile>& after_;
+    std::map<std::pair<std::string, bool>, std::vector<char>> readersOf_;  // #include line that leaves a pragma open, and whether it is an old one -> files
     const Repository& repository_;
     Side old_, new_;
     std::vector<const SourceFile*> oldUnread_, newUnread_;  // files that could not be taken apart

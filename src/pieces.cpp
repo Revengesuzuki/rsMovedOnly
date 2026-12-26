@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <functional>
 #include <initializer_list>
 #include <optional>
 #include <set>
@@ -483,7 +485,7 @@ std::string pragmaIn(const Ids& ids) {
     const LexResult line = lex("#pragma " + text + "\n");
     if (line.tokens.size() != 1) return {};
     const std::string& name = line.tokens[0].text();
-    for (const char* start : {"pack", "push_macro", "pop_macro", "optimize", "float_control", "runtime_checks", "data_seg", "bss_seg", "const_seg", "code_seg", "warning", "STDC ", "clang attribute", "clang diagnostic",
+    for (const char* start : {"pack", "push_macro", "pop_macro", "optimize", "float_control", "runtime_checks", "data_seg", "bss_seg", "const_seg", "code_seg", "init_seg", "execution_character_set", "options align", "warning", "STDC ", "clang attribute", "clang diagnostic",
                               "clang fp", "clang optimize", "clang section", "GCC diagnostic", "GCC optimize", "GCC pop_options", "GCC push_options", "GCC reset_options", "GCC target", "GCC visibility"})
         if (name.compare(8, std::char_traits<char>::length(start), start) == 0 && name.rfind("#pragma optimize=", 0) != 0) return name;
     return {};
@@ -703,7 +705,8 @@ struct Condition {
 class Splitter {
 public:
     // emptyElse: an #if without #else leaves the brackets as they were before it. That is what a compiler sees that skips it.
-    Splitter(SourceFile& file, std::vector<Token> tokens, bool emptyElse, const PragmaMacros& macros) : file_(file), t_(std::move(tokens)), emptyElse_(emptyElse), macros_(macros) {}
+    Splitter(SourceFile& file, std::vector<Token> tokens, bool emptyElse, const PragmaMacros& macros, const LeavingIncludes& includes)
+        : file_(file), t_(std::move(tokens)), emptyElse_(emptyElse), macros_(macros), includes_(includes) {}
 
     void run() {
         findChecks();
@@ -738,13 +741,30 @@ private:
         return directive.substr(1, end - 1);
     }
 
+    struct Block {
+        size_t start;
+        std::vector<size_t> marks;  // the #if and each #else or #elif
+        bool plain = true;          // no #elif
+    };
+
+    // #ifdef A  ...  #ifdef A   when nothing in between defines A or takes it back
+    bool asksAgain(const std::vector<Block>& around, size_t at_) const {
+        const std::string asks = plainCondition(at(at_));
+        for (const Block& b : around) {
+            if (!b.plain || b.marks.size() != 1 || plainCondition(at(b.start)) != asks) continue;
+            const auto changes = [&](const Token& token) {
+                const std::string& line = token.text();
+                if (line.rfind("#define ", 0) != 0 && line.rfind("#undef ", 0) != 0) return false;
+                const size_t from = line.find(' ') + 1;
+                return asks.find(line.substr(from, line.find_first_of(" (", from) - from)) != std::string::npos;
+            };
+            if (std::none_of(t_.begin() + static_cast<std::ptrdiff_t>(b.start), t_.begin() + static_cast<std::ptrdiff_t>(at_), changes)) return true;
+        }
+        return false;
+    }
+
     // #ifdef A  code  #else  #error  #endif   says nothing about the code: without A nothing is built.
     void findChecks() {
-        struct Block {
-            size_t start;
-            std::vector<size_t> marks;  // the #if and each #else or #elif
-            bool plain = true;          // no #elif
-        };
         std::vector<Block> blocks;
         for (size_t k = 0; k < t_.size(); ++k) {
             if (!isDirective(at(k))) continue;
@@ -752,7 +772,7 @@ private:
             if (w == "if" || w == "ifdef" || w == "ifndef") {
                 blocks.push_back({k, {k}});
             } else if (blocks.empty()) {
-                return;
+                if (w == "endif") return;
             } else if (w == "else") {
                 blocks.back().marks.push_back(k);
             } else if (w.rfind("el", 0) == 0) {
@@ -760,6 +780,7 @@ private:
             } else if (w == "endif") {
                 const Block block = std::move(blocks.back());
                 blocks.pop_back();
+                if (block.plain && block.marks.size() == 1 && asksAgain(blocks, block.start)) checks_.insert(block.start);
                 if (!block.plain || block.marks.size() != 2) continue;
                 const auto stops = [&](size_t from, size_t to) {
                     for (size_t i = from; i < to; ++i)
@@ -1228,6 +1249,10 @@ private:
             piece.head = {};
             tailOf_.clear();
         }
+        // Also for   struct S { ... }  #include "pack_end.h"   where the header has the semicolon.
+        for (size_t i = 0; i < many && !includes_.empty(); ++i)
+            if (const auto it = isDirective(piece.tokens[i].text()) ? includes_.find(piece.tokens[i].text()) : includes_.end(); it != includes_.end())
+                for (const auto& [name, steps] : it->second) piece.leaves[name].insert(piece.leaves[name].end(), steps.begin(), steps.end());
         file_.pieces.push_back(std::move(piece));
     }
 
@@ -1241,13 +1266,22 @@ private:
 
     // Follows the lines of one pragma with a state. askOf gives push, push,VALUE, pop, a value, or nothing when a piece is no
     // such line. Lines under an #if count with their condition. An #if and its #else may each have such a line, and both are one step.
-    // addsUp: a value does not end the ones before it.
+    // addsUp: a value does not end the ones before it. name: of the pragma, for what headers leave behind.
     template <typename AskOf, typename Tell>
-    void followPragma(AskOf askOf, Tell tell, bool addsUp = false) {
+    void followPragma(const std::string& name, AskOf askOf, Tell tell, bool addsUp = false) {
         std::string now;
         std::vector<std::string> outer;
         const std::string* last = nullptr;  // the condition of the line before, when nothing but directives came after it
         std::string beforeLast;
+        // For the file that includes this one: the pops without a push, and then a level for each push without a pop.
+        struct Level {
+            std::string value;
+            bool set = false;
+        };
+        std::vector<Level> levels(1);
+        size_t pops = 0;
+        bool eitherWay = false;  // one branch of an #if has a push and the other a pop, so it depends on a macro
+        std::string lastAsk;
         const auto follow = [&](const std::string& ask, const std::string& where) {
             const bool other = last && !where.empty() && !last->empty() && where != *last;  // the other branch
             const std::string condition = where.empty() ? "" : " under '" + where + "'";
@@ -1255,20 +1289,32 @@ private:
                 if (addsUp) {
                     if (value.empty() && condition.empty()) now.clear();
                     else now += (now.empty() ? "" : ",") + (value.empty() ? "reset" : value) + condition;
+                    levels.back() = {now, true};
                     return;
                 }
                 const std::string kept = other ? now : where.empty() || value.empty() ? std::string() : beforeLast;
                 now = kept + (kept.empty() || value.empty() ? "" : " or ") + (value.empty() ? "" : value + condition);
+                levels.back() = {now, true};
             };
             const std::string was = now;
             beforeLast = now;
-            if (ask.rfind("pop", 0) == 0) {
+            const auto is = [](const std::string& s, const char* word) { return s.rfind(word, 0) == 0; };
+            if (other && ((is(ask, "pop") && is(lastAsk, "push")) || (is(ask, "push") && is(lastAsk, "pop")))) eitherWay = true;
+            lastAsk = ask;
+            if (is(ask, "pop")) {
+                if (!other && levels.size() > 1) {
+                    levels.pop_back();
+                } else if (!other) {
+                    ++pops;
+                    levels.back() = {};
+                }
                 if (!other && !outer.empty()) {
                     now = outer.back();
                     outer.pop_back();
                 }
-            } else if (ask.rfind("push", 0) == 0) {
+            } else if (is(ask, "push")) {
                 if (!other) outer.push_back(was);
+                if (!other) levels.push_back({now, false});
                 if (const size_t comma = ask.rfind(','); comma != std::string::npos) set(ask.substr(comma + 1));
             } else {
                 set(ask);
@@ -1288,15 +1334,33 @@ private:
                 written.name = pragma;
                 if (const std::optional<std::string> line = askOf(written)) follow(*line, p.condition);
             }
+            if (const auto steps = p.leaves.find(name); steps != p.leaves.end())
+                for (const std::string& step : steps->second) follow(step, p.condition);
+        }
+        if (eitherWay || (pops == 0 && levels.size() == 1 && !levels[0].set)) return;
+        std::vector<std::string>& steps = file_.leaves[name];
+        steps.assign(pops, "pop");
+        for (size_t i = 0; i < levels.size(); ++i) {
+            if (i > 0) steps.push_back("push");
+            if (!levels[i].set) continue;
+            const bool more = addsUp && i > 0 && levels[i].value.rfind(levels[i - 1].value, 0) == 0;
+            std::string value = more ? levels[i].value.substr(levels[i - 1].value.size()) : levels[i].value;
+            if (more && value.rfind(',', 0) == 0) value.erase(0, 1);
+            steps.push_back(std::move(value));
         }
     }
 
     // #pragma pack(push, 1)  struct A { ... };  #pragma pack(pop)     The layout of A follows these lines, not only its own text.
     void findPacking() {
         followPragma(
+            "pack",
             [](const Piece& p) -> std::optional<std::string> {
                 if (p.kind == Kind::Directive && p.name.rfind("#pragma pack", 0) == 0) {
-                    const std::string ask = withoutBrackets(p.name.substr(12));
+                    std::string ask = withoutBrackets(p.name.substr(12));
+                    if (ask.rfind("__p", 0) == 0) ask.erase(0, 2);  // __push and __pop of Watcom
+                    if (ask == "0" || ask == "push,0") ask.pop_back();  // what holds without a line
+                    // pack(push, before)   gives this place a name, and the number stays. A macro can be a number.
+                    if (const std::string last = ask.substr(ask.rfind(',') + 1); ask.rfind("push,", 0) == 0 && std::islower(static_cast<unsigned char>(last[0]))) return "push";
                     return ask == "show" ? std::nullopt : std::optional(ask);
                 }
                 if (p.kind != Kind::Include) return std::nullopt;
@@ -1305,12 +1369,44 @@ private:
                 return std::nullopt;
             },
             [](Piece& p, const std::string& now) {
-                // A function can have a class in it.
-                bool inside = false;
-                if (p.kind == Kind::Function && !now.empty())
-                    for (size_t i = 0; i + 2 < p.ids.size() && !inside; ++i) inside = classKey(textOf(p.ids[i])) && (textOf(p.ids[i + 1]) == "{" || textOf(p.ids[i + 2]) == "{");
-                if (p.kind == Kind::Class || inside) p.packing = now;
+                if (!now.empty() && hasLayout(p)) p.packing = now;
             });
+    }
+
+    // A class, or a function with a class in it.
+    static bool hasLayout(const Piece& p) {
+        if (p.kind == Kind::Function)
+            for (size_t i = 0; i + 2 < p.ids.size(); ++i)
+                if (classKey(textOf(p.ids[i])) && (textOf(p.ids[i + 1]) == "{" || textOf(p.ids[i + 2]) == "{")) return true;
+        return p.kind == Kind::Class;
+    }
+
+    // Log log;   Log log = make();   std::string s = "x";   run code when the program starts,   int n = 1;   const char* s = "x";   do not.
+    static bool madeAtStart(const Piece& p) {
+        if (p.kind != Kind::Variable || p.inClass()) return false;
+        bool plain = false, isExtern = false, value = false, call = false;
+        int angles = 0;
+        for (size_t i = 0; i < p.ids.size(); ++i) {
+            const std::string& word = textOf(p.ids[i]);
+            if (word == "constexpr" || word == "constinit") return false;
+            if (word == "extern") isExtern = true;
+            if (!value && (word == "=" || word == "{" || word == "(")) value = true;
+            if (value) call = call || word == "(" || word == "new";
+            else if (word == "<") ++angles;
+            else if (word == ">") --angles;
+            else if (word == ">>") angles -= 2;
+            else if (angles == 0) plain = plain || oneOf(word, {"*", "int", "char", "bool", "float", "double", "long", "short", "unsigned", "signed", "size_t", "wchar_t"});
+        }
+        return isExtern && !value ? false : !plain || call;
+    }
+
+    // "\xc3\xa4" or "\\u00e4", which a compiler writes in one character set or another. L"" and u8"" have their own.
+    static bool foreignText(const Piece& p) {
+        return p.kind != Kind::Define && std::any_of(p.ids.begin(), p.ids.end(), [](int id) {
+                   const std::string& text = textOf(id);
+                   if (text[0] != '"' && text[0] != '\'' && text.rfind("R\"", 0) != 0) return false;
+                   return std::any_of(text.begin(), text.end(), [](char c) { return static_cast<unsigned char>(c) > 127; }) || text.find("\\u") != std::string::npos || text.find("\\U") != std::string::npos;
+               });
     }
 
     // #pragma omp declare simd   says something about the function after it, and   #pragma weak f   about the one with this name.
@@ -1389,11 +1485,11 @@ private:
             if (has(p.ids, "extern") && !value) return false;
             return kind == "data" ? value : kind == "const" ? has(p.ids, "const") || has(p.ids, "constexpr") : true;
         };
-        std::string segment;  // the kind that is followed now
+        std::function<bool(const Piece&)> about;  // the pieces that the pragma says something about, when they are not simply all functions
         const auto follow = [&](const std::string& name, auto askOf, bool addsUp = false) {
-            followPragma(askOf, [&](Piece& p, const std::string& now) {
-                if (!segment.empty()) {
-                    if (!now.empty() && stored(p, segment)) p.settings[name] = now;
+            followPragma(name, askOf, [&](Piece& p, const std::string& now) {
+                if (about) {
+                    if (!now.empty() && about(p)) p.settings[name] = now;
                     return;
                 }
                 const bool code = p.kind == Kind::Function;
@@ -1402,7 +1498,7 @@ private:
                 if (!now.empty() && (any || (name == "GCC visibility" || name == "omp declare target" ? seen : code))) p.settings[name] = now;
             }, addsUp);
         };
-        if (std::none_of(file_.pieces.begin(), file_.pieces.end(), [](const Piece& p) { return !p.pragmas.empty() || (p.kind == Kind::Directive && p.name.rfind("#pragma ", 0) == 0); })) return;
+        if (std::none_of(file_.pieces.begin(), file_.pieces.end(), [](const Piece& p) { return !p.pragmas.empty() || !p.leaves.empty() || (p.kind == Kind::Directive && p.name.rfind("#pragma ", 0) == 0); })) return;
         follow("GCC visibility", [&](const Piece& p) -> std::optional<std::string> {
             const auto ask = rest(p, "#pragma GCC visibility");
             return ask && ask->rfind("push", 0) == 0 ? "push," + ask->substr(4) : ask;
@@ -1420,6 +1516,9 @@ private:
         std::set<std::string> owners;
         for (const Piece& p : file_.pieces)
             if (const auto name = owner(p)) owners.insert(*name);
+        for (const Piece& p : file_.pieces)
+            for (const auto& [name, steps] : p.leaves)
+                if (name.rfind(attribute, 0) == 0) owners.insert(name.substr(attribute.size()));
         for (const std::string& name : owners) {
             follow(attribute + name, [&](const Piece& p) -> std::optional<std::string> {
                 if (owner(p) != name) return std::nullopt;
@@ -1492,8 +1591,8 @@ private:
             const size_t open = text.find('"', from), close = open == std::string::npos ? open : text.find('"', open + 1);
             return close == std::string::npos ? std::string() : text.substr(open, close - open + 1);
         };
-        for (const char* kind : {"data", "bss", "const", "code"}) {
-            segment = kind;
+        for (const std::string segment : {"data", "bss", "const", "code"}) {
+            about = [&](const Piece& p) { return stored(p, segment); };
             follow(segment + "_seg", [&](const Piece& p) -> std::optional<std::string> {
                 const auto ask = rest(p, ("#pragma " + segment + "_seg").c_str());
                 if (!ask) return std::nullopt;
@@ -1504,7 +1603,7 @@ private:
         }
         const std::pair<const char*, const char*> sections[] = {{"data", "data"}, {"bss", "bss"}, {"rodata", "const"}, {"text", "code"}};
         for (const auto& [word, kind] : sections) {
-            segment = kind;
+            about = [&, stores = kind](const Piece& p) { return stored(p, stores); };
             follow(std::string("clang section ") + word, [&, start = std::string(" ") + word + "="](const Piece& p) -> std::optional<std::string> {
                 if (p.kind != Kind::Directive || p.name.rfind("#pragma clang section", 0) != 0) return std::nullopt;
                 std::string plain;  // without spaces around =
@@ -1519,6 +1618,18 @@ private:
                 return name == "\"\"" ? std::string() : name;
             });
         }
+        about = madeAtStart;
+        follow("init_seg", [&](const Piece& p) { return rest(p, "#pragma init_seg"); });
+        about = foreignText;
+        follow("execution_character_set", [&](const Piece& p) { return rest(p, "#pragma execution_character_set"); });
+        // #pragma options align=packed   of Apple. Each line can be taken back with align=reset.
+        about = hasLayout;
+        follow("options align", [&](const Piece& p) -> std::optional<std::string> {
+            auto ask = rest(p, "#pragma options align");
+            if (!ask) return std::nullopt;
+            std::erase(*ask, '=');
+            return *ask == "reset" ? "pop" : "push," + *ask;
+        });
     }
 
     static std::string withoutBrackets(const std::string& s) {
@@ -1538,6 +1649,7 @@ private:
     std::vector<Token> t_;
     bool emptyElse_;
     const PragmaMacros& macros_;
+    const LeavingIncludes& includes_;
     std::map<std::string, int> weight_;
     size_t i_ = 0;
     size_t guardIf_ = kNoGuard;
@@ -1640,7 +1752,7 @@ void joinStrings(std::vector<Token>& tokens) {
 
 }  // namespace
 
-SourceFile readSource(std::string path, std::string text, const PragmaMacros& macros) {
+SourceFile readSource(std::string path, std::string text, const PragmaMacros& macros, const LeavingIncludes& includes) {
     SourceFile file;
     file.path = std::move(path);
     file.text = std::move(text);
@@ -1655,7 +1767,7 @@ SourceFile readSource(std::string path, std::string text, const PragmaMacros& ma
     for (const Token& token : lexed.tokens) file.allTokens.push_back(token.id);
     if (!file.error.empty()) return file;
     file.whole = true;
-    Splitter(file, lexed.tokens, false, macros).run();
+    Splitter(file, lexed.tokens, false, macros, includes).run();
     if (file.error.empty()) return file;
     // #ifdef A  switch (x) {  #else  ...  #endif  ...  #ifdef A  }  #endif
     SourceFile again = file;
@@ -1663,7 +1775,7 @@ SourceFile readSource(std::string path, std::string text, const PragmaMacros& ma
     again.innerGuards.clear();
     again.error.clear();
     again.errorLine = 0;
-    Splitter(again, std::move(lexed.tokens), true, macros).run();
+    Splitter(again, std::move(lexed.tokens), true, macros, includes).run();
     if (again.error.empty()) return again;
     return file;
 }
@@ -1709,6 +1821,13 @@ void readPragmaMacros(const std::string& text, const std::set<std::string>& word
         }
         if (body.error.empty() && ids.empty() && !pragmas.empty() && std::none_of(pragmas.begin(), pragmas.end(), [](const std::string& pragma) { return pragma.empty(); })) macros[name] = std::move(pragmas);
     }
+}
+
+std::vector<std::string> includeLines(const SourceFile& file) {
+    std::vector<std::string> lines;
+    for (const int id : std::set<int>(file.allTokens.begin(), file.allTokens.end()))
+        if (textOf(id).rfind("#include ", 0) == 0 || textOf(id).rfind("#import ", 0) == 0) lines.push_back(textOf(id));
+    return lines;
 }
 
 std::string join(const Ids& ids) {

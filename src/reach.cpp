@@ -118,6 +118,36 @@ std::vector<Definition> definitionsOf(const std::string& path, const std::string
     return all;
 }
 
+std::string includeName(const std::string& directive) {
+    const size_t a = directive.find(' ') + 1;  // after "#include " or "#import "
+    if (directive.size() < a + 3 || (directive[a] != '<' && directive[a] != '"')) return {};
+    const size_t b = directive.find(directive[a] == '<' ? '>' : '"', a + 1);
+    return b == directive.size() - 1 ? directive.substr(a + 1, b - a - 1) : std::string();
+}
+
+LeavingIncludes leavingIncludes(const SourceFile& file, const std::map<std::string, Leaves>& headers) {
+    LeavingIncludes found;
+    if (std::all_of(headers.begin(), headers.end(), [](const auto& header) { return header.second.empty(); })) return found;
+    const std::string directory = file.path.substr(0, file.path.rfind('/') + 1);
+    for (const std::string& line : includeLines(file)) {
+        const std::string name = includeName(line);
+        if (name.empty()) continue;
+        const Leaves* leaves = nullptr;
+        bool same = true;
+        if (const auto beside = headers.find(plainPath(directory + name)); line.back() == '"' && beside != headers.end()) {
+            leaves = &beside->second;
+        } else {
+            for (const auto& [path, left] : headers) {
+                if (!canMean(name, path)) continue;
+                same = same && (!leaves || *leaves == left);
+                leaves = &left;
+            }
+        }
+        if (leaves && same && !leaves->empty()) found[line] = *leaves;
+    }
+    return found;
+}
+
 IncludeGraph::IncludeGraph(const std::vector<const FileLines*>& files) : files_(files), readers_(files.size()) {
     std::unordered_map<std::string, std::vector<size_t>> named;  // last part -> files
     for (size_t i = 0; i < files_.size(); ++i) {

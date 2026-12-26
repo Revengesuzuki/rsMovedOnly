@@ -9,6 +9,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "pieces.h"
+
 namespace rsmo {
 
 // a/b/../c.h   is   a/c.h
@@ -42,6 +44,12 @@ struct Definition {
 };
 std::optional<Definition> definitionIn(const std::string& path, int number, const std::string& line);
 std::vector<Definition> definitionsOf(const std::string& path, const std::string& text);
+
+std::string includeName(const std::string& directive);
+
+// The #include lines of a file whose headers leave a pragma open. headers has all files that the names can mean, most of them
+// with nothing. A line that can mean two files which do not leave the same is left out.
+LeavingIncludes leavingIncludes(const SourceFile& file, const std::map<std::string, Leaves>& headers);
 
 // Who includes whom. Nothing knows the include paths of the build, so a name can mean every file with this end, unless
 // there is one next to the file that asks. Conditions around an #include do not count.

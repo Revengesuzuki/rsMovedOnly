@@ -4,6 +4,7 @@
 #include "git.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cstdint>
 #include <map>
@@ -81,6 +82,26 @@ bool isObjectiveC(const std::string& text) {
     return false;
 }
 
+// Assembler projects use .inc too. Such a file has a line like  .byte 1,  Name::  or  %define X,  and none that ends like a line of C.
+bool isAssembler(const std::string& text) {
+    const auto name = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+    bool found = false;
+    for (size_t at = 0; at < text.size();) {
+        const size_t end = std::min(text.find('\n', at), text.size());
+        std::string line = text.substr(at, end - at);
+        at = end + 1;
+        const bool indented = line.starts_with(' ') || line.starts_with('\t');
+        line.erase(0, line.find_first_not_of(" \t"));
+        while (!line.empty() && (line.back() == ' ' || line.back() == '\t' || line.back() == '\r')) line.pop_back();
+        if (line.empty()) continue;
+        if (line.back() == ';' || line.back() == '{' || line.back() == '}') return false;
+        const size_t word = static_cast<size_t>(std::find_if_not(line.begin() + 1, line.end(), name) - line.begin());
+        if (line[0] == '.' || line[0] == '%') found = found || (word > 2 && (word == line.size() || line[word] == ' ' || line[word] == '\t'));
+        else found = found || (!indented && name(line[0]) && line.compare(word, 2, "::") == 0 && (word + 2 == line.size() || line[word + 2] == ' ' || line[word + 2] == '\t'));
+    }
+    return found;
+}
+
 Change readChange(const std::string& repo, const std::string& base, const std::string& head, bool direct) {
     Change change;
     change.base = commitId(repo, base);
@@ -128,7 +149,8 @@ Change readChange(const std::string& repo, const std::string& base, const std::s
         f.hasNew = !absent(row.newId);
         if (f.hasOld) f.oldText = blobs.at(row.oldId);
         if (f.hasNew) f.newText = blobs.at(row.newId);
-        if (f.path.ends_with(".m") && !isObjectiveC(f.oldText) && !isObjectiveC(f.newText)) {
+        const bool assembler = f.path.ends_with(".inc") && (!f.hasOld || isAssembler(f.oldText)) && (!f.hasNew || isAssembler(f.newText));
+        if (assembler || (f.path.ends_with(".m") && !isObjectiveC(f.oldText) && !isObjectiveC(f.newText))) {
             change.others.push_back(f.path);
             continue;
         }
@@ -214,6 +236,8 @@ std::optional<std::vector<TextFile>> filesOf(const std::string& repo, const std:
 
 }  // namespace
 
+bool isPartial(const std::string& repo) { return !promisor(repo).empty(); }
+
 std::optional<std::vector<TextFile>> filesWithWords(const std::string& repo, const std::string& commit, const std::vector<std::string>& words) {
     if (!promisor(repo).empty()) return std::nullopt;
     std::vector<std::string> ask = {"git", "-C", repo, "grep", "-I", "-w", "-F", "-l", "-z", "--full-name"};
@@ -225,6 +249,21 @@ std::optional<std::vector<TextFile>> filesWithWords(const std::string& repo, con
 std::vector<TextFile> headersWithPragmas(const std::string& repo, const std::string& commit) {
     if (!promisor(repo).empty()) return {};
     return filesOf(repo, commit, {"git", "-C", repo, "grep", "-I", "-F", "-l", "-z", "--full-name", "-e", "_Pragma", "-e", "__pragma", commit, "--", ":/*.h", ":/*.hh", ":/*.hpp", ":/*.hxx", ":/*.inc", ":/*.inl"}).value_or(std::vector<TextFile>());
+}
+
+std::vector<TextFile> withStatePragmas(const std::string& repo, const std::string& commit, const std::vector<std::string>& paths) {
+    if (isPartial(repo)) return {};
+    const std::string words =
+        "(ragma[ \t(]+\"?(pack|optimize|float_control|runtime_checks|managed|unmanaged|fenv_access|fp_contract|data_seg|bss_seg|const_seg|code_seg|init_seg|execution_character_set|options[ \t]+align|STDC|"
+        "clang[ \t]+(attribute|fp|optimize|section)|GCC[ \t]+(visibility|optimize|target|p[a-z]+_options|reset_options)|omp[ \t]+[a-z \t]*declare[ \t]+target)|pshpack|poppack)";
+    std::vector<TextFile> all;
+    constexpr size_t kAtOnce = 200;  // a command line has a limit
+    for (size_t from = 0; from < paths.size(); from += kAtOnce) {
+        std::vector<std::string> ask = {"git", "-C", repo, "grep", "-a", "-E", "-l", "-z", "--full-name", "-e", words, commit, "--"};
+        for (size_t i = from; i < std::min(paths.size(), from + kAtOnce); ++i) ask.push_back(":(top,literal)" + paths[i]);
+        if (auto files = filesOf(repo, commit, ask)) std::move(files->begin(), files->end(), std::back_inserter(all));
+    }
+    return all;
 }
 
 // -a below: .gitattributes can call a header binary to keep it out of diffs.
@@ -259,6 +298,7 @@ std::optional<std::vector<FileLines>> directivesOf(const std::string& repo, cons
 
 std::vector<Definition> definitionsIn(const std::string& repo, const std::string& commit, const std::vector<std::string>& names) {
     std::vector<Definition> all;
+    if (isPartial(repo)) return all;
     const std::unordered_set<std::string> wanted(names.begin(), names.end());
     constexpr size_t kAtOnce = 200;  // a command line has a limit
     for (size_t from = 0; from < names.size(); from += kAtOnce) {
