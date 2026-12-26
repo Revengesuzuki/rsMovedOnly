@@ -94,7 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v0.13.0
+      - uses: Revengesuzuki/rsMovedOnly@v0.14.0
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
@@ -105,13 +105,13 @@ Names can mean something else in another file, and global variables may be initi
 
 Files in other languages are listed, not checked. A yes says nothing about your `CMakeLists.txt`. MATLAB and others use `.m` too, so such a file counts as Objective-C only when it has a line like `#import` or `@implementation`.
 
-Two kinds of spacing are ignored that can matter in rare code: spaces between tokens inside a macro that turns its argument into text, and line numbers seen by `__LINE__`.
+Some differences are ignored that can matter in rare code: spaces between tokens inside a macro that turns its argument into text, `"a" "b"` for `"ab"` there, and line numbers seen by `__LINE__`.
 
 ## How it was tried
 
 The tests take a clean move and spoil it in one spot at a time: a letter, a digit, an operator, a space in a string, a line removed or added. None of the 1,193 spoiled versions gets a yes. The tests also put a second copy of a line in another place, 1,115 times, and change something behind a character that the reader may not know, 4,968 times. None of these gets a yes either.
 
-The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were eight rounds with different commits, 11,212 of them with C or C++ in them, and 3,031 got a yes. Most commits of the last two rounds split or move a file and do not claim that nothing else changed. 1,800 of these 5,910 got a yes.
+The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were nine rounds with different commits, 12,810 of them with C or C++ in them, and 3,604 got a yes. Most commits of the last three rounds split or move a file and do not claim that nothing else changed. 2,373 of these 7,508 got a yes.
 
 It ran on 542 whole pull requests too, with 2 to 30 commits each, whose title or commits speak of a move or a split. 38 got a yes. In 33 of them, and in no other, each commit alone got a yes too. We read 99 of the no answers, drawn at random, and found no false alarm.
 
@@ -129,7 +129,9 @@ For 0.9.0 we looked for such answers on purpose, with lines copied to other plac
 
 0.13.0 asks what the surroundings of moved code say. Code with `#ifdef X` in it can go to a file that does not include the header with `X`, and a compiler says nothing. `#include "util.h"` can mean another file in another directory, and 0.12.0 gave a yes for that. Code can leave a `#pragma push_macro`, or a `_Pragma("pack(1)")`. The last one makes the answer a no, the second one too when the line went with its file, and the others are listed under "Look at these yourself". On 10,627 commits from 302 projects these came up in 32, and no answer changed. A vague note about `#undef` lines, which came in 386 of them, is gone.
 
-Many no answers are right, because "no functional change" is often more than a move. To see how many are not, we read 100 random ones in each round. Between 1 and 16 were false alarms, 1 in the last round: the code had only changed its place, and the tool did not accept something around it. The rules changed after each round, and what was found is fixed. New projects brought new kinds each time, so expect some in yours. [docs/status.md](docs/status.md) has the numbers of each round.
+0.14.0 looks at `#pragma` lines that belong to one function. After `#pragma omp declare simd` or with `#pragma weak f`, a function could go to another file and leave its line behind, and 0.13.0 gave a yes. It also reads macros like `PACK_BEGIN` that stand for `#pragma pack(push, 1)`. Neither changed an answer on the same 13,807 commits. Eight of them got a yes that were a no before, because of things we found while reading: a long string cut into two, headers that Qt writes, `"../../x.h"` after a move one directory down, and copies of `#pragma` lines that only switch warnings.
+
+Many no answers are right, because "no functional change" is often more than a move. To see how many are not, we read 100 random ones in each round. Between 1 and 16 were false alarms, 2 in the last round: the code had only changed its place, and the tool did not accept something around it. The rules changed after each round, and what was found is fixed. New projects brought new kinds each time, so expect some in yours. [docs/status.md](docs/status.md) has the numbers of each round.
 
 ## License
 
