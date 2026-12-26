@@ -79,6 +79,7 @@ struct SourceFile {
     std::vector<Piece> pieces;
     std::vector<std::string> comments;
     Ids allTokens;
+    bool whole = false;    // allTokens has the whole file, even when it could not be taken apart
     bool guarded = false;  // include guard or #pragma once
     std::vector<std::string> innerGuards;  // names of guards around a part of the file
     std::string error;     // empty when every piece could be separated

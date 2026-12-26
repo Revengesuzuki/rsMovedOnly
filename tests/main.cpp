@@ -48,7 +48,7 @@ rsmo::Report check(const Files& before, const Files& after, bool onlyC) {
     };
     repository.includedBefore = [](const std::string& directive) -> std::optional<bool> {
         if (directive == "#include <outside/unknown.h>") return std::nullopt;
-        return directive == "#include <outside/known.h>";
+        return directive == "#include <outside/known.h>" || directive == "@import Known;" || directive == "@import Known.Part;";
     };
     repository.hasCpp = [&] { return !onlyC; };
     return rsmo::compare(a, b, repository);

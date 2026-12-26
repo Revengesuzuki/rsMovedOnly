@@ -236,6 +236,89 @@ TEST(unreadable_files_are_never_a_yes) {
     EXPECT(r.unreadable.size() == 1);
 }
 
+TEST(a_change_behind_a_character_that_stops_the_reader) {
+    const auto twice = [](const std::string& before, const std::string& after) { return check({{"a.cpp", before}}, {{"a.cpp", after}}).verdict; };
+    EXPECT(twice("int a = @ 1;\nint f() { return 1; }", "int a = @ 1;\nint f() { return 2; }") == Verdict::CannotTell);
+    EXPECT(twice(std::string("int a;\0int b;", 13), std::string("int a;\0int c;", 13)) == Verdict::CannotTell);
+    EXPECT(twice("int a = @ 1;", "int a = @ 1;") == Verdict::Yes);  // only its mode changed
+}
+
+TEST(an_unreadable_file_that_only_has_another_name) {
+    const std::string broken = "int f() { return (1; }\nint g() { return 2; }\n";
+    const Report r = check({{"old/a.c", "#include \"b.h\"\n" + broken}, {"b.c", "int h() { return 1; }\nint k;"}}, {{"new/a.c", "#include \"b.h\"\n// comment\n" + broken}, {"b.c", "int k;"}, {"c.c", "int h() { return 1; }"}});
+    EXPECT(yes(r));
+    EXPECT(r.unreadable.empty());
+    EXPECT(mentions(r.adjusted, "old/a.c is now new/a.c. It could not be read, but only comments and spaces in it can differ"));
+    EXPECT(check({{"old/a.c", broken}}, {{"new/a.c", broken + "int i;"}}).verdict == Verdict::CannotTell);
+    EXPECT(check({{"old/a.c", broken}}, {{"new/a.c", broken}, {"new/b.c", broken}}).verdict == Verdict::CannotTell);
+    EXPECT(check({{"old/a.c", "int a = @ 1; int b;"}}, {{"new/a.c", "int a = @ 1; int c;"}}).verdict == Verdict::CannotTell);
+    EXPECT(yes(check({{"old/a.c", "int a = @ 1; int b;"}}, {{"new/a.c", "int a = @ 1; int b;"}})));
+}
+
+TEST(a_no_that_needs_no_unreadable_file) {
+    const std::string broken = "int z() { return (1; }\n", f = "int f(int a) { return a + 1; }\n", g = "int g(int a) { return a + 2; }\n";
+    const auto with = [&](const std::string& oldA, const std::string& newA, const std::string& oldZ, const std::string& newZ) { return check({{"a.c", oldA}, {"z.c", oldZ}}, {{"a.c", newA}, {"z.c", newZ}}); };
+    // f changed in a file that can be read, and the other file has neither form of it
+    const Report r = with(f + g, g + "int f(int a) { return a + 3; }", broken, broken + "int y;");
+    EXPECT(no(r));
+    EXPECT(r.unreadable.size() == 2);
+    EXPECT(r.differences.size() == 1);
+    // f is gone and nobody has it
+    EXPECT(no(with(f + g, g, broken, broken + "int y;")));
+    EXPECT(no(with(g, f + g, broken, broken + "int y;")));
+    EXPECT(no(with("enum E { a, b };", "enum E { b, a };", broken, broken + "int y;")));
+    // it went to the unreadable file, or came from there
+    const Report to = with(f + g, g, broken, broken + f);
+    EXPECT(to.verdict == Verdict::CannotTell);
+    EXPECT(to.differences.empty());
+    EXPECT(to.unread == 1);
+    const Report from = with(g, "static " + f + g, broken + f, broken);
+    EXPECT(from.verdict == Verdict::CannotTell);
+    EXPECT(with(g, f + g, broken + f, broken).unread == 1);
+    // the same body, so it may be the one that is missing
+    EXPECT(with("static " + f, "", broken, broken + f).verdict == Verdict::CannotTell);
+    // a file that was readable before
+    const Report half = check({{"a.c", f + g}}, {{"a.c", f + g + broken}});
+    EXPECT(half.verdict == Verdict::CannotTell);
+    EXPECT(half.differences.empty());
+    EXPECT(half.unread == 2);
+    // pieces with rules of their own are no proof: the function may be in the other file
+    EXPECT(with("int f(int a);", "", broken, broken + "int y;").verdict == Verdict::CannotTell);
+    EXPECT(with("#include <new.h>\n" + g, g, broken, broken + "int y;").verdict == Verdict::CannotTell);
+    // the default may stand in a declaration there, with braces or without
+    const std::string body = " { return a.x + 4; }\n", spoiled = "int z() { return (1; }\n";
+    EXPECT(check({{"a.cpp", "int f(S a = 1)" + body}, {"z.cpp", spoiled}}, {{"a.cpp", "int f(S a)" + body}, {"z.cpp", spoiled + "int f(S a = 1);"}}).verdict == Verdict::CannotTell);
+    EXPECT(check({{"a.cpp", "int f(S a = {})" + body}, {"z.cpp", spoiled}}, {{"a.cpp", "int k;"}, {"z.cpp", spoiled + "int f(S a = {});\nint f(S a)" + body}}).verdict == Verdict::CannotTell);
+    EXPECT(check({{"a.cpp", "A::A() : x{1} { go(1); }"}, {"z.cpp", spoiled}}, {{"a.cpp", "A::A() : x{2} { go(1); }"}, {"z.cpp", spoiled + "int y;"}}).verdict == Verdict::No);
+    // nobody knows what stands behind the character
+    EXPECT(with(f + g, g, "int a = @ 1;", "int a = @ 1; int b;").verdict == Verdict::CannotTell);
+    // these may differ in moved code
+    EXPECT(with("const char *id() { return \"$Id: a.c,v 1.1 2020/01/01 me Exp $\"; }", "", broken, broken + "const char *id() { return \"$Id: z.c,v 1.1 2021/01/01 me Exp $\"; }").verdict == Verdict::CannotTell);
+    EXPECT(with("int t[] = {\n1 };\nint v() {\n#include \"a/v.def\"\n}", "int t[] = {\n1 };", broken, broken + "int v() {\n#include \"b/v.def\"\n}").verdict == Verdict::CannotTell);
+}
+
+TEST(a_line_that_only_looks_like_a_declaration) {
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n";
+    const auto copied = [&](const std::string& line) { return yes(check({{"a.cpp", line + f + g}}, {{"a.cpp", line + g}, {"b.cpp", f + line}})); };
+    const auto lost = [&](const std::string& line) { return yes(check({{"a.cpp", line + f}, {"b.cpp", line + g}}, {{"a.cpp", line + f + g}})); };
+    // a macro, or an object that is made from another one
+    for (const char* line : {"REGISTER(foo, bar);\n", "REGISTER(foo);\n", "register_it(foo, bar);\n", "TEST_P(A, ::b::c(d()));\n", "Registrar r(foo);\n", "static Registrar r(n::foo, bar);\n"}) {
+        EXPECT(!copied(line));
+        EXPECT(!lost(line));
+    }
+    for (const char* line : {"int h(int);\n", "int h();\n", "void h(void);\n", "extern int h(size_t);\n", "int h(size_t n);\n", "int h(const S&);\n"}) {
+        EXPECT(copied(line));
+        EXPECT(lost(line));
+    }
+    // at the top of a new file it is like one without a semicolon
+    const Report top = check({{"a.cpp", "CHANNEL(x);\n" + f + g}}, {{"a.cpp", "CHANNEL(x);\n" + g}, {"b.cpp", "CHANNEL(x);\n" + f}});
+    EXPECT(yes(top));
+    EXPECT(mentions(top.notes, "macro line CHANNEL(x) is copied to the top of a new file"));
+    // the function itself says what the line is, also in old C
+    EXPECT(yes(check({{"a.c", "h(a) { return a; }\n" + f}, {"b.c", g}}, {{"a.c", "h(a) { return a; }\n"}, {"b.c", "h(a);\n" + f + g}})));
+    EXPECT(yes(check({{"a.cpp", "int h(S) { return 1; }\n" + f}, {"b.cpp", g}}, {{"a.cpp", "int h(S) { return 1; }\n"}, {"b.cpp", "int h(S);\n" + f + g}})));
+}
+
 TEST(comments_and_spacing) {
     const Report r = check({{"a.cpp", "int f() { return 1; } // one"}}, {{"b.cpp", "// uno\nint f()\n{\n\treturn 1;\n}"}});
     EXPECT(yes(r));
@@ -252,6 +335,25 @@ TEST(an_outside_include_that_other_files_use) {
     EXPECT(mentions(r.notes, "'#include <outside/known.h>' was in none of the old files"));
     EXPECT(no(after("#include <outside/new.h>")));
     EXPECT(no(check({{"a.cpp", "int f();"}}, {{"a.cpp", "#include <outside/known.h>\nint f();"}})));  // nothing moved
+}
+
+TEST(a_module_that_other_files_import) {
+    const Files before = {{"a.mm", "@import Old;\nint f() { return 1; }\nint g() { return 2; }"}};
+    auto after = [&](const std::string& import) { return check(before, {{"a.mm", "@import Old;\nint g() { return 2; }"}, {"b.mm", import + "\nint f() { return 1; }"}}); };
+    const Report r = after("@import Known;");
+    EXPECT(yes(r));
+    EXPECT(mentions(r.notes, "'@import Known;' was in none of the old files"));
+    EXPECT(yes(after("@import Known.Part;")));
+    EXPECT(yes(after("@import Old;")));
+    EXPECT(no(after("@import New;")));
+    EXPECT(no(after("@import Known.New;")));
+    EXPECT(no(after("@import Known")));  // the function would belong to it
+    EXPECT(no(check({{"a.mm", "int f();"}}, {{"a.mm", "@import Known;\nint f();"}})));  // nothing moved
+    // the file that gave its code away needs the module no more
+    EXPECT(yes(check(before, {{"a.mm", "int g() { return 2; }"}, {"b.mm", "@import Old;\nint f() { return 1; }"}})));
+    EXPECT(no(check({{"a.mm", "@import Old;\nint f() { return 1; }"}}, {{"a.mm", "int f() { return 1; }"}})));
+    // a module is read once, however often a file asks for it
+    EXPECT(yes(check({{"a.mm", "@import Old;\n@import Old;\nint f();"}}, {{"a.mm", "@import Old;\nint f();"}})));
 }
 
 TEST(an_include_for_a_file_that_lost_its_header) {

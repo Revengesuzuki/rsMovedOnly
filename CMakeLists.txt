@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(rsMovedOnly VERSION 0.7.0 LANGUAGES CXX)
+project(rsMovedOnly VERSION 0.8.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,6 +12,7 @@ find_package(Threads REQUIRED)
 
 add_library(rsmo STATIC
   src/align.cpp
+  src/build.cpp
   src/compare.cpp
   src/git.cpp
   src/lexer.cpp
@@ -33,7 +34,7 @@ install(TARGETS rsmovedonly)
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(rsmo_tests tests/main.cpp tests/cases.cpp tests/reading.cpp tests/spoil.cpp)
+  add_executable(rsmo_tests tests/main.cpp tests/build.cpp tests/cases.cpp tests/reading.cpp tests/spoil.cpp)
   target_link_libraries(rsmo_tests PRIVATE rsmo)
   add_test(NAME rsmo_tests COMMAND rsmo_tests)
   add_test(NAME command_line COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:rsmovedonly>

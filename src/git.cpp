@@ -136,22 +136,9 @@ Change readChange(const std::string& repo, const std::string& base, const std::s
     return change;
 }
 
-std::vector<Line> linesWith(const std::string& repo, const std::string& commit, const std::string& path, const std::string& word) {
-    const ProcessResult r = runProcess({"git", "-C", repo, "cat-file", "blob", commit + ":" + path}, {}, true);
-    std::vector<Line> found;
-    if (r.status != 0) return found;
-    std::istringstream text(r.out);
-    std::string line;
-    const auto part = [](char c) { return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
-    for (int number = 1; std::getline(text, line); ++number)
-        for (size_t at = line.find(word); at != std::string::npos; at = line.find(word, at + 1)) {
-            const size_t end = at + word.size();
-            if ((at > 0 && part(line[at - 1])) || (end < line.size() && part(line[end]))) continue;
-            const size_t from = line.find_first_not_of(" \t"), to = line.find_last_not_of(" \t\r");
-            found.push_back({number, line.substr(from, to - from + 1)});
-            break;
-        }
-    return found;
+std::string readFile(const std::string& repo, const std::string& commit, const std::string& path) {
+    ProcessResult r = runProcess({"git", "-C", repo, "cat-file", "blob", commit + ":" + path}, {}, true);
+    return r.status == 0 ? std::move(r.out) : std::string();
 }
 
 std::vector<std::string> listFiles(const std::string& repo, const std::string& commit) {
@@ -172,13 +159,13 @@ std::string directoryOf(const std::string& path) {
     return slash == std::string::npos ? std::string() : path.substr(0, slash);
 }
 
-// "#  include <a.h> // why"  has the line  "#include <a.h>".  wanted is only  <a.h>
+// "#  include <a.h> // why"  has the line  "#include <a.h>".  wanted is only  <a.h>,  or  A;  for  "@import A;"
 bool hasLine(const std::string& text, const std::string& wanted) {
     for (size_t at = text.find(wanted); at != std::string::npos; at = text.find(wanted, at + 1)) {
         std::string before;
         for (size_t i = at; i > 0 && text[i - 1] != '\n'; --i)
             if (text[i - 1] != ' ' && text[i - 1] != '\t') before.insert(before.begin(), text[i - 1]);
-        if (before == "#include" || before == "#import") return true;
+        if (wanted.back() == ';' ? before == "@import" : before == "#include" || before == "#import") return true;
     }
     return false;
 }
@@ -246,7 +233,8 @@ bool Includes::readMore(size_t most) {
 }
 
 std::optional<bool> Includes::has(const std::string& directive) {
-    const size_t start = directive.find_first_of("<\"");
+    const bool module = directive.rfind("@import ", 0) == 0;
+    const size_t start = module ? 8 : directive.find_first_of("<\"");
     if (start == std::string::npos) return false;
     if (!ready_) {
         ready_ = true;
@@ -263,13 +251,13 @@ std::optional<bool> Includes::has(const std::string& directive) {
         };
         for (const size_t most : {size_t{300}, size_t{1000}}) {
             if (found()) return true;
-            if (read_ < most) readMore(most);
+            if (read_ < most && !stuck_) stuck_ = !readMore(most);
         }
         if (found()) return true;
         if (read_ == ids_.size()) return false;  // that were all
         return std::nullopt;
     }
-    std::string pattern = "^[[:space:]]*#[[:space:]]*(include|import)[[:space:]]*";
+    std::string pattern = module ? "^[[:space:]]*@import[[:space:]]+" : "^[[:space:]]*#[[:space:]]*(include|import)[[:space:]]*";
     for (const char c : directive.substr(start)) {
         const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '<' || c == '>' || c == '"' || c == '/' || c == '_' || c == '-';
         if (plain) pattern += c;

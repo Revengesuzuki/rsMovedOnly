@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0.7.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 and 0.7.0 on 26 December, all in this private repository.
+Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0.8.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 to 0.8.0 on 26 December, all in this private repository.
 
 ## Done
 
@@ -22,14 +22,18 @@ Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0
 - Properties whose methods have bodies: `writtenOut` in `src/compare.cpp`
 - Functions that lost a `static` and their `#if` at once: `matchOtherConditions` in `src/compare.cpp`
 - Names in the report for pieces that end in both branches of an `#if`: `callName` and `tailOf_` in `src/pieces.cpp`
+- `@import X;` like an include: `importsModule` in `src/pieces.cpp`, and `Includes::has` in `src/git.cpp`
+- The `if` lines around a file in a build file: `BuildConditions` in `src/build.cpp`
+- Unreadable files that change nothing, and a no in spite of them: `unreadable`, `findUnread` and `certain` in `src/compare.cpp`
+- Lines that only look like a declaration: `unclear` and `callsMacro` in `src/compare.cpp`
 - GitHub Action: `action.yml`. `test.yml` runs it on a small repository with one clean and one spoiled move
-- Tests: `tests/cases.cpp` for rules, `tests/reading.cpp` for the parser, `tests/spoil.cpp` for spoiled moves, `tests/command_line.cmake` for the program itself
+- Tests: `tests/cases.cpp` for rules, `tests/build.cpp` for build files, `tests/reading.cpp` for the parser, `tests/spoil.cpp` for spoiled moves, `tests/command_line.cmake` for the program itself
 
 ## Next, in this order
 
-1. `@import X;` in Objective-C is a no when it is new, but `#import <X/X.h>` is looked up in unchanged files. One pull request and one commit have such a line. They could be treated alike.
-2. A build file may ask for the same thing in other words, `if(ARCH MATCHES arm)` for `#ifdef HAS_NEON`. The report shows the line with the file, but not the `if` around it. That needs a little reading of CMake and make.
-3. 27 commits of round 7 have a file that cannot be read, and the whole answer is "cannot tell". See whether a file with one broken function could still be compared for the rest, without guessing.
+1. A changed `#define` is reported as gone and new. Its text is one token, so nothing shows which word is another one. A settings list of 400,000 characters makes that hard to read.
+2. `DEFINE_TEST_MAIN(x);` at the end of a new test program is a no, while a copied `main` is a yes with a note. Two commits have it. The macro is not known to be a `main`, so look at how other projects write it first.
+3. Look for more wrong yes answers. The eight of round 8 came from places that no spoiled test had touched. The spoiled tests could also add a second copy of a line, and change something behind a character that the reader does not know.
 
 ## How to release
 
@@ -85,6 +89,23 @@ Fetching is fast when the trees and the files of all picked commits are asked fo
 `git diff-tree --numstat` in a bare partial clone reads the attributes of `HEAD` and fetches trees for that. `--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904`, the empty tree, stops it.
 
 It helps to group all no answers by the kinds of their differences, not only the 100. A kind that is the only difference in many commits is a false alarm more often than not. Round 4 found the version ids, the include guard with a value and the longer include paths like that.
+
+## Files that cannot be read
+
+Round 8, on 26 December 2026. It was made for unreadable files and not to count false alarms, so no 100 answers were drawn. 7,830 commits of 49 projects, at most 160 from one, the newest ones whose subject has one of the words split, move, moved, moving, factor, extract, separate or relocate. 5,829 of them change C or C++ files.
+
+| | 0.7.0 | 0.8.0 |
+|---|---|---|
+| Yes | 783 | 782 |
+| Cannot tell because of a file | 42 | 5 |
+
+- Of the 42, 30 are a no now, and 7 are a yes. In the seven the broken files only have another path.
+- Most of the 42 files are broken themselves: a bracket is missing in code that is behind an `#if`, so no compiler saw it. One was a mistake of the reader. `1'000'000` in a macro was taken for the start of a character. Another one, `@ {` with a space in Objective-C, was hidden by the first wrong yes below.
+- Eight yes answers of 0.7.0 were wrong. In five the reader had stopped at a character it did not know, at the same place on both sides, and the change came after it. The file counted as unchanged. In three a macro line with a semicolon got a second copy, and counted as a declaration. All eight have a test now.
+- To see whether the new no can be wrong, each changed file of the commits with a yes was broken by a function with a missing bracket: on the old side, the new side and both, at the top and at the end. That made 27,900 tries in 709 commits. None became a no. 6,426 stayed a yes, because the side had no such file or only comments differ in it.
+- The second script went over the yes answers too. It left lines in 76 of them, and one was the first of the three macro lines. It does not look at lines that can be a declaration, so another pass looked only for `NAME(...);` without a type. That left four lines of 0.8.0: three constructors that are declared in their class, and a macro line at the top of a new file.
+- The `if` lines of build files: 109 reports have code that left its `#if`, and 53 of them show a line of a build file. 12 of these show an `if` around it that 0.7.0 did not show, most of them in CMake. In one more, 0.7.0 had shown an `if` that ended long before the line.
+- A partial clone without a way to its server asked for the old files again for each include. One report took 86 seconds, now 4.
 
 ## Whole pull requests
 
