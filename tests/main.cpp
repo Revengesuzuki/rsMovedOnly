@@ -61,6 +61,13 @@ rsmo::Report check(const Files& before, const Files& after, bool onlyC, const Fi
         }
         return found;
     };
+    repository.directives = [&]() -> std::optional<std::vector<rsmo::FileLines>> {
+        if (unchanged.count("partial clone")) return std::nullopt;
+        std::vector<rsmo::FileLines> all;
+        for (const Files* files : {&after, &unchanged})
+            for (const auto& [path, text] : *files) all.push_back(rsmo::linesOf(path, text));
+        return all;
+    };
     return rsmo::compare(a, b, repository);
 }
 

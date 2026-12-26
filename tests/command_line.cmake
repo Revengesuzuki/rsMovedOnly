@@ -97,7 +97,30 @@ file(WRITE "${WORK}/guard.h" "#ifndef OLD_GUARD_H\n#define OLD_GUARD_H\nint in_g
 git(commit -q -a -m "the old guard again")
 expect(0 "^YES .*same" --direct HEAD unasked)
 
-# the same for a module
+# a macro goes to another header, and a file outside of the change asks for it and gets only the old one
+file(WRITE "${WORK}/a dir/has.h" "#pragma once\n#define HAS_ZIP 1\nint zip();\n")
+file(WRITE "${WORK}/a dir/uses.cpp" "// comment\n#include \"has.h\"\n  # if defined(HAS_ZIP) && 1\nint with_zip();\n#endif\n")
+git(add -A)
+git(commit -q -m "a macro")
+git(tag macro)
+file(WRITE "${WORK}/a dir/has.h" "#pragma once\nint zip();\n")
+file(WRITE "${WORK}/a dir/zip.h" "#pragma once\n#define HAS_ZIP 1\n")
+git(add -A)
+git(commit -q -m "the macro in another header")
+expect(0 "^YES .*a dir/uses.cpp asks for HAS_ZIP, which went from a dir/has.h to a dir/zip.h, and it does not get it any more\n    a dir/has.h:2 -> a dir/uses.cpp:3" macro)
+
+# a sketch for Arduino is C++
+file(WRITE "${WORK}/sketch.ino" "#define PIN 7\nvoid loop() { }\n")
+git(add -A)
+git(commit -q -m "a sketch")
+git(tag sketch)
+file(WRITE "${WORK}/sketch.ino" "#include \"pins.h\"\nvoid loop() { }\n")
+file(WRITE "${WORK}/pins.h" "#pragma once\n#define PIN 7\n")
+git(add -A)
+git(commit -q -m "its pins in a header")
+expect(0 "^YES .*1 of 2 pieces went to another file" sketch)
+
+# a line of a far file, for a module
 file(WRITE "${WORK}/far.mm" "  @import  Outside.Known;\nint far_mm();\n")
 file(WRITE "${WORK}/one.mm" "int mp() { return 1; }\nint mq() { return 2; }\n")
 git(add -A)
@@ -203,7 +226,7 @@ git(commit -q -m "out of the block")
 git(tag cpp)
 expect(1 "^NO .*declaration one is now inside no language block" cpp~1 cpp)
 git(checkout -q cpp~1)
-git(rm -q -r "*.cpp" "*.mm")
+git(rm -q -r "*.cpp" "*.mm" "*.ino")
 git(commit -q -m "only C")
 git(checkout -q cpp -- one.h two.h)
 git(commit -q -m "out of the block")

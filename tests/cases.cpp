@@ -1277,6 +1277,76 @@ TEST(an_unchanged_file_asks_for_an_old_guard) {
     EXPECT(mentions(beside("partial clone", "").notes, "A_H, the include guard of a.h, is gone"));
 }
 
+TEST(a_macro_goes_where_the_question_does_not_reach_it) {
+    const std::string once = "#pragma once\n", x = "#define WITH_X 1\n", f = "int f();\n", asks = "#ifdef WITH_X\nint more;\n#endif\n";
+    const Files old = {{"a.h", once + x + f}};
+    const auto beside = [&](const Files& now, const Files& unchanged) { return check(old, now, false, unchanged); };
+    const Files moved = {{"a.h", once + f}, {"b.h", once + x}};
+    const Report r = beside(moved, {{"c.c", "#include \"a.h\"\n" + asks}});
+    EXPECT(yes(r));
+    EXPECT(mentions(r.notes, "c.c asks for WITH_X, which went from a.h to b.h, and it does not get it any more"));
+    const auto silent = [](const Report& report) { return yes(report) && !mentions(report.notes, "asks for"); };
+    EXPECT(silent(beside(moved, {{"c.c", "#include \"a.h\"\nint c;\n"}})));
+    EXPECT(silent(beside(moved, {{"c.c", asks}})));                                              // it had no answer before
+    EXPECT(silent(beside(moved, {{"c.c", "#include \"a.h\"\n#include \"b.h\"\n" + asks}})));
+    EXPECT(silent(beside(moved, {{"c.c", "#include \"a.h\"\n#include \"z.h\"\n" + asks}, {"z.h", x}})));  // from another file
+    EXPECT(silent(beside(moved, {{"partial clone", ""}, {"c.c", "#include \"a.h\"\n" + asks}})));
+    EXPECT(silent(beside({{"a.h", once + "#include \"b.h\"\n" + f}, {"b.h", once + x}}, {{"c.c", "#include \"a.h\"\n" + asks}})));
+    // through other files, and in a header that does not include anything itself
+    EXPECT(mentions(beside(moved, {{"d.h", "#include <lib/a.h>\n"}, {"lib/x.h", ""}, {"c.c", "#include \"d.h\"\n" + asks}}).notes, "c.c asks for WITH_X") == false);  // lib/a.h is not a.h
+    EXPECT(mentions(beside(moved, {{"d.h", "#include \"a.h\"\n"}, {"c.c", "#include \"d.h\"\n" + asks}}).notes, "c.c asks for WITH_X"));
+    EXPECT(mentions(beside(moved, {{"d.h", asks}, {"c.c", "#include \"a.h\"\n#include \"d.h\"\n"}}).notes, "d.h asks for WITH_X, which went from a.h to b.h, and c.c, which reads this file, does not"));
+    // #if, #elif and a default, but not a helper for a few lines
+    EXPECT(mentions(beside(moved, {{"c.c", "#include \"a.h\"\nint g() {\n#if A\n#elif defined(WITH_X) && !B\n return 1;\n#endif\n return 2; }\n"}}).notes, "c.c asks for WITH_X"));
+    EXPECT(mentions(beside(moved, {{"c.c", "#include \"a.h\"\n#ifndef WITH_X\n#define WITH_X 0\n#endif\n"}}).notes, "c.c asks for WITH_X"));
+    EXPECT(silent(check({{"a.h", once + x + f}, {"c.c", "#include \"a.h\"\n" + asks}}, {{"a.h", once + f}, {"c.c", "#include \"a.h\"\n" + x + asks}})));  // the define went to the file itself
+    const std::string usual = "#ifndef WITH_X\n" + x + "#endif\n";
+    EXPECT(silent(check({{"a.h", once + usual + f}, {"c.c", "#include \"a.h\"\nint c;\n"}, {"d.h", "int d;\n"}}, {{"a.h", once + f}, {"c.c", "#include \"a.h\"\nint c;\n"}, {"d.h", once + usual + "int d;\n"}}, false, {{"e.c", "#include \"d.h\"\n"}})));
+    const std::string helper = once + x + "#undef WITH_X\n";
+    EXPECT(!mentions(check({{"a.h", helper + f}}, {{"a.h", once + f}, {"b.h", helper}}, false, {{"c.c", "#include \"a.h\"\n" + asks}}).notes, "asks for"));
+    // the other way round: a file that never had it gets it
+    const Report gets = check({{"a.h", once + x + f}, {"b.h", once + "int b;\n"}}, {{"a.h", once + f}, {"b.h", once + x + "int b;\n"}}, false, {{"c.c", "#include \"b.h\"\n" + asks}});
+    EXPECT(mentions(gets.notes, "c.c asks for WITH_X, which went from a.h to b.h, and it gets it only now"));
+    // two files can have the name of the include, so nobody knows
+    EXPECT(silent(beside({{"a.h", once + f}, {"one/b.h", once + x}}, {{"two/b.h", ""}, {"src/c.c", "#include \"a.h\"\n#include \"b.h\"\n" + asks}})));
+    // many questions in one file
+    const Report many = check({{"a.h", once + x + "#define WITH_Y 1\n" + f}}, {{"a.h", once + f}, {"b.h", once + x + "#define WITH_Y 1\n"}}, false, {{"c.c", "#include \"a.h\"\n" + asks + "#ifdef WITH_Y\nint y;\n#endif\n"}});
+    EXPECT(mentions(many.notes, "does not get it any more. The same for 1 more"));
+}
+
+TEST(a_header_that_only_includes_others_needs_no_guard) {
+    const std::string f = "int f();\n", old = "#ifndef A_H\n#define A_H\n" + f + "#endif\n", b = "#ifndef B_H\n#define B_H\n" + f + "#endif\n";
+    const Report r = check({{"a.h", old}}, {{"a.h", "#include \"b.h\"\n"}, {"b.h", b}});
+    EXPECT(yes(r));
+    EXPECT(mentions(r.notes, "a.h only includes other files now and has no include guard"));
+    EXPECT(yes(check({{"a.h", old}}, {{"a.h", "#include \"b.h\"\n#warning \"use b.h\"\n"}, {"b.h", b}})));
+    EXPECT(no(check({{"a.h", old}}, {{"a.h", "#include \"b.h\"\n"}, {"b.h", f}})));  // the other one has none either
+    EXPECT(no(check({{"a.h", "#ifndef A_H\n#define A_H\n" + f + "int g();\n#endif\n"}}, {{"a.h", "#include \"b.h\"\nint g();\n"}, {"b.h", b}})));
+}
+
+TEST(an_include_that_a_change_brings_twice) {
+    const std::string f = "int f();\n", g = "int g();\n", once = "#pragma once\n", two = "#include \"b.h\"\n#include \"b.h\"\n";
+    const Report r = check({{"a.h", once + f + g}}, {{"a.h", once + two + f}, {"b.h", once + g}});
+    EXPECT(yes(r));
+    EXPECT(mentions(r.notes, "'#include \"b.h\"' stands there more than once"));
+    EXPECT(no(check({{"a.h", once + f + g}}, {{"a.h", once + two + f}, {"b.h", g}})));  // without a guard the second one counts
+    EXPECT(no(check({{"a.h", once + f + g}}, {{"a.h", once + "#include <outside/known.h>\n#include <outside/known.h>\n" + f}, {"b.h", once + g}})));
+}
+
+TEST(headers_that_a_build_step_copies_to_another_directory) {
+    // <lib/x.h> is src/deep/x.h, and only the build knows it
+    const std::string f = "int f();\n", g = "int g();\n", once = "#pragma once\n", use = "int u() { return 1; }\n";
+    const auto uses = [&](const std::string& was, const std::string& now) {
+        return check({{"src/deep/a.h", once + f + g}, {"src/u.cpp", was + use}}, {{"src/deep/a.h", once + f}, {"src/deep/b.h", once + g}, {"src/u.cpp", now + use}});
+    };
+    const Report r = uses("#include <lib/a.h>\n", "#include <lib/a.h>\n#include <lib/b.h>\n");
+    EXPECT(yes(r));
+    EXPECT(mentions(r.notes, "'#include <lib/b.h>' was in none of the old files"));
+    EXPECT(yes(uses("#include <lib/a.h>\n", "#include <lib/b.h>\n")));
+    EXPECT(no(uses("#include <lib/other.h>\n", "#include <lib/other.h>\n#include <lib/b.h>\n")));  // nothing says that it needs the code
+    EXPECT(no(uses("#include <lib/a.h>\n", "#include <lib/a.h>\n#include <lib/c.h>\n")));
+}
+
 TEST(a_class_line_in_another_namespace) {
     const std::string use = "void f(X* x) { x->go(); }\n";
     const auto with = [&](const std::string& was, const std::string& now) { return check({{"a.cpp", was}, {"b.cpp", "int b;\n"}}, {{"a.cpp", "int b;\n"}, {"b.cpp", now}}); };
@@ -1333,6 +1403,62 @@ TEST(other_pragmas_with_a_state) {
     // both branches have a line, and one line ends both
     const std::string both = "#ifdef A\n#pragma GCC visibility push(hidden)\n#else\n#pragma GCC visibility push(default)\n#endif\n";
     EXPECT(yes(check({{"a.cpp", both + f + "#pragma GCC visibility pop\n" + g}}, {{"a.cpp", both + f + "#pragma GCC visibility pop\n"}, {"b.cpp", g}})));
+}
+
+TEST(segments_of_visual_cpp) {
+    const std::string f = "int f() { return 1; }\n", v = "int v = 1;\n", w = "int w;\n", c = "const int c = 2;\n", n = "int n() { static int i = 1; return ++i; }\n";
+    const auto out = [&](const std::string& on, const std::string& off, const std::string& code) {
+        return check({{"a.cpp", on + "int o = 3;\n" + code + off}, {"b.cpp", "int b;\n"}}, {{"a.cpp", on + "int o = 3;\n" + off}, {"b.cpp", "int b;\n" + code}});
+    };
+    const auto segment = [](const std::string& kind) { return "#pragma " + kind + "_seg"; };
+    const auto leaves = [&](const std::string& kind, const std::string& code) { return out(segment(kind) + "(\".x\")\n", segment(kind) + "()\n", code); };
+    EXPECT(no(leaves("data", v)));
+    EXPECT(mentions(leaves("data", v).differences, "variable v stands under no #pragma data_seg, was under #pragma data_seg \".x\""));
+    EXPECT(yes(leaves("data", w)));  // a variable without a value goes to another segment
+    EXPECT(yes(leaves("data", f)));
+    EXPECT(no(leaves("data", n)));  // the variable in the function
+    EXPECT(no(leaves("bss", w)));
+    EXPECT(no(leaves("const", c)));
+    EXPECT(yes(leaves("const", v)));
+    EXPECT(no(leaves("code", f)));
+    EXPECT(yes(leaves("code", v)));
+    EXPECT(yes(leaves("data", "extern int e;\n")));
+    // the stack, with and without a name for it, and a class name behind the segment
+    const std::string push = "#pragma data_seg(push, before, \".x\")\n", pop = "#pragma data_seg(pop, before)\n";
+    EXPECT(no(out(push, pop, v)));
+    EXPECT(yes(check({{"a.cpp", push + "int o = 3;\n" + pop + v}}, {{"a.cpp", push + "int o = 3;\n" + pop}, {"b.cpp", v}})));
+    EXPECT(yes(check({{"a.cpp", push + "int o = 3;\n" + v + pop}, {"b.cpp", "#pragma data_seg(\".x\", \"DATA\")\nint b = 1;\n"}}, {{"a.cpp", push + "int o = 3;\n" + pop}, {"b.cpp", "#pragma data_seg(\".x\", \"DATA\")\nint b = 1;\n" + v}})));
+    EXPECT(yes(out("#pragma data_seg(push, before)\n", pop, v)));
+    EXPECT(no(check({{"a.cpp", push + "#pragma data_seg(\".y\")\n" + v + pop}, {"b.cpp", push + "int b = 1;\n" + pop}}, {{"a.cpp", push + "#pragma data_seg(\".y\")\n" + pop}, {"b.cpp", push + "int b = 1;\n" + v + pop}})));
+    // the same of Clang, all in one line
+    const std::string on = "#pragma clang section bss=\".b\" data = \".d\" text=\"\"\n", off = "#pragma clang section bss=\"\" data=\"\"\n";
+    EXPECT(no(out(on, off, v)));
+    EXPECT(no(out(on, off, w)));
+    EXPECT(yes(out(on, off, f)));
+    EXPECT(yes(check({{"a.cpp", on + "int o = 3;\n" + off + v}}, {{"a.cpp", on + "int o = 3;\n" + off}, {"b.cpp", v}})));
+    const std::string two = "#pragma clang section rodata=\".r\" data=\".d\"\nint o = 3;\n#pragma clang section data=\"\"\n";
+    EXPECT(yes(check({{"a.cpp", two + v}}, {{"a.cpp", two}, {"b.cpp", v}})));
+    EXPECT(no(check({{"a.cpp", two + c}}, {{"a.cpp", two}, {"b.cpp", c}})));
+}
+
+TEST(checks_and_options_for_floats_after_a_line) {
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n", s = "struct S { int a; };\n";
+    const auto went = [&](const std::string& was, const std::string& now) { return check({{"a.cpp", was + f + "int a;\n"}, {"b.cpp", now + g}}, {{"a.cpp", was + "int a;\n"}, {"b.cpp", now + g + f}}); };
+    const auto checks = [](const std::string& which, const std::string& what) { return "#pragma runtime_checks(\"" + which + "\", " + what + ")\n"; };
+    EXPECT(no(went(checks("", "off"), "")));
+    EXPECT(mentions(went(checks("", "off"), "").differences, "function f stands under no #pragma runtime_checks, was under #pragma runtime_checks csu off"));
+    EXPECT(yes(went(checks("scu", "off"), checks("", "off"))));
+    EXPECT(no(went(checks("s", "off"), checks("", "off"))));
+    EXPECT(yes(went(checks("s", "off") + checks("", "restore"), "")));
+    EXPECT(yes(went(checks("", "off") + checks("s", "restore"), checks("c", "off") + checks("u", "off"))));
+    EXPECT(yes(check({{"a.cpp", checks("", "off") + f + s}}, {{"a.cpp", checks("", "off") + f}, {"b.cpp", s}})));  // a class has no code of its own
+    const std::string fp = "#pragma clang fp ";
+    EXPECT(no(went(fp + "contract(fast)\n", "")));
+    EXPECT(mentions(went(fp + "contract(fast)\n", "").differences, "was under #pragma clang fp contract(fast)"));
+    EXPECT(yes(went(fp + "contract(fast)\n" + fp + "reassociate(on)\n", fp + "reassociate(on) contract(fast)\n")));
+    EXPECT(no(went(fp + "contract(fast)\n" + fp + "reassociate(on)\n", fp + "reassociate(on)\n")));
+    EXPECT(yes(went(fp + "contract(fast)\n" + fp + "contract( off )\n", fp + "contract(off)\n")));
+    EXPECT(yes(check({{"a.cpp", "int a;\n" + f + fp + "contract(fast)\n" + g}}, {{"a.cpp", "int a;\n" + fp + "contract(fast)\n" + g}, {"b.cpp", f}})));
 }
 
 TEST(options_that_add_up) {
