@@ -49,8 +49,8 @@ TEST(directives) {
     EXPECT((words("  #  define   A  /* c */ 1\nint") == List{"#define A 1", "int"}));
     EXPECT(words("#define F(x) x") != words("#define F (x) x"));
     EXPECT((words("#define A \\\n  \"a  b\"\n") == List{"#define A \"a  b\""}));
-    EXPECT((words("#define A F(1'000'000'000, R\"(\n ` \n)\") 0x1'0\nint a;") == List{"#define A F(1'000'000'000, R\"(\n ` \n)\") 0x1'0", "int", "a", ";"}));
-    EXPECT((words("#define A(x) x1'  '  2\n") == List{"#define A(x) x1'  ' 2"}));
+    EXPECT((words("#define A F(1'000'000'000, R\"(\n ` \n)\") 0x1'0\nint a;") == List{"#define A F(1'000'000'000, R\"(\n ` \n)\")0x1'0", "int", "a", ";"}));
+    EXPECT((words("#define A(x) x1'  '  2\n") == List{"#define A(x) x1'  '2"}));
     EXPECT((words("#error don't stop\nint a;") == List{"#error don't stop", "int", "a", ";"}));
 }
 

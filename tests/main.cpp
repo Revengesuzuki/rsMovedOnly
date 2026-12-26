@@ -49,6 +49,13 @@ rsmo::Report check(const Files& before, const Files& after, bool onlyC, const Fi
     if (!macros.empty())
         for (auto* files : {&a, &b})
             for (rsmo::SourceFile& f : *files) f = rsmo::readSource(f.path, f.text, macros);
+    for (auto* files : {&a, &b}) {
+        std::map<std::string, rsmo::Leaves> headers;
+        for (const Files* some : {&unchanged, files == &a ? &before : &after})
+            for (const auto& [path, text] : *some) headers[path] = rsmo::readSource(path, text, macros).leaves;
+        for (rsmo::SourceFile& f : *files)
+            if (const auto includes = rsmo::leavingIncludes(f, headers); !includes.empty()) f = rsmo::readSource(f.path, f.text, macros, includes);
+    }
     // Some unchanged files stand in the repository besides the files of the test, and one line is known from an unchanged file.
     rsmo::Repository repository;
     repository.files = [&](const std::string& name) {
@@ -96,6 +103,7 @@ rsmo::Report check(const Files& before, const Files& after, bool onlyC, const Fi
                     if (std::find(names.begin(), names.end(), d.name) != names.end()) all.push_back(std::move(d));
         return all;
     };
+    repository.text = [&](const std::string& path) { return after.count(path) ? after.at(path) : unchanged.at(path); };
     return rsmo::compare(a, b, repository);
 }
 
