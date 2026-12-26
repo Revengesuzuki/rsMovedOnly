@@ -35,8 +35,10 @@ bool mentions(const std::vector<rsmo::Finding>& list, const std::string& text) {
 
 rsmo::Report check(const Files& before, const Files& after, bool onlyC, const Files& unchanged) {
     std::vector<rsmo::SourceFile> a, b;
-    for (const auto& [path, text] : before) a.push_back(rsmo::readSource(path, text));
-    for (const auto& [path, text] : after) b.push_back(rsmo::readSource(path, text));
+    for (const auto& [path, text] : before)
+        if (rsmo::templateOf(path).empty()) a.push_back(rsmo::readSource(path, text));
+    for (const auto& [path, text] : after)
+        if (rsmo::templateOf(path).empty()) b.push_back(rsmo::readSource(path, text));
     // Some unchanged files stand in the repository besides the files of the test, and one line is known from an unchanged file.
     rsmo::Repository repository;
     repository.files = [&](const std::string& name) {
@@ -65,7 +67,23 @@ rsmo::Report check(const Files& before, const Files& after, bool onlyC, const Fi
         if (unchanged.count("partial clone")) return std::nullopt;
         std::vector<rsmo::FileLines> all;
         for (const Files* files : {&after, &unchanged})
-            for (const auto& [path, text] : *files) all.push_back(rsmo::linesOf(path, text));
+            for (const auto& [path, text] : *files) {
+                const std::string written = rsmo::templateOf(path);
+                all.push_back(written.empty() ? rsmo::linesOf(path, text) : rsmo::FileLines{written, {}, {}});
+            }
+        return all;
+    };
+    for (const Files* files : {&before, &after})
+        for (const auto& [path, text] : *files) {
+            if (rsmo::templateOf(path).empty() || (files == &after && before.count(path))) continue;
+            repository.templates.push_back({path, files == &before ? std::optional(text) : std::nullopt});
+        }
+    repository.definitions = [&](const std::vector<std::string>& names) {
+        std::vector<rsmo::Definition> all;
+        for (const Files* files : {&after, &unchanged})
+            for (const auto& [path, text] : *files)
+                for (rsmo::Definition& d : rsmo::definitionsOf(path, text))
+                    if (std::find(names.begin(), names.end(), d.name) != names.end()) all.push_back(std::move(d));
         return all;
     };
     return rsmo::compare(a, b, repository);
