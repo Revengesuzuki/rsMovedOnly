@@ -1168,3 +1168,124 @@ TEST(two_changes_far_apart_in_a_long_define) {
     EXPECT(r.differences.at(0).edits.at(0).oldCode == "int" && r.differences.at(0).edits.at(0).newCode == "long");
     EXPECT(r.differences.at(0).edits.at(1).newCode.find("late, int, 1") != std::string::npos);
 }
+
+// ---- wrong yes answers that were found by thinking, not in a commit
+
+TEST(a_copied_include_loses_its_if) {
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n";
+    const auto copied = [&](const std::string& was, const std::string& now) { return check({{"a.cpp", was + f + g}}, {{"a.cpp", was + f}, {"b.cpp", now + g}}); };
+    const std::string line = "#include <windows.h>\n", guarded = "#ifdef _WIN32\n" + line + "#endif\n";
+    EXPECT(no(copied(guarded, line)));
+    EXPECT(mentions(copied(guarded, line).differences, "'#include <windows.h>' stands under no #if, was under '#ifdef _WIN32'"));
+    EXPECT(yes(copied(guarded, guarded)));
+    EXPECT(yes(copied(line, line)));
+    EXPECT(yes(copied(line, guarded)));
+    EXPECT(yes(copied(guarded + line, line)));  // one of them stood under nothing
+    EXPECT(no(copied(guarded, "#ifdef WIN32\n" + line + "#endif\n")));
+    EXPECT(yes(copied(guarded, "#ifdef _WIN32\n#ifdef B\n" + line + "#endif\n#endif\n")));
+    // a header of the language does no harm, but may not be there in each version of it
+    const Report span = copied("#ifdef NEW\n#include <span>\n#endif\n", "#include <span>\n");
+    EXPECT(yes(span));
+    EXPECT(mentions(span.notes, "<span>' stands under no #if"));
+    // so does a header of the repository, which is there for sure
+    const std::string own = "#include \"own.h\"\n";
+    const Report ours = check({{"a.cpp", "#ifdef A\n" + own + "#endif\n" + f + g}, {"own.h", "int o;\n"}}, {{"a.cpp", "#ifdef A\n" + own + "#endif\n" + f}, {"b.cpp", own + g}, {"own.h", "int o;\n"}});
+    EXPECT(yes(ours));
+    EXPECT(mentions(ours.notes, "own.h\"' stands under no #if, was under '#ifdef A'"));
+}
+
+TEST(quotes_and_angle_brackets) {
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n";
+    const auto in = [&](const std::string& was, const std::string& now, const std::string& own) {
+        rsmo::Report r = check({{"d/a.c", was + f}, {"d/c.c", g}, {own, "int own;\n"}}, {{"d/a.c", now + f + g}, {own, "int own;\n"}});
+        return r;
+    };
+    EXPECT(no(in("#include \"string.h\"\n", "#include <string.h>\n", "d/string.h")));
+    EXPECT(no(in("#include <string.h>\n", "#include \"string.h\"\n", "d/string.h")));
+    EXPECT(yes(in("#include \"string.h\"\n", "#include <string.h>\n", "d/other.h")));
+    EXPECT(yes(in("#include \"d/own.h\"\n", "#include <d/own.h>\n", "d/own.h")));
+    EXPECT(yes(in("#include \"own.h\"\n", "#include <own.h>\n", "d/own.h")));
+    // the same when the code went to another file
+    EXPECT(no(check({{"d/a.c", "#include \"string.h\"\n" + f + g}, {"d/string.h", "int own;\n"}}, {{"d/a.c", "#include \"string.h\"\n" + f}, {"d/b.c", "#include <string.h>\n" + g}, {"d/string.h", "int own;\n"}})));
+    EXPECT(yes(check({{"d/a.c", "#include \"string.h\"\n" + f + g}, {"d/string.h", "int own;\n"}}, {{"d/a.c", "#include \"string.h\"\n" + f}, {"d/b.c", "#include <string.h>\n#include \"string.h\"\n" + g}, {"d/string.h", "int own;\n"}})));
+    // and inside a function
+    EXPECT(no(check({{"d/a.c", "int f() {\n#include \"math.h\"\n return 1; }\n"}, {"d/math.h", "int own;\n"}}, {{"d/a.c", "int f() {\n#include <math.h>\n return 1; }\n"}, {"d/math.h", "int own;\n"}})));
+}
+
+TEST(import_reads_a_header_once) {
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n";
+    const Report r = check({{"a.m", "#import \"x.h\"\n" + f}, {"c.m", "#import \"x.h\"\n" + g}, {"x.h", "int x;\n"}}, {{"a.m", "#include \"x.h\"\n" + f + g}, {"x.h", "int x;\n"}});
+    EXPECT(yes(r));
+    EXPECT(mentions(r.notes, "#import reads a file once"));
+}
+
+TEST(somebody_asks_for_an_old_guard) {
+    const std::string body = "int f();\n#endif\n";
+    const std::string old = "#ifndef A_H\n#define A_H\n" + body, now = "#ifndef B_H\n#define B_H\n" + body;
+    const std::string asks = "#ifdef A_H\nint more;\n#endif\n";
+    EXPECT(yes(check({{"a.h", old}, {"c.c", "int c;\n"}}, {{"b.h", now}, {"c.c", "int c; /* A_H */\n"}})));
+    const Report r = check({{"a.h", old}, {"c.c", "#include \"a.h\"\n" + asks}}, {{"b.h", now}, {"c.c", "#include \"b.h\"\n" + asks}});
+    EXPECT(no(r));
+    EXPECT(mentions(r.differences, "c.c asks for A_H"));
+    EXPECT(no(check({{"a.h", old}, {"c.c", "#include \"a.h\"\nint g() {\n#if defined(A_H) && X\n return 1;\n#endif\n return 2; }\n"}}, {{"b.h", now}, {"c.c", "#include \"b.h\"\nint g() {\n#if defined(A_H) && X\n return 1;\n#endif\n return 2; }\n"}})));
+    // the guard is still in a header
+    EXPECT(yes(check({{"a.h", old}, {"c.c", asks}}, {{"b.h", old}, {"c.c", asks}})));
+}
+
+TEST(a_class_line_in_another_namespace) {
+    const std::string use = "void f(X* x) { x->go(); }\n";
+    const auto with = [&](const std::string& was, const std::string& now) { return check({{"a.cpp", was}, {"b.cpp", "int b;\n"}}, {{"a.cpp", "int b;\n"}, {"b.cpp", now}}); };
+    EXPECT(no(with("namespace m { class X; }\nnamespace n {\n" + use + "}\n", "namespace n { class X;\n" + use + "}\n")));
+    EXPECT(no(with("namespace m { class X { int a; }; }\nnamespace n {\n" + use + "}\n", "namespace m { class X { int a; }; }\nnamespace n { class X;\n" + use + "}\n")));
+    EXPECT(no(with("namespace n {\n" + use + "}\n", "namespace k { class X; }\nnamespace n {\n" + use + "}\n")));
+    EXPECT(no(with("namespace m { class X { int a; }; }\nint c;\n", "class X;\nnamespace m { class X { int a; }; }\nint c;\n")));
+    EXPECT(yes(with("namespace n {\n" + use + "}\n", "namespace n { class X;\n" + use + "}\n")));
+    EXPECT(yes(with("namespace n {\n" + use + "}\n", "class X;\nnamespace n {\n" + use + "}\n")));
+    EXPECT(yes(with("namespace n { namespace k {\n" + use + "} }\n", "namespace n { class X; namespace k {\n" + use + "} }\n")));
+    EXPECT(yes(with("void f(k::X* x) { x->go(); }\n", "namespace k { class X; }\nvoid f(k::X* x) { x->go(); }\n")));
+    EXPECT(yes(with("namespace m { class X { int a; }; }\nint c;\n", "namespace m { class X; }\nnamespace m { class X { int a; }; }\nint c;\n")));
+}
+
+TEST(a_static_variable_in_a_function_that_lost_its_inline) {
+    const std::string body = "int next() { static int n; return ++n; }\n", plain = "int next() { return 1; }\n", h = "#pragma once\n";
+    const auto went = [&](const std::string& from, const std::string& was, const std::string& to, const std::string& now) {
+        return check({{from, (from.back() == 'h' ? h : "") + "int o;\n" + was}}, {{from, (from.back() == 'h' ? h : "") + "int o;\n"}, {to, (to.back() == 'h' ? h : "") + now}});
+    };
+    EXPECT(no(went("a.h", "inline " + body, "b.h", "static " + body)));
+    EXPECT(mentions(went("a.h", "inline " + body, "b.h", "static " + body).differences, "static variable"));
+    EXPECT(no(went("a.h", "static " + body, "b.h", "inline " + body)));
+    EXPECT(no(went("a.h", "static inline " + body, "b.h", "inline " + body)));
+    EXPECT(yes(went("a.h", "inline " + plain, "b.h", "static " + plain)));
+    EXPECT(yes(went("a.h", "inline " + body, "b.h", "inline " + body)));
+    EXPECT(yes(went("a.h", "inline " + body, "b.cpp", "static " + body)));   // one file has it, so there is one variable
+    EXPECT(yes(went("a.cpp", "static " + body, "b.h", "inline " + body)));
+    const Report r = went("a.cpp", "static " + body, "b.h", "static " + body);
+    EXPECT(yes(r));
+    EXPECT(mentions(r.notes, "static variable"));
+}
+
+TEST(other_pragmas_with_a_state) {
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n", s = "struct S { int a; };\n";
+    const auto under = [&](const std::string& on, const std::string& off, const std::string& code, bool kept) {
+        return check({{"a.cpp", on + f + code + off}, {"b.cpp", "int b;\n"}}, {{"a.cpp", on + f + off}, {"b.cpp", "int b;\n" + (kept ? on + code + off : code)}});
+    };
+    const std::string cases[][2] = {{"#pragma GCC visibility push(hidden)\n", "#pragma GCC visibility pop\n"},
+                                    {"#pragma GCC push_options\n#pragma GCC optimize(\"O0\")\n", "#pragma GCC pop_options\n"},
+                                    {"#pragma GCC push_options\n#pragma GCC target (\"avx2\")\n", "#pragma GCC pop_options\n"},
+                                    {"#pragma float_control(precise, on, push)\n", "#pragma float_control(pop)\n"},
+                                    {"#pragma optimize(\"\", off)\n", "#pragma optimize(\"\", on)\n"},
+                                    {"#pragma clang optimize off\n", "#pragma clang optimize on\n"},
+                                    {"#pragma STDC FP_CONTRACT OFF\n", "#pragma STDC FP_CONTRACT DEFAULT\n"}};
+    for (const auto& c : cases) {
+        EXPECT(no(under(c[0], c[1], g, false)));
+        EXPECT(mentions(under(c[0], c[1], g, false).differences, "function g stands under no #pragma"));
+        EXPECT(yes(check({{"a.cpp", c[0] + f + g + c[1]}}, {{"a.cpp", c[0] + g + f + c[1]}})));
+        EXPECT(yes(check({{"a.cpp", c[0] + f + c[1] + g}}, {{"a.cpp", c[0] + f + c[1]}, {"b.cpp", g}})));
+        EXPECT(no(check({{"a.cpp", c[0] + f + c[1] + g}}, {{"a.cpp", c[0] + g + c[1] + f}})));
+    }
+    EXPECT(no(under(cases[0][0], cases[0][1], s, false)));
+    EXPECT(yes(under(cases[1][0], cases[1][1], s, false)));  // a class has no code of its own
+    // both branches have a line, and one line ends both
+    const std::string both = "#ifdef A\n#pragma GCC visibility push(hidden)\n#else\n#pragma GCC visibility push(default)\n#endif\n";
+    EXPECT(yes(check({{"a.cpp", both + f + "#pragma GCC visibility pop\n" + g}}, {{"a.cpp", both + f + "#pragma GCC visibility pop\n"}, {"b.cpp", g}})));
+}
