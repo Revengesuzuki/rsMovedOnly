@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <algorithm>
 #include <iostream>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -39,11 +40,20 @@ rsmo::Report check(const Files& before, const Files& after, bool onlyC, const Fi
         if (rsmo::templateOf(path).empty()) a.push_back(rsmo::readSource(path, text));
     for (const auto& [path, text] : after)
         if (rsmo::templateOf(path).empty()) b.push_back(rsmo::readSource(path, text));
+    std::set<std::string> words;
+    for (const auto* files : {&a, &b})
+        for (const rsmo::SourceFile& f : *files) rsmo::maybePragmas(f, words);
+    rsmo::PragmaMacros macros;
+    for (const Files* files : {&after, &before, &unchanged})
+        for (const auto& [path, text] : *files) rsmo::readPragmaMacros(text, words, macros);
+    if (!macros.empty())
+        for (auto* files : {&a, &b})
+            for (rsmo::SourceFile& f : *files) f = rsmo::readSource(f.path, f.text, macros);
     // Some unchanged files stand in the repository besides the files of the test, and one line is known from an unchanged file.
     rsmo::Repository repository;
     repository.files = [&](const std::string& name) {
         std::vector<std::string> found;
-        std::vector<std::string> all = {"present.h", "one/twin.h", "two/twin.h", "proto/new/x.proto", "proto/new/y.mojom", "qapi/dump.json"};
+        std::vector<std::string> all = {"present.h", "one/twin.h", "two/twin.h", "proto/new/x.proto", "proto/new/y.mojom", "qapi/dump.json", "forms/window.ui"};
         for (const auto& [path, text] : after) all.push_back(path);
         for (const std::string& path : all)
             if (rsmo::canMean(name, path)) found.push_back(path);
@@ -54,11 +64,11 @@ rsmo::Report check(const Files& before, const Files& after, bool onlyC, const Fi
         return directive == "#include <outside/known.h>" || directive == "@import Known;" || directive == "@import Known.Part;";
     };
     repository.hasCpp = [&] { return !onlyC; };
-    repository.withWords = [&](const std::vector<std::string>& words) -> std::optional<std::vector<rsmo::UnchangedFile>> {
+    repository.withWords = [&](const std::vector<std::string>& asked) -> std::optional<std::vector<rsmo::UnchangedFile>> {
         std::vector<rsmo::UnchangedFile> found;
         for (const auto& [path, text] : unchanged) {
             if (path == "partial clone") return std::nullopt;
-            const bool has = std::any_of(words.begin(), words.end(), [&](const std::string& word) { return text.find(word) != std::string::npos; });
+            const bool has = std::any_of(asked.begin(), asked.end(), [&](const std::string& word) { return text.find(word) != std::string::npos; });
             if (has) found.push_back({path, text, !path.ends_with(".S")});
         }
         return found;
