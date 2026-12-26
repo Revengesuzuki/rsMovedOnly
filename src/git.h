@@ -32,17 +32,13 @@ bool isSourcePath(const std::string& path);
 // direct: compare the two commits as they are, without going back to their common ancestor.
 Change readChange(const std::string& repo, const std::string& base, const std::string& head, bool direct);
 
-// The lines of a file that contain a word. Nothing when the file is not there.
-struct Line {
-    int number = 0;
-    std::string text;
-};
-std::vector<Line> linesWith(const std::string& repo, const std::string& commit, const std::string& path, const std::string& word);
+// Nothing when the file is not there.
+std::string readFile(const std::string& repo, const std::string& commit, const std::string& path);
 
 // Every path of a commit.
 std::vector<std::string> listFiles(const std::string& repo, const std::string& commit);
 
-// Whether a C or C++ file of a commit has an #include line.
+// Whether a C or C++ file of a commit has an #include or @import line.
 class Includes {
 public:
     // near: changed files. In a partial clone only the files next to them are read, because git would download all others.
@@ -61,6 +57,7 @@ private:
     std::vector<std::string> texts_;  // the first read_ of them, each text once
     size_t read_ = 0;
     bool ready_ = false;
+    bool stuck_ = false;  // there was nothing more, or no way to get it, so nobody has to ask again
 };
 
 }  // namespace rsmo

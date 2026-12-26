@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "build.h"
 #include "compare.h"
 #include "git.h"
 
@@ -80,13 +81,6 @@ void explain(const rsmo::Report& r, int filesRead) {
                   << "In a full clone the tool looks in all of them, and accepts the include when it finds one.\n";
 }
 
-bool isBuildFile(const std::string& path) {
-    const std::string name = path.substr(path.rfind('/') + 1);
-    const auto ends = [&](const char* end) { return name.ends_with(end); };
-    return name == "CMakeLists.txt" || name.starts_with("Makefile") || name.starts_with("makefile") || name == "GNUmakefile" || name == "Kbuild" || name == "meson.build" || name.starts_with("BUILD") ||
-           name == "SConscript" || name.starts_with("files") || ends(".cmake") || ends(".mk") || ends(".mk.inc") || ends(".am") || ends(".gn") || ends(".gni") || ends(".bzl") || ends(".pro") || ends(".pri");
-}
-
 // A name that only C++ files have. A .h file can be either.
 bool isCpp(const std::string& path) {
     const std::string name = path.substr(path.rfind('/') + 1);
@@ -138,18 +132,26 @@ void explainConditions(const rsmo::Report& r, const std::string& repo, const rsm
         const auto where = [&](const std::string& path, const rsmo::Line& line) { return "    " + path + ":" + std::to_string(line.number) + ": " + line.text + "\n"; };
         std::vector<std::string> both, macroOnly, fileOnly;
         for (const std::string& path : change.others) {
-            if (!isBuildFile(path)) continue;
+            if (!rsmo::isBuildFile(path)) continue;
+            const std::string text = rsmo::readFile(repo, change.head, path);
+            const rsmo::BuildConditions conditions(path, text);
             std::map<int, rsmo::Line> withMacro, withFile;
             for (const std::string& macro : macrosIn(left.condition))
-                for (const rsmo::Line& line : rsmo::linesWith(repo, change.head, path, macro)) withMacro[line.number] = line;
-            for (const rsmo::Line& line : rsmo::linesWith(repo, change.head, path, stem))
+                for (const rsmo::Line& line : rsmo::linesWith(text, macro)) withMacro[line.number] = line;
+            for (const rsmo::Line& line : rsmo::linesWith(text, stem))
                 if (namesFile(line.text, stem, file)) withFile[line.number] = line;
-            for (const auto& [number, line] : withMacro) (line.text.find(stem) != std::string::npos ? both : macroOnly).push_back(where(path, line));
+            for (const auto& [number, line] : withMacro) (withFile.count(number) ? both : macroOnly).push_back(where(path, line));
             for (const auto& [number, line] : withFile) {
                 if (withMacro.count(number)) continue;
-                // if(X)  above  x.c:  the last line with the macro may be the one that decides
-                const auto next = withMacro.lower_bound(number);
-                fileOnly.push_back((next == withMacro.begin() ? std::string() : where(path, std::prev(next)->second)) + where(path, line));
+                std::map<int, rsmo::Line> shown = {{number, line}};
+                for (rsmo::Line& around : conditions.around(number)) shown[around.number] = std::move(around);
+                // The last line with the macro above  x.c  may be the one that decides, but not an if that has ended.
+                auto next = withMacro.lower_bound(number);
+                while (next != withMacro.begin() && conditions.known() && conditions.isCondition(std::prev(next)->first) && !shown.count(std::prev(next)->first)) --next;
+                if (next != withMacro.begin()) shown.insert(*std::prev(next));
+                std::string all;
+                for (const auto& [at, one] : shown) all += where(path, one);
+                fileOnly.push_back(std::move(all));
             }
         }
         const auto& lines = !both.empty() ? both : !fileOnly.empty() ? fileOnly : macroOnly;
@@ -232,15 +234,17 @@ int run(int argc, char** argv) {
                 break;
             case rsmo::Verdict::No:
                 std::cout << "NO  " << range << "\nThis change does more than move code. " << r.moved << " of " << r.pieces << " pieces went to another file unchanged.\n";
+                if (!r.unreadable.empty()) std::cout << "Some files could not be read, but the answer does not depend on them.\n";
                 explain(r, includes.filesRead());
                 explainConditions(r, repo, change);
                 code = kNo;
                 break;
             case rsmo::Verdict::CannotTell:
-                std::cout << "CANNOT TELL  " << range << "\nSome files could not be read as C or C++.\n";
+                std::cout << "CANNOT TELL  " << range << "\nSome files could not be read as C or C++." << (r.differences.empty() ? " All other code is the same." : "") << "\n";
                 break;
         }
         print("Could not read", r.unreadable, all);
+        if (r.unread > 0) std::cout << "  " << r.unread << (r.unread == 1 ? " piece" : " pieces") << " of the other files went there or came from there.\n";
         print("Differences", r.differences, all);
         print("Look at these yourself", r.notes, all);
         print("Accepted as part of the move", r.adjusted, all);

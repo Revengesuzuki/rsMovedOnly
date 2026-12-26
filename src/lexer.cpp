@@ -155,19 +155,24 @@ private:
         return std::string(src_.substr(start, end - start));
     }
 
+    // 1'000 has no character in it.
+    void number(size_t& i) const {
+        const bool hex = buf_[i] == '0' && i + 1 < buf_.size() && (buf_[i + 1] == 'x' || buf_[i + 1] == 'X');
+        for (++i; i < buf_.size(); ++i) {
+            const char d = buf_[i];
+            const char before = buf_[i - 1];
+            if (wordChar(d) || d == '.') continue;
+            if (d == '\'' && i + 1 < buf_.size() && wordChar(buf_[i + 1])) continue;
+            if ((d == '+' || d == '-') && ((!hex && (before == 'e' || before == 'E')) || (hex && (before == 'p' || before == 'P')))) continue;
+            break;
+        }
+    }
+
     std::string token(size_t& i) {
         const size_t from = i;
         const char c = buf_[i];
         if (digit(c) || (c == '.' && i + 1 < buf_.size() && digit(buf_[i + 1]))) {
-            const bool hex = c == '0' && i + 1 < buf_.size() && (buf_[i + 1] == 'x' || buf_[i + 1] == 'X');
-            for (++i; i < buf_.size(); ++i) {
-                const char d = buf_[i];
-                const char before = buf_[i - 1];
-                if (wordChar(d) || d == '.') continue;
-                if (d == '\'' && i + 1 < buf_.size() && wordChar(buf_[i + 1])) continue;
-                if ((d == '+' || d == '-') && ((!hex && (before == 'e' || before == 'E')) || (hex && (before == 'p' || before == 'P')))) continue;
-                break;
-            }
+            number(i);
             return buf_.substr(from, i - from);
         }
         if (wordChar(c)) {
@@ -186,7 +191,7 @@ private:
             return std::string(word);
         }
         if (c == '"' || c == '\'') return quoted(i, true);
-        if (const size_t next = c == '@' ? buf_.find_first_not_of(" \t", i + 1) : i; next > i + 1 && next < buf_.size() && (buf_[next] == '(' || buf_[next] == '"')) {  // @ (count), @ "text"
+        if (const size_t next = c == '@' ? buf_.find_first_not_of(" \t", i + 1) : i; next > i + 1 && next < buf_.size() && (buf_[next] == '(' || buf_[next] == '{' || buf_[next] == '[' || buf_[next] == '"')) {  // @ (count), @ { }, @ [ ], @ "text"
             i = buf_[next] == '"' ? next : i + 1;
             return buf_[next] == '"' ? "@" + quoted(i, true) : "@";
         }
@@ -279,7 +284,11 @@ private:
             }
             if (space && text != "#") text += ' ';
             space = false;
-            if (buf_[i] == '"' && buf_[i - 1] == 'R' && rawOpens(i))
+            const size_t start = i;
+            if (digit(buf_[i]) && !wordChar(buf_[i - 1])) {
+                number(i);
+                text += buf_.substr(start, i - start);
+            } else if (buf_[i] == '"' && buf_[i - 1] == 'R' && rawOpens(i))
                 text += rawString(i, i);
             else if (buf_[i] == '"' || buf_[i] == '\'')
                 text += quoted(i, false);

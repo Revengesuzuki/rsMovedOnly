@@ -453,6 +453,14 @@ std::string callName(const Ids& ids) {
     return name;
 }
 
+// @import A.B;   A line without its semicolon would take the code after it along.
+bool importsModule(const View& t) {
+    if (t[0] != "@import" || !isWord(t[1])) return false;
+    size_t i = 2;
+    while (t[i] == "." && isWord(t[i + 1])) i += 2;
+    return t[i] == ";" && i + 1 == t.size();
+}
+
 void describe(Piece& piece) {
     const View t{piece.ids};
     const std::string& first = t[0];
@@ -479,10 +487,10 @@ void describe(Piece& piece) {
         return;
     }
     if (first[0] == '@') {  // Objective-C
-        piece.kind = (first == "@class" || first == "@protocol") && t.size() == 3 ? Kind::ForwardClass : first == "@import" ? Kind::Using : Kind::Other;
+        piece.kind = (first == "@class" || first == "@protocol") && t.size() == 3 ? Kind::ForwardClass : importsModule(t) ? Kind::Include : Kind::Other;
         size_t last = t.size() - 1;
         while (last > 1 && !isWord(t[last])) --last;
-        piece.name = first == "@property" ? first + " " + t[last] : piece.kind == Kind::ForwardClass ? t[1] : first + " " + (piece.kind == Kind::Using ? join(slice(piece.ids, 1, piece.ids.size())) : t[1]);
+        piece.name = first == "@property" ? first + " " + t[last] : piece.kind == Kind::ForwardClass ? t[1] : first + " " + (piece.kind == Kind::Include ? join(slice(piece.ids, 1, piece.ids.size())) : t[1]);
         return;
     }
     if (piece.inClass() && piece.scopes.back().name[0] == '@') {
@@ -1259,6 +1267,7 @@ SourceFile readSource(std::string path, std::string text) {
     file.allTokens.reserve(lexed.tokens.size());
     for (const Token& token : lexed.tokens) file.allTokens.push_back(token.id);
     if (!file.error.empty()) return file;
+    file.whole = true;
     Splitter(file, lexed.tokens, false).run();
     if (file.error.empty()) return file;
     // #ifdef A  switch (x) {  #else  ...  #endif  ...  #ifdef A  }  #endif

@@ -54,13 +54,16 @@ std::string languages(const Piece& p) {
 
 Place placeOf(const Ref& ref) { return {ref.piece->file, ref.piece->line}; }
 
+// REGISTER(foo);
+bool callsMacro(const Piece& p) { return p.kind == Kind::Declaration && !p.inClass() && p.head.ok && p.head.type.empty() && p.head.qualifier.empty() && isShouting(textOf(p.ids[0])); }
+
 std::string label(const Piece& p) {
     std::string name = p.name;
     const std::string outer = p.classes();
     if (outer.rfind('@', 0) == 0 && p.kind != Kind::Directive && p.kind != Kind::Using) name += " of " + outer;
     else if (!outer.empty() && p.kind != Kind::Directive && p.kind != Kind::Using) name = outer + "::" + name;
     if (p.kind == Kind::Using || p.kind == Kind::Directive || p.kind == Kind::Include) return "'" + p.name + "'";
-    return std::string(kindName(p.kind)) + " " + name;
+    return std::string(kindName(callsMacro(p) ? Kind::MacroLine : p.kind)) + " " + name;
 }
 
 std::string shorten(std::string s, size_t limit = 160) {
@@ -289,9 +292,12 @@ public:
         matchMisplaced();
         matchOtherConditions();
         findConditions();
+        words_.first = out_.differences.size();
         compareEntities();
+        words_.second = out_.differences.size();
         macroNeighbours();
         softLeftovers();
+        findUnread();
         pairLeftovers();
         guards();
         namespaces();
@@ -299,8 +305,7 @@ public:
         fileLocalNames();
         comments();
 
-        if (!out_.unreadable.empty()) out_.verdict = Verdict::CannotTell;
-        else out_.verdict = out_.differences.empty() ? Verdict::Yes : Verdict::No;
+        out_.verdict = verdict();
         return std::move(out_);
     }
 
@@ -311,20 +316,73 @@ private:
         return nullptr;
     }
 
+    static bool sameContent(const SourceFile& a, const SourceFile& b) { return a.whole && b.whole ? a.allTokens == b.allTokens : a.text == b.text; }
+
     void unreadable() {
-        auto scan = [&](const std::vector<SourceFile>& files, const std::vector<SourceFile>& others, bool isNew) {
-            for (const SourceFile& f : files) {
-                if (f.error.empty()) continue;
-                const SourceFile* twin = find(others, f.path);
-                if (twin && twin->allTokens == f.allTokens && twin->error == f.error && f.allTokens.size() > 0 && f.error.find("never ends") == std::string::npos) continue;
-                Finding x;
-                x.title = f.error;
-                (isNew ? x.newAt : x.oldAt) = {f.path, f.errorLine};
-                out_.unreadable.push_back(std::move(x));
+        for (const SourceFile& f : before_)
+            if (!f.error.empty()) oldUnread_.push_back(&f);
+        for (const SourceFile& f : after_)
+            if (!f.error.empty()) newUnread_.push_back(&f);
+        // The same file under another name, or with other comments, needs no reading.
+        for (const bool samePath : {true, false})
+            for (size_t i = 0; i < oldUnread_.size();) {
+                const SourceFile& was = *oldUnread_[i];
+                const auto now = std::find_if(newUnread_.begin(), newUnread_.end(), [&](const SourceFile* f) { return (f->path == was.path) == samePath && sameContent(was, *f); });
+                if (now == newUnread_.end()) {
+                    ++i;
+                    continue;
+                }
+                if (!samePath) out_.adjusted.push_back({was.path + " is now " + (*now)->path + ". It could not be read, but only comments and spaces in it can differ", {was.path, 1}, {(*now)->path, 1}, {}});
+                newUnread_.erase(now);
+                oldUnread_.erase(oldUnread_.begin() + static_cast<std::ptrdiff_t>(i));
             }
-        };
-        scan(before_, after_, false);
-        scan(after_, before_, true);
+        for (const SourceFile* f : oldUnread_) out_.unreadable.push_back({f->error, {f->path, f->errorLine}, {}, {}});
+        for (const SourceFile* f : newUnread_) out_.unreadable.push_back({f->error, {}, {f->path, f->errorLine}, {}});
+    }
+
+    static bool stands(const Ids& code, const std::vector<const SourceFile*>& files) {
+        return std::any_of(files.begin(), files.end(), [&](const SourceFile* f) { return std::search(f->allTokens.begin(), f->allTokens.end(), code.begin(), code.end()) != f->allTokens.end(); });
+    }
+
+    // A piece that is missing on one side of the readable files, but stands in an unreadable one there.
+    void findUnread() {
+        for (const bool isNew : {false, true})
+            for (Ref& r : (isNew ? new_ : old_).refs) {
+                if (r.partner != -1 || !stands(r.piece->ids, isNew ? oldUnread_ : newUnread_)) continue;
+                r.partner = kExplained;
+                ++out_.unread;
+            }
+    }
+
+    // Whether the piece at this place has no counterpart, whatever the unreadable files of the other side mean.
+    // Only for pieces that need an exact copy: the body of a function, an enum and a macro.
+    bool certain(const Place& place, bool isNew) const {
+        const auto& others = isNew ? oldUnread_ : newUnread_;
+        if (place.line == 0 || std::any_of(others.begin(), others.end(), [](const SourceFile* f) { return !f->whole; })) return false;
+        bool any = false;
+        for (const Ref& r : (isNew ? new_ : old_).refs) {
+            const Piece& p = *r.piece;
+            if (p.line != place.line || p.file != place.file) continue;
+            any = true;
+            if (p.kind != Kind::Function && p.kind != Kind::Enum && p.kind != Kind::Define) return false;
+            // The path of an include and a version id may change on the way.
+            if (std::any_of(p.ids.begin(), p.ids.end(), [](int id) { return textOf(id).rfind("#include", 0) == 0 || textOf(id).rfind("#import", 0) == 0 || withoutVersionId(textOf(id)) != textOf(id); })) return false;
+            Ids code = p.ids;
+            if (p.kind == Kind::Function && p.head.ok) code = p.head.rest;  // the head may differ in ways that are accepted
+            else if (p.kind == Kind::Function && (textOf(p.ids[0]) == "-" || textOf(p.ids[0]) == "+")) code.erase(code.begin(), std::find(code.begin(), code.end(), intern("{")));
+            else if (p.kind == Kind::Function) return false;
+            if (stands(code, others) || !stands(code, {r.file})) return false;
+        }
+        return any;
+    }
+
+    Verdict verdict() const {
+        if (out_.unreadable.empty()) return out_.differences.empty() ? Verdict::Yes : Verdict::No;
+        for (size_t i = 0; i < out_.differences.size(); ++i) {
+            if (i >= words_.first && i < words_.second) continue;  // a declaration in an unreadable file may have these words
+            if (certain(out_.differences[i].oldAt, false) || certain(out_.differences[i].newAt, true)) return Verdict::No;
+        }
+        return Verdict::CannotTell;
     }
 
     static void collect(const std::vector<SourceFile>& files, Side& side) {
@@ -805,6 +863,18 @@ private:
         return all;
     }
 
+    // REGISTER(foo);   is a macro, and   Registrar r(foo);   makes an object when foo is no type. A second one is more code.
+    static bool unclear(const Piece& p) {
+        static const std::unordered_set<std::string> types = {"void", "bool", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "auto", "wchar_t", "size_t", "..."};
+        if (p.kind != Kind::Declaration || p.inClass() || std::find(p.head.linkage.begin(), p.head.linkage.end(), "extern") != p.head.linkage.end()) return false;
+        if (p.head.type.empty()) return true;
+        return !p.head.params.empty() && std::all_of(p.head.params.begin(), p.head.params.end(), [](const Ids& param) {
+            for (size_t i = 0; i < param.size(); ++i)
+                if (i % 2 == 0 ? !isWord(textOf(param[i])) || types.count(textOf(param[i])) : textOf(param[i]) != "::") return false;
+            return param.size() % 2 == 1;
+        });
+    }
+
     // A declaration may appear or go when code moves. What the function is may not change.
     void compareEntities() {
         const Entities before = entitiesOf(old_);
@@ -840,6 +910,7 @@ private:
                 else if (!wasAccess.empty()) say(" is no longer declared in its class, where it was " + wasAccess);
                 else if (!nowAccess.empty()) say(" is now declared in a class as " + nowAccess);
             }
+            if (unclear(p) && (oldE.defined.empty() || newE.defined.empty())) return;
             if (p.kind == Kind::Declaration && ref.partner == -1 && (other->second.conditions.count(p.condition) || oldE.definedLike(newE)) && (isNew ? newCrowd : oldCrowd).at(crowdKey(p)) == 1) {
                 ref.partner = kExplained;
                 Finding x{label(p) + (isNew ? " added" : " removed"), {}, {}, {}};
@@ -994,9 +1065,11 @@ private:
         auto accept = [&](Ref& ref, bool isNew) {
             if ((isNew ? newCrowd : oldCrowd).at(crowdKey(*ref.piece)) > 1) {
                 // One of two equal lines went. A second one that came is never part of a move.
-                if (isNew || ref.piece->kind != Kind::Include || includeName(ref.piece->name).empty()) return;
+                const bool module = ref.piece->name.rfind("@import ", 0) == 0;
+                if (isNew || ref.piece->kind != Kind::Include || (!module && includeName(ref.piece->name).empty())) return;
                 ref.partner = kExplained;
-                out_.notes.push_back({label(*ref.piece) + " was there more than once. That matters when the file has no include guard", placeOf(ref), {}, {}});
+                if (module) out_.adjusted.push_back({label(*ref.piece) + " was there more than once", placeOf(ref), {}, {}});
+                else out_.notes.push_back({label(*ref.piece) + " was there more than once. That matters when the file has no include guard", placeOf(ref), {}, {}});
                 return;
             }
             ref.partner = kExplained;
@@ -1161,11 +1234,11 @@ private:
     // Further down it could be a second registration of something.
     bool startsFile(const Piece& p, const Crowd& crowd) const {
         const bool pragma = p.kind == Kind::Directive && p.name.rfind("#pragma ", 0) == 0 && p.name.rfind("#pragma pack", 0) != 0;
-        if ((!pragma && p.kind != Kind::MacroLine) || p.inClass() || crowd.at(crowdKey(p)) > 1) return false;
+        if ((!pragma && p.kind != Kind::MacroLine && !callsMacro(p)) || p.inClass() || crowd.at(crowdKey(p)) > 1) return false;
         if (std::none_of(old_.refs.begin(), old_.refs.end(), [&](const Ref& r) { return r.piece->kind == p.kind && r.piece->ids == p.ids && r.piece->condition == p.condition; })) return false;
         for (const Piece& q : find(after_, p.file)->pieces) {
             if (&q == &p) return true;
-            const bool frame = preprocessor(q) || q.kind == Kind::Using || q.kind == Kind::ForwardClass || q.kind == Kind::MacroLine;
+            const bool frame = preprocessor(q) || q.kind == Kind::Using || q.kind == Kind::ForwardClass || q.kind == Kind::MacroLine || callsMacro(q);
             if (!frame) return false;
         }
         return false;
@@ -1793,6 +1866,8 @@ private:
     const std::vector<SourceFile>& after_;
     const Repository& repository_;
     Side old_, new_;
+    std::vector<const SourceFile*> oldUnread_, newUnread_;  // files that could not be taken apart
+    std::pair<size_t, size_t> words_;  // the differences that compareEntities found: from, to
     std::map<const SourceFile*, std::vector<std::string>> opened_;
     std::unordered_map<const Piece*, std::string> homes_;
     std::map<std::pair<std::string, std::string>, SpaceChange> namespaceChanges_;

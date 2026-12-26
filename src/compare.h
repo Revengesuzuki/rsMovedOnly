@@ -34,8 +34,8 @@ enum class Verdict { Yes, No, CannotTell };
 
 struct Report {
     Verdict verdict = Verdict::CannotTell;
-    std::vector<Finding> differences;  // each one makes the answer No
-    std::vector<Finding> unreadable;   // each one makes the answer CannotTell
+    std::vector<Finding> differences;  // each one makes the answer No, when all files could be read
+    std::vector<Finding> unreadable;   // makes the answer CannotTell, unless a difference is certain without these files
     std::vector<Finding> adjusted;     // static, inline, X::, includes, declarations: accepted, but listed
     std::vector<Finding> notes;        // the code is the same, its surroundings may not be
     int pieces = 0;
@@ -43,6 +43,7 @@ struct Report {
     int comments = 0;  // comments that differ between the two sides
     int prefixOnly = 0;  // differences that are only a namespace or class name in front of other names
     int namesOnly = 0;   // declarations that differ only in the names of parameters
+    int unread = 0;      // pieces that are in an unreadable file on the other side
     int notLookedUp = 0; // differences that are includes the repository had no answer for
 
     // Code that left an #if behind when it went to another file. The build file may have the condition now.
@@ -68,7 +69,7 @@ bool canMean(const std::string& name, const std::string& path);
 struct Repository {
     // The files of the new side that an #include with this name could mean.
     std::function<std::vector<std::string>(const std::string& name)> files;
-    // Whether some file of the old side has this #include line, for example "#include <a/b.h>". Nothing when nobody can tell.
+    // Whether some file of the old side has this #include line, for example "#include <a/b.h>" or "@import A;". Nothing when nobody can tell.
     std::function<std::optional<bool>(const std::string& directive)> includedBefore;
     // Whether either side has a C++ source file. Without one, extern "C" means nothing.
     std::function<bool()> hasCpp;
