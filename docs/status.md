@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0.13.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 to 0.13.0 on 26 December, all in this private repository.
+Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0.14.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 to 0.14.0 on 26 December, all in this private repository.
 
 ## Done
 
@@ -45,14 +45,17 @@ Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0
 - `push_macro`, `pop_macro`, `#undef` and `NDEBUG` before code that moved: `macroStates` in `src/compare.cpp`
 - `_Pragma` and `__pragma` outside of functions: `pragmaIn` and `statePragma` in `src/pieces.cpp`
 - The same `#include "x.h"` in another directory: `includesElsewhere` in `src/compare.cpp`, with `maybeSame` of `Repository` and `textIds` in `src/git.cpp`
+- `#pragma` lines about one function: `findNeighbours` in `src/pieces.cpp`
+- Macros that stand for a `#pragma`: `maybePragmas` and `readPragmaMacros` in `src/pieces.cpp`, `pragmaMacros` in `src/main.cpp`, `headersWithPragmas` in `src/git.cpp`. The files are read a second time with the macros
+- Strings in two parts: `joinStrings` in `src/pieces.cpp`. The same path from another directory: `samePlaceBefore`. Lines that only switch warnings: `switchesWarnings`. Both in `src/compare.cpp`
 - GitHub Action: `action.yml`. `test.yml` runs it on a small repository with one clean and one spoiled move
 - Tests: `tests/cases.cpp` for rules, `tests/build.cpp` for build files, `tests/reading.cpp` for the parser, `tests/spoil.cpp` for spoiled moves, `tests/command_line.cmake` for the program itself
 
 ## Next, in this order
 
-1. `#pragma omp declare simd`, `#pragma weak f` and others that belong to the function after them. When the function goes and the line stays, the answer is a yes, and the line says something about the next function from then on. Count first how many projects have such lines outside of functions.
-2. A macro with a `_Pragma` or `__pragma` in it, like `PACK_BEGIN`, sets a state too. When its `#define` is in the change or in the repository, the tool could look into it.
-3. Draw 100 no answers again, from the projects of round 13. None were drawn there.
+1. Whole pull requests again, with the rules of 0.14.0. The last count is from 0.6.0. The list of round 13 can give the projects.
+2. `#pragma init_seg(lib)`, `#pragma execution_character_set` and `#pragma bitfield_order` say something about variables, strings and classes after them. One project each in round 13, so count in more projects first.
+3. A state that a header leaves open, like `#pragma pack(1)` without an end, holds for the files that include it. The tool looks at one file at a time.
 
 ## How to release
 
@@ -83,6 +86,7 @@ Which commits: the subject has "move only", "moveonly", "pure move" or "code mot
 | 6 | 1,435 | any, only new projects | 1,044 | 275, now 298 | 764, now 741 | 5 | 4 |
 | 7 | 2,600 | any | 2,600 | 513, now 564 | 2,055, now 2,009 | 32, now 27 | 1 |
 | 12 | 3,323 | any, only new projects | 3,310 | 1,225, now 1,236 | 2,066, now 2,062 | 32, now 25 | 1 |
+| 14 | 1,627 | any, projects of round 13 | 1,598 | 566, now 573 | 1,019, now 1,012 | 13 | 2 |
 
 The later numbers are after the rules changed. Rounds 1 to 6 were not counted again with later rules. The 273, the 190, the 173, the 175, the 298 and the 564 were checked the second way, no wrong yes. Before 0.7.0 the partial clones could not answer the question about outside includes, so two more commits that needed it were no there. One of them was tried again in a full clone and is a yes.
 
@@ -234,6 +238,23 @@ Round 13, on 26 December 2026, in full clones of 311 projects, drawn like in rou
 **`_Pragma` and `__pragma`.** 130 of the projects have one somewhere, most of them inside a macro or for warnings. Outside of functions and macros it is `pack`, `GCC push_options` and `clang attribute`. Three projects have `#pragma optimize=low`, which holds for one function.
 
 0.12.0 and 0.13.0 give the same answer for each of the 13,807 commits: 1,245 yes, 9,324 no, and 58 that cannot be told because of a file. 57 have more than 300 files, and the others change no C or C++. The notes under a yes went from 1,047 to 776. All commits took 2,278 seconds of computing instead of 1,642, because a question that moved needs two `git grep` over all files. The slowest took 14.
+
+## Pragmas about one function, macros for pragmas, and 100 no answers
+
+Round 14, on 26 December 2026, with the clones and the 13,807 commits of round 13.
+
+**Lines about one function.** A program that uses the reader of the tool listed all `#pragma` lines outside of functions in the newest commits of 330 clones. 27 projects have one that says something about a single function or that switches managed code or `omp declare target`, like `weak`, `managed`, `alloc_text`, `acc routine`, `INTERRUPT` and `omp declare simd`. 200 commits of these projects touch such lines, and 20 of them have a function that left its line or got one. All 20 were a no before. In the 13,807 commits there is none.
+
+**Macros for pragmas.** 35 projects have a macro with a followed pragma in it. In 10 of them it only wraps one class, like `PACK(struct ...)`, and stays with its code. Most others have pairs like `PACK_BEGIN` and `PACK_END`. 120 commits touch these names. 17 of them have a function or a class with another state now, and 0.13.0 saw that in 2. All were a no before. The first form took the yes away from seven commits, where a new file gets a copy of such a pair around its code. That is accepted now. One commit went from no to yes for the same reason.
+
+**100 no answers.** Of the 13,807 commits, 1,627 of 254 projects claim to be a move or were picked like in round 7, at most 40 of these from one project. That is the line of round 14 in the table. Two of the 100 were a false alarm:
+
+- A long string stands in two parts in its new place, `"application/" "x"`.
+- `"../src/config.h"` became `"../../src/config.h"` in a file that went one directory down. A build step writes the header, so it is not in the repository.
+
+Grouping all no answers found four more kinds, and they are fixed too: `ui_x.h` and `x.moc`, which Qt writes, `#pragma GCC diagnostic pop` at the end of a new file, `BEGIN_C_DECLS` in front of a class, and an `#undef X` in front of a copied `#define X`.
+
+0.13.0 and 0.14.0 on the 13,807 commits: eight went from no to yes, and all eight were read. None went from yes to no. All commits took 2,432 seconds of computing instead of 2,278.
 
 ## Whole pull requests
 

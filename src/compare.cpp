@@ -4,6 +4,7 @@
 #include "compare.h"
 
 #include <algorithm>
+#include <array>
 #include <iterator>
 #include <map>
 #include <set>
@@ -292,6 +293,11 @@ std::string writtenFrom(const std::string& name) {
             const size_t from = file + std::char_traits<char>::length(start);
             return name.substr(0, file) + name.substr(from, name.size() - from - 2) + ".json";
         }
+    // Qt writes ui_x.h from x.ui, moc_x.cpp from x.h, and x.moc from x.cpp.
+    const std::string last = name.substr(file);
+    if (last.size() > 5 && last.starts_with("ui_") && last.ends_with(".h")) return name.substr(0, file) + last.substr(3, last.size() - 5) + ".ui";
+    if (last.size() > 8 && last.starts_with("moc_") && last.ends_with(".cpp")) return name.substr(0, file) + last.substr(4, last.size() - 8) + ".h";
+    if (last.size() > 4 && last.ends_with(".moc")) return name.substr(0, name.size() - 4) + ".cpp";
     for (const auto& [end, source] : kinds)
         if (name.size() > end.size() && name.ends_with(end)) return name.substr(0, name.size() - end.size()) + source;
     return {};
@@ -1743,7 +1749,10 @@ private:
             if (r.partner != -1) continue;
             const Piece& p = *r.piece;
             if (p.kind == Kind::Include) {
-                if (const Ref* other = otherHeaderBefore(p, sources[p.file])) {
+                if (const Ref* same = samePlaceBefore(p, sources[p.file])) {
+                    r.partner = kExplained;
+                    out_.adjusted.push_back({label(p) + " is " + label(*same->piece) + " from another directory", placeOf(*same), placeOf(r), {}});
+                } else if (const Ref* other = otherHeaderBefore(p, sources[p.file])) {
                     out_.differences.push_back({label(p) + " is another file than " + label(*other->piece), placeOf(*other), placeOf(r), {}});
                     r.partner = kExplained;
                 } else if (const Ref* only = oldSoft.count(tokenKey(p)) ? onlyUnderIf(p) : nullptr) {
@@ -1815,6 +1824,17 @@ private:
             if (p.kind == Kind::ForwardClass && namesOnlyAClass(p) && oldWords.count(intern(p.name))) accept(r, true);
             if (p.kind == Kind::Variable && hasWord(p, "extern") && !hasWord(p, "=") && oldVars.count(variableDeclKey(p))) accept(r, true);
         }
+        for (Ref& r : new_.refs)
+            if (r.partner == -1 && r.piece->kind == Kind::Directive && r.piece->name.rfind("#undef ", 0) == 0 && gotCode.count(r.piece->file) && isMainFile(r.piece->file) && !find(before_, r.piece->file) && startsDefine(r)) accept(r, true);
+        // Lines that only switch warnings go with the code, or stay around the rest of it.
+        for (const bool isNew : {true, false})
+            for (Ref& r : (isNew ? new_ : old_).refs) {
+                if (r.partner != -1 || !switchesWarnings(*r.piece) || !(isNew ? gotCode : gaveCode).count(r.piece->file) || !(isNew ? oldSoft : newSoft).count(tokenKey(*r.piece))) continue;
+                r.partner = kExplained;
+                Finding x{label(*r.piece) + (isNew ? " added" : " removed"), {}, {}, {}};
+                (isNew ? x.newAt : x.oldAt) = placeOf(r);
+                out_.adjusted.push_back(std::move(x));
+            }
         for (Ref& r : old_.refs) {
             if (r.partner != -1) continue;
             const Piece& p = *r.piece;
@@ -1838,7 +1858,7 @@ private:
     // QT_BEGIN_NAMESPACE and its relatives, but not the macros that belong to one class or namespace.
     static bool framing(const Piece& p) {
         const std::string& word = textOf(p.ids[0]);
-        return p.kind == Kind::MacroLine && p.alone && word != "Q_OBJECT" && word != "Q_GADGET" && word != "Q_NAMESPACE";
+        return p.alone && word != "Q_OBJECT" && word != "Q_GADGET" && word != "Q_NAMESPACE";
     }
 
     // The other side has the same using line, under no #if that this one does not have. In a class such a line is a member.
@@ -1888,6 +1908,20 @@ private:
     }
 
     // #undef X further down in a file that has a #define X from the old side.
+    static bool switchesWarnings(const Piece& p) {
+        if (p.kind != Kind::Directive) return false;
+        return std::any_of(kWarnings.begin(), kWarnings.end(), [&](const char* start) { return p.name.rfind(start, 0) == 0; });
+    }
+
+    // #undef X   in front of the copied   #define X
+    bool startsDefine(const Ref& ref) const {
+        const std::string name = ref.piece->name.substr(7);
+        const std::vector<Piece>& all = ref.file->pieces;
+        for (const Piece* p = ref.piece + 1; p < all.data() + all.size() && preprocessor(*p); ++p)
+            if (p->kind == Kind::Define && p->name == name) return p->condition == ref.piece->condition && new_.refs[static_cast<size_t>(new_.index.at(p))].partner != -1;
+        return false;
+    }
+
     bool endsDefine(const Piece& p) const {
         const std::string name = p.name.substr(7);
         return std::any_of(new_.refs.begin(), new_.refs.end(), [&](const Ref& r) {
@@ -2093,6 +2127,16 @@ private:
             return quoted && !filesNamed(x.file, name).empty();
         };
         return own(p) != own(q);
+    }
+
+    // "../src/x.h" in lib/a.c   and   "../../src/x.h" in lib/new/a.c   name one file, also when a build step writes it.
+    const Ref* samePlaceBefore(const Piece& p, const std::unordered_set<std::string>& from) const {
+        const auto place = [](const Piece& q) { return q.name.back() == '"' ? plainPath(q.file.substr(0, q.file.rfind('/') + 1) + includeName(q.name)) : std::string(); };
+        const std::string wanted = place(p);
+        if (wanted.empty() || includeName(p.name).empty()) return nullptr;
+        for (const Ref& r : old_.refs)
+            if (r.piece->kind == Kind::Include && r.piece->ids != p.ids && from.count(r.piece->file) && place(*r.piece) == wanted && (p.condition + " / ").rfind(r.piece->condition.empty() ? "" : r.piece->condition + " / ", 0) == 0) return &r;
+        return nullptr;
     }
 
     // The same for code that went to another file: <string.h> there, and "string.h" in the file it came from.
@@ -2864,6 +2908,7 @@ private:
         out_.comments = std::max(less, more);
     }
 
+    static constexpr std::array<const char*, 3> kWarnings = {"#pragma warning", "#pragma GCC diagnostic", "#pragma clang diagnostic"};
     static constexpr int kExplained = -2;
     static constexpr int kPart = -3;
 

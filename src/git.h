@@ -52,6 +52,9 @@ struct TextFile {
 // The files of a commit that have one of these words. Nothing in a partial clone, because git would download all files for it.
 std::optional<std::vector<TextFile>> filesWithWords(const std::string& repo, const std::string& commit, const std::vector<std::string>& words);
 
+// The headers of a commit with _Pragma or __pragma in them. Nothing in a partial clone.
+std::vector<TextFile> headersWithPragmas(const std::string& repo, const std::string& commit);
+
 // The #include and #if lines of all C and C++ files of a commit. Nothing in a partial clone.
 std::optional<std::vector<FileLines>> directivesOf(const std::string& repo, const std::string& commit);
 

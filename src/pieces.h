@@ -4,6 +4,7 @@
 #pragma once
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -64,10 +65,11 @@ struct Piece {
     int line = 0;
     std::string opened;       // using namespace NAME;
     int follower = -1;        // MacroLine: index of the next piece in the same scope
-    bool alone = false;       // MacroLine: a known one that never belongs to other code, like QT_BEGIN_NAMESPACE
+    bool alone = false;       // MacroLine, or a macro for a #pragma: a known one that never belongs to other code, like QT_BEGIN_NAMESPACE
     bool complete = false;    // MacroLine: what comes after it proves that it needs nothing after it
     bool closes = false;      // MacroLine: END_TABLE() belongs to the lines before it
     std::string packing;      // Class, or a function with a class in it: what #pragma pack asks for at its end
+    std::vector<std::string> pragmas;  // the #pragma lines that macros in it stand for. They hold for what comes after it
     std::map<std::string, std::string> settings;  // what other pragmas with a state ask for here, see findSettings in pieces.cpp
 
     std::string spaces() const;   // namespaces around it: a::b, without unnamed ones
@@ -95,7 +97,14 @@ struct SourceFile {
     std::string lineText(int line) const;
 };
 
-SourceFile readSource(std::string path, std::string text);
+// PACK_BEGIN -> #pragma pack(push, 1)   for macros that are written with _Pragma or __pragma and nothing else.
+using PragmaMacros = std::map<std::string, std::vector<std::string>>;
+
+SourceFile readSource(std::string path, std::string text, const PragmaMacros& macros = {});
+
+// Words outside of functions that can be such macros by their name, and the ones that a text defines.
+void maybePragmas(const SourceFile& file, std::set<std::string>& words);
+void readPragmaMacros(const std::string& text, const std::set<std::string>& words, PragmaMacros& macros);
 
 // A .c or .cpp file: a compiler starts here, so nothing comes after its last line.
 bool isMainFile(const std::string& path);

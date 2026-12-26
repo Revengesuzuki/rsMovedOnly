@@ -1390,6 +1390,61 @@ TEST(a_pragma_for_the_next_function) {
     EXPECT(no(check({{"a.c", "_Pragma(\"optimize=low\")\n" + f + g}}, {{"a.c", "_Pragma(\"optimize=low\")\n" + g}, {"b.c", f}})));
 }
 
+TEST(pragmas_that_belong_to_one_function) {
+    const std::string f = "int f(int a) { return a; }\n", g = "int g(int a) { return a + 1; }\n";
+    const auto left = [&](const std::string& line) { return check({{"a.c", line + f + g}}, {{"a.c", line + g}, {"b.c", f}}); };
+    const auto along = [&](const std::string& line) { return check({{"a.c", line + f + g}}, {{"a.c", g}, {"b.c", line + f}}); };
+    for (const char* line : {"#pragma omp declare simd\n", "#pragma omp declare simd notinbranch\n#pragma omp declare simd inbranch\n", "#pragma acc routine seq\n", "#pragma INTERRUPT\n", "#pragma always_inline\n", "#pragma inline = forced\n",
+                             "#pragma type_attribute = __interrupt\n"}) {
+        EXPECT(no(left(line)));
+        EXPECT(yes(along(line)));
+    }
+    EXPECT(mentions(left("#pragma omp declare simd notinbranch\n").differences, "function f stands under no #pragma omp declare, was under #pragma omp declare simd notinbranch"));
+    EXPECT(yes(check({{"a.c", "#pragma omp declare simd\n" + f + g}}, {{"a.c", "#pragma omp declare simd\n" + f}, {"b.c", g}})));
+    // the name says which one, and the line can stand anywhere in the file
+    for (const char* line : {"#pragma weak f\n", "#pragma weak old_f = f\n", "#pragma alloc_text(PAGE, e, f)\n", "#pragma init (f)\n", "#pragma acc routine(f) seq\n", "#pragma INTERRUPT(f, IRQ)\n", "#pragma CODE_SECTION(f, \".fast\")\n"}) {
+        EXPECT(no(left(line)));
+        EXPECT(yes(along(line)));
+        EXPECT(no(check({{"a.c", f + g + line}}, {{"a.c", g + line}, {"b.c", f}})));
+        EXPECT(yes(check({{"a.c", f + g + line}}, {{"a.c", f + line}, {"b.c", g}})));
+    }
+    EXPECT(mentions(left("#pragma weak f\n").differences, "function f stands under no #pragma weak, was under #pragma weak f"));
+    EXPECT(no(check({{"a.c", "#pragma alloc_text(PAGE, f, g)\n" + f + g}}, {{"a.c", "#pragma alloc_text(PAGE, g)\n" + g}, {"b.c", "#pragma alloc_text(PAGE, f)\n" + f}})));  // the lines themselves differ
+    EXPECT(!mentions(check({{"a.c", "#pragma alloc_text(PAGE, f, g)\n" + f + g}}, {{"a.c", "#pragma alloc_text(PAGE, g)\n" + g}, {"b.c", "#pragma alloc_text(PAGE, f)\n" + f}}).differences, "stands under"));
+    // and some hold from their line on
+    const std::pair<std::string, std::string> states[] = {{"#pragma managed(push, off)\n", "#pragma managed(pop)\n"}, {"#pragma unmanaged\n", "#pragma managed\n"}, {"#pragma omp declare target\n", "#pragma omp end declare target\n"},
+                                                          {"#pragma omp begin declare target device_type(any)\n", "#pragma omp end declare target\n"}, {"#pragma fenv_access (on)\n", "#pragma fenv_access (off)\n"}, {"#pragma fp_contract (off)\n", "#pragma fp_contract (on)\n"}};
+    for (const auto& [on, off] : states) {
+        EXPECT(no(check({{"a.c", on + f + g + off}}, {{"a.c", on + f + off}, {"b.c", g}})));
+        EXPECT(yes(check({{"a.c", on + f + off + g}}, {{"a.c", on + f + off}, {"b.c", g}})));
+    }
+}
+
+TEST(macros_that_stand_for_a_pragma) {
+    const std::string s = "struct S { char a; int b; };\n", t = "struct T { char c; int d; };\n", f = "int f() { return 1; }\n", g = "int g() { return 2; }\n";
+    const Files pack = {{"pack.h", "#define PACK_BEGIN __pragma(pack(push, 1))\n#define PACK_END \\\n    __pragma(pack(pop))\n"}};
+    const std::string on = "PACK_BEGIN\n", off = "PACK_END\n";
+    const Report r = check({{"a.h", on + s + t + off}}, {{"a.h", on + s + off}, {"b.h", t}}, false, pack);
+    EXPECT(no(r));
+    EXPECT(mentions(r.differences, "class T stands under no #pragma pack, was under #pragma pack 1"));
+    // code after the last line has nothing to do with it
+    EXPECT(yes(check({{"a.h", on + s + off + t}}, {{"a.h", on + s + off}, {"b.h", t}}, false, pack)));
+    EXPECT(yes(check({{"a.h", "PACK_BEGIN struct S { char a; } PACK_END;\n" + t}}, {{"a.h", "PACK_BEGIN struct S { char a; } PACK_END;\n"}, {"b.h", t}}, false, pack)));
+    EXPECT(yes(check({{"a.h", on + s + t + off}}, {{"a.h", on + t + s + off}}, false, pack)));
+    // the same state, written in another way
+    EXPECT(yes(check({{"a.h", on + s + t + off}, {"b.h", "#pragma pack(push, 1)\nint b;\n#pragma pack(pop)\n"}}, {{"a.h", on + s + off}, {"b.h", "#pragma pack(push, 1)\nint b;\n" + t + "#pragma pack(pop)\n"}}, false, pack)));
+    // a new file gets a copy of the two lines, and the state of each class is looked at
+    EXPECT(yes(check({{"a.h", on + s + t + off}}, {{"a.h", on + s + off}, {"b.h", on + t + off}}, false, pack)));
+    EXPECT(no(check({{"a.h", on + s + off + t}}, {{"a.h", on + s + off}, {"b.h", on + t + off}}, false, pack)));
+    // more than one pragma in a macro, and a macro in the change
+    const std::string own = "#define FAST_BEGIN _Pragma(\"GCC push_options\") _Pragma(\"GCC optimize(\\\"O3\\\")\")\n#define FAST_END _Pragma(\"GCC pop_options\")\n";
+    EXPECT(no(check({{"a.c", own + "FAST_BEGIN\n" + f + g + "FAST_END\n"}}, {{"a.c", own + "FAST_BEGIN\n" + f + "FAST_END\n"}, {"b.c", g}})));
+    EXPECT(yes(check({{"a.c", own + "FAST_BEGIN\n" + f + "FAST_END\n" + g}}, {{"a.c", own + "FAST_BEGIN\n" + f + "FAST_END\n"}, {"b.c", g}})));
+    // a macro with more in it than pragmas stays with its code
+    const Files more = {{"pack.h", "#define PACK_BEGIN __pragma(pack(push, 1)) typedef\n"}};
+    EXPECT(no(check({{"a.h", "PACK_BEGIN " + s + t}}, {{"a.h", "PACK_BEGIN " + t}, {"b.h", s}}, false, more)));
+}
+
 TEST(pragmas_written_as_operators) {
     const std::string s = "struct S { char a; int b; };\n", t = "struct T { char c; int d; };\n", f = "int f() { return 1; }\n", g = "int g() { return 2; }\n";
     const std::pair<std::string, std::string> packs[] = {{"_Pragma(\"pack(push, 1)\")\n", "_Pragma(\"pack(pop)\")\n"}, {"__pragma(pack(push, 1))\n", "__pragma(pack(pop))\n"}, {"_Pragma(\"pack(push, 1)\") ", "_Pragma(\"pack(pop)\");\n"}};
@@ -1468,6 +1523,52 @@ TEST(an_include_names_the_file_next_to_it) {
     const Report path = check({{"p/a.c", line + f}}, {{"two/a.c", line + f}});
     EXPECT(yes(path));
     EXPECT(mentions(path.notes, "in two/a.c is two/twin.h, and p/a.c may have had another file with that name"));
+}
+
+TEST(a_string_in_two_parts) {
+    const std::string one = "const char* f() { return \"abc def\"; }\n", two = "const char* f() {\n    return \"abc \"\n           \"def\";\n}\n";
+    EXPECT(yes(check({{"a.c", one}}, {{"b.c", two}})));
+    EXPECT(no(check({{"a.c", one}}, {{"b.c", "const char* f() { return \"abc \" \"deg\"; }\n"}})));
+    EXPECT(no(check({{"a.c", one}}, {{"b.c", "const char* f() { return \"abc\" \"def\"; }\n"}})));
+    for (const char* part : {"\\x1", "\\x1f", "\\1", "\\12"})  // "\x1" "2" has two characters
+        EXPECT(no(check({{"a.c", "const char* f() { return \"" + std::string(part) + "\" \"2\"; }\n"}}, {{"b.c", "const char* f() { return \"" + std::string(part) + "2\"; }\n"}})));
+    EXPECT(yes(check({{"a.c", "const char* f() { return \"\\n\" \"2\"; }\n"}}, {{"b.c", "const char* f() { return \"\\n2\"; }\n"}})));
+    EXPECT(no(check({{"a.c", "const wchar_t* f() { return L\"a\" \"b\"; }\n"}}, {{"b.c", "const wchar_t* f() { return \"ab\"; }\n"}})));
+}
+
+TEST(a_relative_include_from_another_directory) {
+    const std::string f = "int f() { return 1; }\n";
+    const Report r = check({{"t/a.c", "#include \"../src/config.h\"\n" + f}}, {{"t/new/a.c", "#include \"../../src/config.h\"\n" + f}});  // nobody has the file, so a build step writes it
+    EXPECT(yes(r));
+    EXPECT(mentions(r.adjusted, "'#include \"../../src/config.h\"' is '#include \"../src/config.h\"' from another directory"));
+    EXPECT(no(check({{"t/a.c", "#include \"../src/config.h\"\n" + f}}, {{"t/new/a.c", "#include \"../src/configs.h\"\n" + f}})));
+    EXPECT(no(check({{"t/a.c", "#include \"../src/config.h\"\n" + f}}, {{"t/new/a.c", "#include \"../../lib/config.h\"\n" + f}})));
+}
+
+TEST(lines_that_only_switch_warnings) {
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n";
+    const std::pair<std::string, std::string> frames[] = {{"#pragma warning(push)\n#pragma warning(disable: 4996)\n", "#pragma warning(pop)\n"}, {"#pragma GCC diagnostic push\n#pragma GCC diagnostic ignored \"-Wunused\"\n", "#pragma GCC diagnostic pop\n"}};
+    for (const auto& [on, off] : frames) {
+        EXPECT(yes(check({{"a.c", on + f + g + off}}, {{"a.c", on + f + off}, {"b.c", on + g + off}})));
+        EXPECT(yes(check({{"a.c", on + f + off + on + g + off}}, {{"a.c", on + f + off}, {"b.c", on + g + off}})));
+        EXPECT(no(check({{"a.c", f + g}}, {{"a.c", f}, {"b.c", on + g + off}})));  // new lines
+    }
+    EXPECT(no(check({{"a.c", "#pragma pack(push, 1)\n" + f + g + "#pragma pack(pop)\n"}}, {{"a.c", "#pragma pack(push, 1)\n" + f + "#pragma pack(pop)\n"}, {"b.c", "#pragma pack(push, 1)\n" + g + "#pragma pack(pop)\n"}})));
+}
+
+TEST(an_undef_in_front_of_a_copied_define) {
+    const std::string both = "#undef TEXT\n#define TEXT(x) #x\n", f = "const char* f() { return TEXT(a); }\n", g = "const char* g() { return TEXT(b); }\n";
+    EXPECT(yes(check({{"a.c", both + f + g}}, {{"a.c", both + f}, {"b.c", both + g}})));
+    EXPECT(no(check({{"a.c", both + f + g}}, {{"a.c", both + f}, {"b.c", "#undef TEXT\n" + g}})));
+}
+
+TEST(headers_that_qt_writes) {
+    const std::string f = "int f() { return 1; }\n";
+    EXPECT(yes(check({{"a.cpp", f + "int g();\n"}}, {{"a.cpp", "int g();\n"}, {"b.cpp", "#include \"ui_window.h\"\n" + f}})));  // forms/window.ui is there
+    EXPECT(no(check({{"a.cpp", f + "int g();\n"}}, {{"a.cpp", "int g();\n"}, {"b.cpp", "#include \"ui_other.h\"\n" + f}})));
+    EXPECT(yes(check({{"a.cpp", f + "int g();\n"}}, {{"a.cpp", "int g();\n"}, {"b.cpp", f + "#include \"b.moc\"\n"}})));
+    EXPECT(no(check({{"a.cpp", f + "int g();\n"}}, {{"a.cpp", "int g();\n"}, {"b.cpp", f + "#include \"c.moc\"\n"}})));
+    EXPECT(yes(check({{"a.h", "BEGIN_C_DECLS\ntypedef struct { int a; } s;\nEND_C_DECLS\n"}}, {{"b.h", "BEGIN_C_DECLS\nEND_C_DECLS\ntypedef struct { int a; } s;\n"}})));
 }
 
 TEST(a_header_that_only_includes_others_needs_no_guard) {
