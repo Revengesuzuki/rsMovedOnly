@@ -49,6 +49,8 @@ TEST(directives) {
     EXPECT((words("  #  define   A  /* c */ 1\nint") == List{"#define A 1", "int"}));
     EXPECT(words("#define F(x) x") != words("#define F (x) x"));
     EXPECT((words("#define A \\\n  \"a  b\"\n") == List{"#define A \"a  b\""}));
+    EXPECT((words("#define A F(1'000'000'000, R\"(\n ` \n)\") 0x1'0\nint a;") == List{"#define A F(1'000'000'000, R\"(\n ` \n)\") 0x1'0", "int", "a", ";"}));
+    EXPECT((words("#define A(x) x1'  '  2\n") == List{"#define A(x) x1'  ' 2"}));
     EXPECT((words("#error don't stop\nint a;") == List{"#error don't stop", "int", "a", ";"}));
 }
 
@@ -211,7 +213,8 @@ TEST(objective_c_methods) {
            "function f | enum without a name | class @implementation A (B) | variable z");
     EXPECT(outline("@interface A<T : id> : C<T> <P, Q>\n@property (copy, nonatomic) NSString *name;\n- (T)first NS_X(1);\n@end") ==
            "code @interface A/@property name | declaration @interface A/-first | class @interface A");
-    EXPECT(outline("WK_EXPORT\n@interface A : C\n- (void)a;\n@end\n@import F;") == "declaration @interface A/-a | class @interface A | using @import F;");
+    EXPECT(outline("WK_EXPORT\n@interface A : C\n- (void)a;\n@end\n@import F;") == "declaration @interface A/-a | class @interface A | include @import F;");
+    EXPECT(outline("@import F.G;\n@import H\nint a;") == "include @import F.G; | code @import H");  // without its semicolon it is no whole line
     EXPECT(outline("@implementation A\nstruct S { int x; };\nEXPORT_METHOD(go:(int)a) { f(a); }\n@end") ==
            "variable S/x | class S | function @implementation A/EXPORT_METHOD | class @implementation A");
     EXPECT(outline("id a = @-1, b = @R\"(it's)\", c = @+2, d = @'x', e = @ (2);") == "variable a");
@@ -248,4 +251,6 @@ TEST(pieces_without_a_plain_name) {
 
 TEST(a_space_inside_an_objective_c_string) {
     EXPECT(outline("@implementation A\n- (void)a { [b c: @ \"x\"]; }\n@end") == outline("@implementation A\n- (void)a { [b c: @\"x\"]; }\n@end"));
+    EXPECT(outline("id a = @ { @1 : @2 }, b = @ [ @1 ];") == "variable a");
+    EXPECT(rsmo::readSource("a.mm", "id a = @ { };").allTokens == rsmo::readSource("a.mm", "id a = @{};").allTokens);
 }
