@@ -154,6 +154,13 @@ std::vector<std::string> listFiles(const std::string& repo, const std::string& c
 
 namespace {
 
+// Where a partial clone gets its files from. Empty for a full clone.
+std::string promisor(const std::string& repo) {
+    const std::string setting = runProcess({"git", "-C", repo, "config", "--get-regexp", "^remote\\..*\\.promisor$"}, {}, true).out;  // remote.NAME.promisor true
+    const size_t end = setting.find(".promisor");
+    return end != std::string::npos && end > 7 ? setting.substr(7, end - 7) : std::string();
+}
+
 std::string directoryOf(const std::string& path) {
     const size_t slash = path.rfind('/');
     return slash == std::string::npos ? std::string() : path.substr(0, slash);
@@ -171,6 +178,28 @@ bool hasLine(const std::string& text, const std::string& wanted) {
 }
 
 }  // namespace
+
+std::optional<std::vector<TextFile>> filesWithWords(const std::string& repo, const std::string& commit, const std::vector<std::string>& words) {
+    if (!promisor(repo).empty()) return std::nullopt;
+    std::vector<std::string> ask = {"git", "-C", repo, "grep", "-I", "-w", "-F", "-l", "-z", "--full-name"};
+    for (const std::string& word : words) ask.insert(ask.end(), {"-e", word});
+    ask.insert(ask.end(), {commit, "--", ":/"});
+    const ProcessResult r = runProcess(ask, {}, true);
+    if (r.status != 0 && r.status != 1) return std::nullopt;  // 1: no file has them
+    std::vector<TextFile> files;
+    std::vector<std::string> names;
+    for (size_t at = 0; at < r.out.size();) {  // COMMIT:PATH
+        const size_t end = std::min(r.out.find('\0', at), r.out.size());
+        const std::string name = r.out.substr(at, end - at);
+        at = end + 1;
+        if (name.find('\n') != std::string::npos || name.size() <= commit.size()) continue;
+        names.push_back(name);
+        files.push_back({name.substr(commit.size() + 1), {}});
+    }
+    auto texts = readBlobs(repo, names);
+    for (size_t i = 0; i < files.size(); ++i) files[i].text = std::move(texts[names[i]]);
+    return files;
+}
 
 Includes::Includes(std::string repo, std::string commit, std::vector<std::string> near) : repo_(std::move(repo)), commit_(std::move(commit)), near_(std::move(near)) {}
 
@@ -238,8 +267,7 @@ std::optional<bool> Includes::has(const std::string& directive) {
     if (start == std::string::npos) return false;
     if (!ready_) {
         ready_ = true;
-        const std::string setting = runProcess({"git", "-C", repo_, "config", "--get-regexp", "^remote\\..*\\.promisor$"}, {}, true).out;  // remote.NAME.promisor true
-        if (const size_t end = setting.find(".promisor"); end != std::string::npos && end > 7) remote_ = setting.substr(7, end - 7);
+        remote_ = promisor(repo_);
         if (!remote_.empty()) sortFiles();
     }
     if (!remote_.empty()) {
@@ -257,20 +285,24 @@ std::optional<bool> Includes::has(const std::string& directive) {
         if (read_ == ids_.size()) return false;  // that were all
         return std::nullopt;
     }
-    std::string pattern = module ? "^[[:space:]]*@import[[:space:]]+" : "^[[:space:]]*#[[:space:]]*(include|import)[[:space:]]*";
-    for (const char c : directive.substr(start)) {
-        const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '<' || c == '>' || c == '"' || c == '/' || c == '_' || c == '-';
-        if (plain) pattern += c;
-        else pattern += std::string("[") + c + "]";
+    // git grep reads all files for one line, so it reads them once for all lines. [[:space:]] would match the end of a line too,
+    // and then a file with many empty lines takes minutes.
+    if (!all_) {
+        all_.emplace();
+        const std::string out = runProcess({"git", "-C", repo_, "grep", "-I", "-E", "-z", "--full-name", "-e", "^[ \t]*(#[ \t]*(include|import)[ \t]*[<\"]|@import[ \t])", commit_, "--", ":/"}, {}, true).out;
+        for (size_t at = 0; at < out.size();) {  // COMMIT:PATH, a zero, the line
+            const size_t zero = std::min(out.find('\0', at), out.size()), end = std::min(out.find('\n', zero), out.size());
+            const std::string path = out.substr(at, zero - at), line = out.substr(std::min(zero + 1, end), end - std::min(zero + 1, end));
+            at = end + 1;
+            const size_t from = line.find_first_of("<\"@");
+            if (from == std::string::npos || !isSourcePath(path)) continue;
+            const bool isModule = line[from] == '@';
+            const size_t name = isModule ? line.find_first_not_of(" \t", from + 7) : from;
+            const size_t last = name == std::string::npos ? name : line.find(isModule ? ';' : line[from] == '<' ? '>' : '"', name + 1);
+            if (last != std::string::npos) all_->insert((isModule ? "@" : "") + line.substr(name, last + 1 - name));
+        }
     }
-    const ProcessResult r = runProcess({"git", "-C", repo_, "grep", "-I", "-E", "-l", "-z", "--full-name", "-e", pattern, commit_, "--", ":/"}, {}, true);
-    if (r.status != 0) return false;
-    for (size_t at = 0; at < r.out.size();) {  // COMMIT:PATH
-        const size_t end = std::min(r.out.find('\0', at), r.out.size());
-        if (isSourcePath(r.out.substr(at, end - at))) return true;
-        at = end + 1;
-    }
-    return false;
+    return all_->count((module ? "@" : "") + directive.substr(start)) > 0;
 }
 
 }  // namespace rsmo

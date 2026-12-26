@@ -7,6 +7,7 @@
 #include <iterator>
 #include <map>
 #include <set>
+#include <sstream>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -931,27 +932,122 @@ private:
         }
     }
 
+    // Whether a text has this name as a word of its own.
+    static bool hasName(const std::string& text, const std::string& name) {
+        const auto part = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+        for (size_t at = text.find(name); at != std::string::npos; at = text.find(name, at + 1))
+            if ((at == 0 || !part(text[at - 1])) && (at + name.size() == text.size() || !part(text[at + name.size()]))) return true;
+        return false;
+    }
+
+    // Whether a piece depends on the name of an include guard.
+    bool asksForGuard(const Piece& p, const std::string& name) const {
+        const auto inside = [&](int id) { return textOf(id)[0] == '#' && textOf(id).rfind("#error", 0) != 0 && textOf(id).rfind("#include", 0) != 0 && hasName(textOf(id), name); };
+        if (std::any_of(p.ids.begin(), p.ids.end(), inside)) return true;
+        if (!hasName(p.condition, name)) return false;
+        // #ifndef A_H   #include "a.h"   #endif   only saves the time to open a header that has a guard itself, or nothing but includes.
+        if (p.kind != Kind::Include || !(" / " + p.condition + " / ").ends_with(" / #ifndef " + name + " / ")) return true;
+        const std::vector<std::string> files = filesNamed(p.file, includeName(p.name));
+        const SourceFile* header = files.size() == 1 ? find(after_, files[0]) : nullptr;
+        const bool twice = header && (header->guarded || (header->error.empty() && std::all_of(header->pieces.begin(), header->pieces.end(), [](const Piece& q) { return q.kind == Kind::Include; })));
+        return !twice;
+    }
+
+    // Whether a file has this include guard, around all of it or around a part. A file that was put together from many headers has all of theirs.
+    static bool hasGuard(const SourceFile& f, const std::string& name) {
+        if (f.guardName == name) return true;
+        std::istringstream lines(f.text);
+        bool asked = false;  // the line before was  #ifndef NAME
+        for (std::string line; std::getline(lines, line);) {
+            std::string plain;
+            for (const char c : line.substr(0, line.find("//")))
+                if (c != ' ' && c != '\t' && c != '\r') plain += c;
+            if (plain.empty()) continue;
+            if (asked && plain.rfind("#define" + name, 0) == 0 && hasName(line, name)) return true;
+            asked = plain == "#ifndef" + name || plain == "#if!defined(" + name + ")" || plain == "#if!defined" + name;
+        }
+        return false;
+    }
+
+    static std::string sharesGuard(const std::string& path, const std::string& name, const std::string& header) {
+        return path + " has the guard " + name + " too, which " + header + " had. A file that includes both now gets the code of both";
+    }
+
     // #ifdef OLD_H in another file, when the header has a new name and a new guard.
     void oldGuards() {
-        const auto asks = [](const std::string& text, const std::string& name) {
-            const auto part = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
-            for (size_t at = text.find(name); at != std::string::npos; at = text.find(name, at + 1))
-                if ((at == 0 || !part(text[at - 1])) && (at + name.size() == text.size() || !part(text[at + name.size()]))) return true;
-            return false;
-        };
+        std::map<std::string, std::string> gone;  // guard -> its header
+        std::set<std::string> twice;              // another file has the same guard, so nobody knows which of the two is meant
         for (const SourceFile& f : before_) {
             const std::string& name = f.guardName;
             if (name.empty() || std::any_of(after_.begin(), after_.end(), [&](const SourceFile& g) { return g.guardName == name; })) continue;
             const SourceFile* same = find(after_, f.path);
             if (same && !same->error.empty()) continue;
-            std::set<std::string> said;
+            gone.emplace(name, f.path);
+            std::set<std::string> said;  // files with an answer
+            for (const SourceFile& g : after_)
+                if (hasGuard(g, name)) said.insert(g.path);
+            if (!said.empty()) twice.insert(name);
+            for (const std::string& path : said)
+                if (!isMainFile(path)) out_.notes.push_back({sharesGuard(path, name, f.path), {f.path, 1}, {path, 1}, {}});
             for (const Ref& r : new_.refs) {
-                const auto inside = [&](int id) { return textOf(id)[0] == '#' && textOf(id).rfind("#error", 0) != 0 && textOf(id).rfind("#include", 0) != 0 && asks(textOf(id), name); };
-                if (!asks(r.piece->condition, name) && std::none_of(r.piece->ids.begin(), r.piece->ids.end(), inside)) continue;
-                if (!said.insert(r.piece->file).second) continue;
-                out_.differences.push_back({r.piece->file + " asks for " + name + ", the old include guard of " + f.path, {f.path, 1}, placeOf(r), {}});
+                if (!asksForGuard(*r.piece, name) || !said.insert(r.piece->file).second) continue;
+                (twice.count(name) ? out_.notes : out_.differences).push_back({r.piece->file + " asks for " + name + ", the old include guard of " + f.path, {f.path, 1}, placeOf(r), {}});
             }
         }
+        if (gone.empty() || !repository_.withWords) return;
+        std::vector<std::string> names;
+        for (const auto& [name, path] : gone) names.push_back(name);
+        const auto unchanged = repository_.withWords(names);
+        if (!unchanged) {
+            const auto& [name, path] = *gone.begin();
+            const std::string more = gone.size() == 1 ? "" : " and " + std::to_string(gone.size() - 1) + " more like it";
+            out_.notes.push_back({name + ", the include guard of " + path + ", is gone" + more + ". A partial clone cannot tell whether unchanged files ask for it", {path, 1}, {}, {}});
+            return;
+        }
+        std::vector<SourceFile> files;
+        for (const UnchangedFile& f : *unchanged) files.push_back(readSource(f.path, f.text));
+        for (const std::string& name : names)
+            if (std::any_of(files.begin(), files.end(), [&](const SourceFile& f) { return hasGuard(f, name); })) twice.insert(name);
+        for (size_t i = 0; i < files.size(); ++i) {
+            const SourceFile& f = files[i];
+            const bool isSource = (*unchanged)[i].isSource;
+            std::vector<Finding> sure, unsure, shared;
+            for (const auto& [name, path] : gone) {
+                if (hasGuard(f, name)) {
+                    if (isSource && !isMainFile(f.path)) shared.push_back({sharesGuard(f.path, name, path), {path, 1}, {f.path, 1}, {}});
+                    continue;
+                }
+                int line = 0;
+                if (isSource && f.error.empty()) {
+                    for (const Piece& p : f.pieces)
+                        if (line == 0 && asksForGuard(p, name)) line = p.line;
+                } else {
+                    line = lineThatAsks(f.text, name);
+                }
+                if (line == 0) continue;
+                (isSource && !twice.count(name) ? sure : unsure).push_back({f.path + (isSource ? " did not change and asks for " : " is not read by this tool and asks for ") + name + ", the old include guard of " + path, {path, 1}, {f.path, line}, {}});
+            }
+            // One file can ask for the guards of many headers.
+            for (auto* found : {&sure, &unsure, &shared}) {
+                if (found->empty()) continue;
+                Finding x = (*found)[0];
+                if (found->size() > 1) x.title += (found == &shared ? ". The same for " : ", and for ") + std::to_string(found->size() - 1) + " more";
+                (found == &sure ? out_.differences : out_.notes).push_back(std::move(x));
+            }
+        }
+    }
+
+    // The first line that starts with #if or #elif and has the name, in a file that was not taken apart.
+    static int lineThatAsks(const std::string& text, const std::string& name) {
+        std::istringstream lines(text);
+        int number = 1;
+        for (std::string line; std::getline(lines, line); ++number) {
+            const size_t mark = line.find_first_not_of(" \t");
+            if (mark == std::string::npos || line[mark] != '#') continue;
+            const size_t word = line.find_first_not_of(" \t", mark + 1);
+            if (word != std::string::npos && (line.compare(word, 2, "if") == 0 || line.compare(word, 4, "elif") == 0) && hasName(line, name)) return number;
+        }
+        return 0;
     }
 
     // inline namespace a   became   namespace a, or the namespace has other attributes.

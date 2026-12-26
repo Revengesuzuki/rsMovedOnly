@@ -6,6 +6,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace rsmo {
@@ -38,6 +39,13 @@ std::string readFile(const std::string& repo, const std::string& commit, const s
 // Every path of a commit.
 std::vector<std::string> listFiles(const std::string& repo, const std::string& commit);
 
+struct TextFile {
+    std::string path, text;
+};
+
+// The files of a commit that have one of these words. Nothing in a partial clone, because git would download all files for it.
+std::optional<std::vector<TextFile>> filesWithWords(const std::string& repo, const std::string& commit, const std::vector<std::string>& words);
+
 // Whether a C or C++ file of a commit has an #include or @import line.
 class Includes {
 public:
@@ -56,6 +64,7 @@ private:
     std::vector<std::string> ids_;    // all C and C++ files, the ones next to the changed ones first
     std::vector<std::string> texts_;  // the first read_ of them, each text once
     size_t read_ = 0;
+    std::optional<std::unordered_set<std::string>> all_;  // of a full clone: each name that some file includes, with its brackets, and @NAME; for modules
     bool ready_ = false;
     bool stuck_ = false;  // there was nothing more, or no way to get it, so nobody has to ask again
 };
