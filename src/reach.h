@@ -11,6 +11,9 @@
 
 namespace rsmo {
 
+// a/b/../c.h   is   a/c.h
+std::string plainPath(const std::string& path);
+
 // The lines of a file that say which other files it reads and which macros it asks for.
 struct FileLines {
     std::string path;
@@ -25,6 +28,20 @@ struct FileLines {
 // Adds what one line of a file says, if it says something.
 void addLine(FileLines& to, int number, const std::string& line);
 FileLines linesOf(const std::string& path, const std::string& text);
+
+// config.h.in and config.h.cmake are what a build step writes config.h from. Empty for other files.
+std::string templateOf(const std::string& path);
+
+// One line that defines a macro, or #undef. In a template #undef X and #cmakedefine X stand for a #define that the build may write.
+struct Definition {
+    std::string path;
+    int line = 0;
+    std::string name;
+    std::string value;  // without comments
+    bool undefines = false;
+};
+std::optional<Definition> definitionIn(const std::string& path, int number, const std::string& line);
+std::vector<Definition> definitionsOf(const std::string& path, const std::string& text);
 
 // Who includes whom. Nothing knows the include paths of the build, so a name can mean every file with this end, unless
 // there is one next to the file that asks. Conditions around an #include do not count.

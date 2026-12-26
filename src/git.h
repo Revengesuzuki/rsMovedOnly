@@ -6,6 +6,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -41,6 +42,9 @@ std::string readFile(const std::string& repo, const std::string& commit, const s
 // Every path of a commit.
 std::vector<std::string> listFiles(const std::string& repo, const std::string& commit);
 
+// Path -> the id of its text, for a link nothing.
+std::unordered_map<std::string, std::string> textIds(const std::string& repo, const std::string& commit);
+
 struct TextFile {
     std::string path, text;
 };
@@ -50,6 +54,9 @@ std::optional<std::vector<TextFile>> filesWithWords(const std::string& repo, con
 
 // The #include and #if lines of all C and C++ files of a commit. Nothing in a partial clone.
 std::optional<std::vector<FileLines>> directivesOf(const std::string& repo, const std::string& commit);
+
+// The lines of a commit that define or undefine one of these macros, in C and C++ files and in templates like config.h.in.
+std::vector<Definition> definitionsIn(const std::string& repo, const std::string& commit, const std::vector<std::string>& names);
 
 // Whether a C or C++ file of a commit has an #include or @import line.
 class Includes {

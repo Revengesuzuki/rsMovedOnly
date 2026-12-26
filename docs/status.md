@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0.12.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 to 0.12.0 on 26 December, all in this private repository.
+Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0.13.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 to 0.13.0 on 26 December, all in this private repository.
 
 ## Done
 
@@ -41,14 +41,18 @@ Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0
 - `data_seg` and its relatives, `clang section`, `clang fp` and `runtime_checks`: `stored` and the end of `findSettings` in `src/pieces.cpp`
 - Headers that a build step copies to another directory: `copiedFrom`. Second includes and forwarding headers without a guard: `readOnce`. Both in `src/compare.cpp`
 - Arduino sketches: `.ino` in `isSourcePath` of `src/git.cpp` and `isMainFile` of `src/pieces.cpp`
+- Questions about macros that went to another file: `questionsOutOfReach` and `readWorld` in `src/compare.cpp`, with `definitions` and `templates` of `Repository`, `definitionsIn` in `src/git.cpp`, `definitionIn` and `templateOf` in `src/reach.cpp`
+- `push_macro`, `pop_macro`, `#undef` and `NDEBUG` before code that moved: `macroStates` in `src/compare.cpp`
+- `_Pragma` and `__pragma` outside of functions: `pragmaIn` and `statePragma` in `src/pieces.cpp`
+- The same `#include "x.h"` in another directory: `includesElsewhere` in `src/compare.cpp`, with `maybeSame` of `Repository` and `textIds` in `src/git.cpp`
 - GitHub Action: `action.yml`. `test.yml` runs it on a small repository with one clean and one spoiled move
 - Tests: `tests/cases.cpp` for rules, `tests/build.cpp` for build files, `tests/reading.cpp` for the parser, `tests/spoil.cpp` for spoiled moves, `tests/command_line.cmake` for the program itself
 
 ## Next, in this order
 
-1. The question goes and the macro stays: code with `#ifdef X` goes to a file that does not get `X`, or gets another one. `IncludeGraph` can answer this. Count first how often a note would come, as for round 12.
-2. `#pragma push_macro("X")`, `#undef X`, code, `#pragma pop_macro("X")`: when the code leaves these lines, `X` means something again. Now there is only the note about `#undef` lines that differ. 39 of 339 projects have such lines in their newest commit.
-3. `_Pragma("pack(1)")` and `__pragma(...)` outside of functions are not followed. In the same projects one has such a line that sets a state.
+1. `#pragma omp declare simd`, `#pragma weak f` and others that belong to the function after them. When the function goes and the line stays, the answer is a yes, and the line says something about the next function from then on. Count first how many projects have such lines outside of functions.
+2. A macro with a `_Pragma` or `__pragma` in it, like `PACK_BEGIN`, sets a state too. When its `#define` is in the change or in the repository, the tool could look into it.
+3. Draw 100 no answers again, from the projects of round 13. None were drawn there.
 
 ## How to release
 
@@ -212,6 +216,24 @@ The second script was written again, because the first one was not kept. It went
 
 - Seven went from no to yes: five headers without a guard that only include others, and two with copied headers.
 - Four went from yes to no, and 13 got an answer for the first time, four of them a yes. All 17 have changes in Arduino sketches.
+
+## Questions, headers and macros around code that moves
+
+Round 13, on 26 December 2026, in full clones of 311 projects, drawn like in round 12 with another random number. 13,807 commits, picked like in round 8, at most 70 from one project, together with all whose subject claims to be a move. 10,627 commits of 302 projects change C or C++ files, at most 300 files each. No 100 answers were drawn. The round was made to count the new notes. Each one about a question was looked up in the source.
+
+**A question goes to another file.** The note comes in 13 of the 10,627 commits, one of them with a yes.
+
+- In 11 the source says what the note says. In one of these, two files with `#if !defined(...)` around assembler code do not include the header any more that switches it off. In the one with a yes, headers went to another directory with an `#include "../../..."` that names nothing there.
+- In one commit the name probably comes from a header of another project, and not from the `config.h` that the note names. In one the change adds a `config.h` that a build step had written before, and the build may write it over.
+- The first form was wrong in five more. A `config.h.in` that went to another directory counted as gone on the old side. A name with `config` in it was taken for a header of a configure script. `git grep` left out two headers, because `.gitattributes` calls them binary. Now it reads them as text, also for the other questions that need all files.
+
+**The header next to the file.** Not on the list before this round. It came up while looking at the notes above: `#include "util.h"` that goes from `a/` to `b/` got a yes without a word, although both directories have a `util.h`. The tests from `an_include_names_the_file_next_to_it` failed with 0.12.0. The note or the difference comes in 14 commits, all of them a no before. In most of them each directory has its own `include.h` or `StdAfx.h`. The first form did not know that a header can be a link.
+
+**`push_macro` and `#undef`.** 39 of the projects have a `push_macro` in their newest commit. 107 commits touch such lines. In none of them are these lines all the difference, so a copy of them in a new file stays a no. The new note comes in 5 of the 10,627 commits. The old one, "`#pragma pack` or `#undef` lines differ", came in 386, 100 of them with a yes, and it named any piece that moved. It is gone. What it stood for is checked piece by piece now: `#pragma pack` for each class and each function with a class in it, and `#undef` for each word.
+
+**`_Pragma` and `__pragma`.** 130 of the projects have one somewhere, most of them inside a macro or for warnings. Outside of functions and macros it is `pack`, `GCC push_options` and `clang attribute`. Three projects have `#pragma optimize=low`, which holds for one function.
+
+0.12.0 and 0.13.0 give the same answer for each of the 13,807 commits: 1,245 yes, 9,324 no, and 58 that cannot be told because of a file. 57 have more than 300 files, and the others change no C or C++. The notes under a yes went from 1,047 to 776. All commits took 2,278 seconds of computing instead of 1,642, because a question that moved needs two `git grep` over all files. The slowest took 14.
 
 ## Whole pull requests
 

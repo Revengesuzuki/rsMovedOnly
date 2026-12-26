@@ -359,17 +359,20 @@ public:
         staticVariables();
         oldGuards();
         macrosOutOfReach();
+        questionsOutOfReach();
         findConditions();
         words_.first = out_.differences.size();
         compareEntities();
         words_.second = out_.differences.size();
         macroNeighbours();
         softLeftovers();
+        includesElsewhere();
         findUnread();
         pairLeftovers();
         guards();
         namespaces();
         dataMemberOrder();
+        macroStates();
         fileLocalNames();
         meaningsInPlace();
         comments();
@@ -891,7 +894,7 @@ private:
     // #pragma pack around a class is part of its layout.
     void comparePacking() {
         for (const Ref& a : old_.refs) {
-            if (a.partner < 0 || a.piece->kind != Kind::Class) continue;
+            if (a.partner < 0) continue;
             const Ref& b = new_.refs[static_cast<size_t>(a.partner)];
             if (a.piece->packing == b.piece->packing) continue;
             const auto name = [](const std::string& s) { return s.empty() ? std::string("no #pragma pack") : "#pragma pack " + s; };
@@ -1073,14 +1076,55 @@ private:
         return macros;
     }
 
+    // Who includes whom on both sides.
+    struct World {
+        std::vector<FileLines> all, old;  // all files of the new side, and the changed ones of the old side
+        std::set<std::string> unwritten;  // a config.h that some file includes and that is not there
+        std::optional<IncludeGraph> before, after;
+    };
+    static std::string lastPartOf(const std::string& path) { return path.substr(path.rfind('/') + 1); }
+    const World* readWorld() {
+        if (askedForWorld_) return world_.before ? &world_ : nullptr;
+        askedForWorld_ = true;
+        auto all = repository_.directives ? repository_.directives() : std::nullopt;
+        if (!all) return nullptr;
+        world_.all = std::move(*all);
+        for (const SourceFile& f : before_) world_.old.push_back(linesOf(f.path, f.text));
+        std::set<std::string> touched;  // by the change, and not read as code
+        for (const Repository::Template& t : repository_.templates) {
+            const std::string written = templateOf(t.path);
+            if (find(before_, written) || find(after_, written) || !touched.insert(written).second || !t.oldText) continue;
+            world_.old.push_back({written, {}, {}});
+        }
+        // A config.h that is not in the repository is written by the build, so it counts as a file too.
+        std::set<std::string> names, missing;
+        for (const FileLines& f : world_.all) names.insert(lastPartOf(f.path));
+        for (const auto* files : {&world_.all, &world_.old})
+            for (const FileLines& f : *files)
+                for (const std::string& include : f.includes) {
+                    const std::string last = lastPartOf(include);
+                    if ((last.ends_with("config.h") || last.ends_with("config.hpp")) && !names.count(last)) missing.insert(include.substr(include.find_first_not_of("./")));
+                }
+        for (const std::string& path : missing) world_.all.push_back({path, {}, {}});
+        world_.unwritten = std::move(missing);
+        std::vector<const FileLines*> was, now;
+        for (const FileLines& f : world_.old) was.push_back(&f);
+        for (const FileLines& f : world_.all) {
+            now.push_back(&f);
+            if (!find(before_, f.path) && !find(after_, f.path) && !touched.count(f.path)) was.push_back(&f);
+        }
+        world_.before.emplace(was);
+        world_.after.emplace(now);
+        return &world_;
+    }
+
     // #ifdef X in a file that got X from a header until now and does not get it any more, or the other way round. A compiler says nothing.
     void macrosOutOfReach() {
         std::map<std::string, Homes> macros = movedMacros();
-        if (macros.empty() || !repository_.directives) return;
-        const auto all = repository_.directives();
-        if (!all) return;
-        std::vector<FileLines> old;
-        for (const SourceFile& f : before_) old.push_back(linesOf(f.path, f.text));
+        if (macros.empty()) return;
+        const World* world = readWorld();
+        if (!world) return;
+        const std::vector<FileLines>*all = &world->all, &old = world->old;
         const auto questions = [&](const std::vector<FileLines>& files) {
             std::map<std::string, std::map<std::string, int>> found;  // macro -> file -> line
             for (const FileLines& f : files)
@@ -1099,13 +1143,7 @@ private:
         std::erase_if(asking, [](const auto& a) { return a.second.empty(); });
         if (asking.empty()) return;
 
-        std::vector<const FileLines*> was, now;
-        for (const FileLines& f : old) was.push_back(&f);
-        for (const FileLines& f : *all) {
-            now.push_back(&f);
-            if (!find(before_, f.path) && !find(after_, f.path)) was.push_back(&f);
-        }
-        const IncludeGraph before(was), after(now);
+        const IncludeGraph &before = *world->before, &after = *world->after;
 
         struct Reach {
             std::vector<char> had, mayHaveHad, has, mayHave;
@@ -1175,6 +1213,183 @@ private:
         for (auto& [file, list] : found) {
             if (list.size() > 1) list[0].title += ". The same for " + std::to_string(list.size() - 1) + " more";
             out_.notes.push_back(std::move(list[0]));
+        }
+    }
+
+    // The macros that the #if lines of a piece ask for, around it and in it. true: the value counts, and not only whether there is one.
+    static void questionsOf(const Piece& p, std::map<std::string, bool>& names) {
+        const auto read = [&](const std::string& text) {
+            bool directive = false, whether = false;
+            for (size_t i = 0; i < text.size();) {
+                const char c = text[i];
+                if (c == '#') directive = true;
+                if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') {
+                    ++i;
+                    continue;
+                }
+                size_t end = i;
+                while (end < text.size() && (std::isalnum(static_cast<unsigned char>(text[end])) || text[end] == '_')) ++end;
+                const std::string word = text.substr(i, end - i);
+                const bool called = end < text.size() && text[end] == '(';
+                i = end;
+                if (directive) {
+                    whether = word.ends_with("def");
+                    directive = false;
+                } else if (word == "defined") {
+                    whether = true;
+                } else if (!std::isdigit(static_cast<unsigned char>(word[0]))) {
+                    if (whether) names.try_emplace(word, false);
+                    else if (!called) names[word] = true;  // F(x) without F stops the compiler
+                    whether = false;
+                }
+            }
+        };
+        read(p.condition);
+        for (const int id : p.ids) {
+            const std::string& t = textOf(id);
+            if (t[0] == '#' && (t.rfind("#if", 0) == 0 || t.rfind("#elif", 0) == 0)) read(t);
+        }
+        if (p.kind == Kind::Define) names.erase(p.name);
+    }
+
+    // Code with #ifdef X in it goes to a file that does not get X, or gets another one. A compiler says nothing here either.
+    void questionsOutOfReach() {
+        struct Question {
+            const Ref *was, *now;
+            bool value = false;
+        };
+        std::map<std::pair<std::string, std::string>, std::map<std::string, Question>> asked;  // from, to -> macro
+        std::set<std::string> all;
+        for (const Ref& a : old_.refs) {
+            if (a.partner < 0) continue;
+            const Ref& b = new_.refs[static_cast<size_t>(a.partner)];
+            if (a.piece->file == b.piece->file) continue;
+            std::map<std::string, bool> names, still;
+            questionsOf(*a.piece, names);
+            if (names.empty()) continue;
+            questionsOf(*b.piece, still);
+            for (const auto& [name, value] : names) {
+                if (!still.count(name) || name == a.file->guardName || name == b.file->guardName) continue;
+                all.insert(name);
+                Question& q = asked[{a.piece->file, b.piece->file}].try_emplace(name, Question{&a, &b}).first->second;
+                q.value = q.value || value;
+            }
+        }
+        if (all.empty() || !repository_.definitions) return;
+        const World* world = readWorld();
+        if (!world) return;
+        const IncludeGraph &before = *world->before, &after = *world->after;
+
+        struct Defined {
+            std::map<std::string, std::vector<Definition>> was, now;  // file -> its lines
+            bool helper = false;                         // #undef X   makes it one for a few lines
+        };
+        std::map<std::string, Defined> macros;
+        const auto add = [&](const Definition& d, bool old, bool now) {
+            Defined& m = macros[d.name];
+            if (d.undefines) m.helper = true;
+            const std::string written = templateOf(d.path), path = written.empty() ? d.path : written;
+            if (old) m.was[path].push_back(d);
+            if (now) m.now[path].push_back(d);
+        };
+        const auto touched = [&](const std::string& path) {
+            return find(before_, path) || find(after_, path) || std::any_of(repository_.templates.begin(), repository_.templates.end(), [&](const auto& t) { return t.path == path; });
+        };
+        for (const Definition& d : repository_.definitions({all.begin(), all.end()})) add(d, !touched(d.path), true);
+        for (const Repository::Template& t : repository_.templates)
+            for (const Definition& d : definitionsOf(t.path, t.oldText.value_or("")))
+                if (all.count(d.name)) add(d, true, false);
+        for (const SourceFile& f : before_)
+            for (const Definition& d : definitionsOf(f.path, f.text))
+                if (all.count(d.name)) add(d, true, false);
+
+        struct Reach {
+            std::vector<char> sure, maybe;
+        };
+        std::map<std::pair<bool, std::set<std::string>>, Reach> known;
+        const auto reach = [&](bool old, std::set<std::string> paths) -> const Reach& {
+            const auto [it, fresh] = known.try_emplace({old, std::move(paths)});
+            const IncludeGraph& graph = old ? before : after;
+            if (fresh) it->second = {graph.reading(it->first.second, true), graph.reading(it->first.second, false)};
+            return it->second;
+        };
+        const auto rootsOf = [&](bool old, const std::string& file, bool sure) {
+            const IncludeGraph& graph = old ? before : after;
+            const Reach& r = reach(old, {file});
+            std::vector<size_t> roots;
+            for (size_t i = 0; i < graph.size(); ++i)
+                if ((sure ? r.sure : r.maybe)[i] && graph.isRoot(i)) roots.push_back(i);
+            return roots;
+        };
+        const auto paths = [](const std::map<std::string, std::vector<Definition>>& some) {
+            std::set<std::string> found;
+            for (const auto& [path, lines] : some) found.insert(path);
+            return found;
+        };
+        // The definitions that some of these files can have.
+        const auto usable = [&](bool old, const std::map<std::string, std::vector<Definition>>& some, const std::vector<size_t>& roots, bool sure) {
+            std::vector<const Definition*> found;
+            for (const auto& [path, lines] : some) {
+                const Reach& r = reach(old, {path});
+                if (std::none_of(roots.begin(), roots.end(), [&](size_t i) { return (sure ? r.sure : r.maybe)[i]; })) continue;
+                for (const Definition& d : lines) found.push_back(&d);
+            }
+            return found;
+        };
+        for (const auto& [files, questions] : asked) {
+            const auto& [from, to] = files;
+            const std::vector<size_t> oldRoots = rootsOf(true, from, true), anyOldRoots = rootsOf(true, from, false), newRoots = rootsOf(false, to, true);
+            if (oldRoots.empty() || newRoots.empty()) continue;
+            std::vector<Finding> found;
+            for (const auto& [name, q] : questions) {
+                const Defined& m = macros[name];
+                if (m.was.empty() && m.now.empty() && (name.rfind("HAVE_", 0) == 0 || name.rfind("SIZEOF_", 0) == 0)) {
+                    // Names that configure scripts write.
+                    for (const std::string& path : world->unwritten) {
+                        const Reach &was = reach(true, {path}), &now = reach(false, {path});
+                        const auto root = std::find_if(newRoots.begin(), newRoots.end(), [&](size_t i) { return !now.maybe[i]; });
+                        if (root == newRoots.end() || !std::all_of(oldRoots.begin(), oldRoots.end(), [&](size_t i) { return was.sure[i]; })) continue;
+                        const std::string& reader = after.file(*root).path;
+                        found.push_back({to + " asks for " + name + " now, which no file of the repository defines. " + path + " is not in it either, so the build may write it. " + from + " has it, " + reader + (reader == to ? "" : ", which reads this file,") + " does not", placeOf(*q.was), placeOf(*q.now), {}});
+                        break;
+                    }
+                    continue;
+                }
+                if (m.helper || (m.was.empty() && m.now.empty())) continue;
+                const Reach &was = reach(true, paths(m.was)), &now = reach(false, paths(m.now));
+                const bool had = std::all_of(oldRoots.begin(), oldRoots.end(), [&](size_t i) { return was.sure[i]; });
+                const bool mayHaveHad = std::any_of(anyOldRoots.begin(), anyOldRoots.end(), [&](size_t i) { return was.maybe[i]; });
+                const auto first = [&](auto test) {
+                    const auto own = after.find(to);
+                    if (own && std::find(newRoots.begin(), newRoots.end(), *own) != newRoots.end() && test(*own)) return own;
+                    const auto it = std::find_if(newRoots.begin(), newRoots.end(), test);
+                    return it == newRoots.end() ? std::nullopt : std::optional(*it);
+                };
+                const auto source = [](const Definition& d, const std::string& file) { return d.path == file ? file + " defines" : file + " has from " + d.path; };
+                const auto reader = [&](size_t root) { return after.file(root).path == to ? to : after.file(root).path + ", which reads this file,"; };
+                const auto say = [&](std::string title, const Definition& d) { found.push_back({std::move(title), {d.path, d.line}, placeOf(*q.now), {}}); };
+                if (had) {
+                    const Definition& d = *usable(true, m.was, oldRoots, true).front();
+                    if (const auto root = first([&](size_t i) { return !now.maybe[i]; })) {
+                        say(to + " asks for " + name + " now, which " + source(d, from) + ". " + (m.now.empty() ? "No file defines it any more" : reader(*root) + " does not get it"), d);
+                        continue;
+                    }
+                    if (!q.value) continue;
+                    const auto other = first([&](size_t i) { return now.sure[i]; });
+                    if (!other) continue;
+                    const auto olds = usable(true, m.was, anyOldRoots, false), news = usable(false, m.now, {*other}, false);
+                    const bool same = std::any_of(olds.begin(), olds.end(), [&](const Definition* x) { return std::any_of(news.begin(), news.end(), [&](const Definition* y) { return x->value == y->value; }); });
+                    if (!same) say(to + " asks for the value of " + name + " now, which " + source(d, from) + ". " + reader(*other) + " has another one from " + news.front()->path, d);
+                } else if (!mayHaveHad) {
+                    const auto root = first([&](size_t i) { return now.sure[i]; });
+                    if (!root) continue;
+                    const Definition& d = *usable(false, m.now, {*root}, true).front();
+                    say(to + " asks for " + name + " now, which " + from + " did not have. " + reader(*root) + " gets it from " + d.path, d);
+                }
+            }
+            if (found.empty()) continue;
+            if (found.size() > 1) found[0].title += ". The same for " + std::to_string(found.size() - 1) + " more";
+            out_.notes.push_back(std::move(found[0]));
         }
     }
 
@@ -1907,6 +2122,75 @@ private:
         return found;
     }
 
+    // #include "util.h"   means the file next to this one. The same line in another directory can mean another file.
+    // A line that went there is a difference, and a copy is like a new include: what it brings is not checked.
+    void includesElsewhere() {
+        std::map<std::string, std::set<std::string>> from;  // file -> the old files its code came from
+        std::set<std::pair<std::string, std::string>> went;
+        for (const Ref& r : new_.refs) {
+            if (r.partner < 0 || !counts(*r.piece)) continue;
+            const std::string& was = old_.refs[static_cast<size_t>(r.partner)].piece->file;
+            from[r.piece->file].insert(was);
+            went.insert({was, r.piece->file});
+        }
+        const auto isThere = [&](const std::string& path) {
+            const std::vector<std::string> found = filesNamed({}, path);
+            return std::find(found.begin(), found.end(), path) != found.end();
+        };
+        const auto wasThere = [&](const std::string& path) { return find(before_, path) || (!find(after_, path) && isThere(path)); };
+        const auto beside = [](const std::string& file, const std::string& name) { return plainPath(file.substr(0, file.rfind('/') + 1) + name); };
+        std::set<std::string> said;
+        std::map<std::pair<bool, std::string>, std::vector<Finding>> found;  // certain or not, file
+        const auto look = [&](const Ref& r, const std::string& line, const std::set<std::string>& sources, const Ref& was) {
+            const std::string name = includeName(line);
+            if (name.empty() || line.back() != '"') return;
+            const std::string& file = r.piece->file;
+            const std::string now = beside(file, name);
+            if (sources.empty() || std::any_of(sources.begin(), sources.end(), [&](const std::string& source) { return beside(source, name) == now; }) || !isThere(now)) return;
+            const std::string old = beside(*sources.begin(), name);
+            const bool stood = wasThere(old);
+            if (stood && !isThere(old)) return;  // the header went as well
+            const bool moved = stood && went.count({old, now});
+            const auto same = [&](const std::string& path) { return repository_.maybeSame && repository_.maybeSame(path, now); };
+            if (stood && same(old)) return;
+            if (moved) {
+                const SourceFile* rest = find(after_, old);
+                if (rest && std::all_of(rest->pieces.begin(), rest->pieces.end(), [](const Piece& p) { return p.kind == Kind::Include; })) return;
+            }
+            if (!stood) {
+                if (std::any_of(went.begin(), went.end(), [&](const auto& way) { return way.second == now && canMean(name, way.first); })) return;  // found through an include path
+                const std::vector<std::string> others = filesNamed({}, name);
+                if (std::none_of(others.begin(), others.end(), [&](const std::string& path) { return path != now && wasThere(path) && !same(path); })) return;
+            }
+            if (!said.insert(file + "\n" + name).second) return;
+            const std::string title = "'" + line + "' in " + file + " is " + now + (stood ? ", in " + *sources.begin() + " it is " + old : ", and " + *sources.begin() + " may have had another file with that name");
+            found[{stood && !moved && r.partner >= 0, file}].push_back({title, placeOf(was), placeOf(r), {}});
+        };
+        for (const Ref& r : new_.refs) {
+            if (r.partner == -1) continue;
+            if (r.piece->kind != Kind::Include) {
+                if (r.partner < 0) continue;
+                const Ref& was = old_.refs[static_cast<size_t>(r.partner)];
+                for (const int id : r.piece->ids)
+                    if (textOf(id)[0] == '#' && textOf(id).rfind("#include \"", 0) == 0) look(r, textOf(id), {was.piece->file}, was);
+                continue;
+            }
+            std::set<std::string> sources;
+            const Ref* first = nullptr;
+            const auto it = from.find(r.piece->file);
+            for (const Ref& old : old_.refs) {
+                if (old.piece->kind != Kind::Include || old.piece->ids != r.piece->ids || (old.piece->file != r.piece->file && (it == from.end() || !it->second.count(old.piece->file)))) continue;
+                if (sources.empty() || old.piece->file < *sources.begin()) first = &old;
+                sources.insert(old.piece->file);
+            }
+            if (first) look(r, r.piece->name, sources, *first);
+        }
+        for (auto& [key, list] : found) {
+            if (list.size() > 1) list[0].title += ". The same for " + std::to_string(list.size() - 1) + " more";
+            (key.first ? out_.differences : out_.notes).push_back(std::move(list[0]));
+        }
+    }
+
     // #include "values.def" inside an enum or a function, after values.def went to another directory.
     void matchInnerIncludes() {
         auto isInclude = [](int id) { return textOf(id).rfind("#include ", 0) == 0; };
@@ -2394,8 +2678,86 @@ private:
         }
     }
 
+    // #pragma push_macro("X")   #undef X   code that says X   #pragma pop_macro("X")     What X is there, for each name in a piece.
+    struct MacroState {
+        std::string line;     // the #undef or #define that holds, or nothing
+        bool pushed = false;  // between push_macro and pop_macro
+    };
+    using MacroStates = std::unordered_map<const Piece*, std::map<int, MacroState>>;
+    static MacroStates macroStatesOf(const SourceFile& f) {
+        std::map<int, std::string> now;
+        std::map<int, std::vector<std::string>> outer;
+        MacroStates states;
+        for (const Piece& p : f.pieces) {
+            if (p.kind == Kind::Directive) {
+                const size_t open = p.name.find('"'), close = p.name.rfind('"');
+                const bool push = p.name.rfind("#pragma push_macro", 0) == 0, pop = p.name.rfind("#pragma pop_macro", 0) == 0;
+                if ((push || pop) && open < close) {
+                    const int name = intern(p.name.substr(open + 1, close - open - 1));
+                    std::vector<std::string>& before = outer[name];
+                    if (push) {
+                        before.push_back(now[name]);
+                    } else if (!before.empty()) {
+                        now[name] = before.back();
+                        before.pop_back();
+                    }
+                } else if (p.name.rfind("#undef ", 0) == 0) {
+                    now[intern(p.name.substr(7))] = p.name;
+                }
+            } else if (p.kind == Kind::Define) {
+                now[intern(p.name)] = textOf(p.ids[0]);
+            } else if (p.kind != Kind::Include) {
+                static const int assertion = intern("assert"), quiet = intern("NDEBUG");
+                for (const int token : p.ids) {
+                    const int id = token == assertion ? quiet : token;  // assert(x) asks for NDEBUG
+                    const auto it = now.find(id);
+                    if (it == now.end() || it->second.empty()) continue;
+                    const auto around = outer.find(id);
+                    states[&p][id] = {it->second, around != outer.end() && !around->second.empty()};
+                }
+            }
+        }
+        return states;
+    }
+
+    // Code that left these lines, or came between them. The macro X of another header means something for it again.
+    void macroStates() {
+        std::map<const SourceFile*, MacroStates> known;
+        const auto statesOf = [&](const Ref& r) -> const std::map<int, MacroState>& {
+            static const std::map<int, MacroState> none;
+            const auto [it, fresh] = known.try_emplace(r.file);
+            if (fresh) it->second = macroStatesOf(*r.file);
+            const auto states = it->second.find(r.piece);
+            return states == it->second.end() ? none : states->second;
+        };
+        std::map<std::pair<std::string, std::string>, std::vector<Finding>> found;  // from, to
+        for (const Ref& a : old_.refs) {
+            if (a.partner < 0) continue;
+            const Ref& b = new_.refs[static_cast<size_t>(a.partner)];
+            const auto &was = statesOf(a), &now = statesOf(b);
+            std::set<int> names;
+            for (const auto* states : {&was, &now})
+                for (const auto& [id, state] : *states)
+                    if (state.pushed || (textOf(id) == "NDEBUG" && a.piece->file != b.piece->file) || (state.line.rfind("#undef ", 0) == 0 && a.piece->file != b.piece->file)) names.insert(id);
+            for (const int id : names) {
+                const auto w = was.find(id), n = now.find(id);
+                const std::string before = w == was.end() ? std::string() : w->second.line, after = n == now.end() ? std::string() : n->second.line;
+                if (before == after || textOf(id) == b.piece->name || !saidMacros_.insert(b.piece->file + textOf(id)).second) continue;
+                const auto called = [](const std::string& line) { return "'" + shorten(line, 60) + "'"; };
+                const std::string holds = after.empty() ? called(before) + " does not hold there any more" : called(after) + " holds there now" + (before.empty() ? "" : ", and not " + called(before));
+                const bool asserts = textOf(id) == "NDEBUG" && std::find(a.piece->ids.begin(), a.piece->ids.end(), id) == a.piece->ids.end();
+                found[{a.piece->file, b.piece->file}].push_back({label(*b.piece) + " uses '" + (asserts ? "assert" : textOf(id)) + "', and " + holds, placeOf(a), placeOf(b), {}});
+            }
+        }
+        for (auto& [files, list] : found) {
+            if (list.size() > 1) list[0].title += ". The same for " + std::to_string(list.size() - 1) + " more";
+            out_.notes.push_back(std::move(list[0]));
+        }
+    }
+
     // Moved code that uses a macro or a file-local name which means something else in the new file.
     void fileLocalNames() {
+        std::set<std::string>& said = saidMacros_;
         using Names = std::unordered_map<int, Key>;
         std::map<const SourceFile*, Names> cache;
         auto namesOf = [&](const SourceFile* f) -> const Names& {
@@ -2409,19 +2771,10 @@ private:
             }
             return it->second;
         };
-        std::set<std::string> said;
-        auto packing = [](const SourceFile* f) {
-            std::string all;
-            for (const Piece& p : f->pieces)
-                if (p.kind == Kind::Directive && (p.name.rfind("#pragma pack", 0) == 0 || p.name.rfind("#undef", 0) == 0)) all += p.name + "\n";
-            return all;
-        };
         for (const Ref& a : old_.refs) {
             if (a.partner < 0 || a.piece->kind == Kind::Define) continue;
             const Ref& b = new_.refs[static_cast<size_t>(a.partner)];
             if (a.piece->file == b.piece->file) continue;
-            if (said.insert(a.piece->file + "\n" + b.piece->file).second && packing(a.file) != packing(b.file))
-                out_.notes.push_back({"#pragma pack or #undef lines differ between the old and the new file: " + label(*b.piece), placeOf(a), placeOf(b), {}});
             const Names& was = namesOf(a.file);
             const Names& now = namesOf(b.file);
             for (int id : a.piece->ids) {
@@ -2529,6 +2882,9 @@ private:
     std::unordered_map<const Piece*, std::string> homes_;
     std::map<std::pair<std::string, std::string>, SpaceChange> namespaceChanges_;
     std::optional<bool> onlyC_;
+    World world_;
+    bool askedForWorld_ = false;
+    std::set<std::string> saidMacros_;  // file + macro that has a note
     std::set<int> told_;  // changed functions that splitFunctions already reported
     Report out_;
 };

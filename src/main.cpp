@@ -8,6 +8,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "build.h"
@@ -218,6 +219,16 @@ int run(int argc, char** argv) {
             std::copy_if(tree.begin(), tree.end(), std::back_inserter(found), [&](const std::string& path) { return rsmo::canMean(name, path); });
             return found;
         };
+        for (const std::string& path : change.others) {
+            if (rsmo::templateOf(path).empty()) continue;
+            std::string text = rsmo::readFile(repo, change.base, path);
+            repository.templates.push_back({path, text.empty() ? std::nullopt : std::optional(std::move(text))});
+        }
+        std::unordered_map<std::string, std::string> ids;
+        repository.maybeSame = [&](const std::string& a, const std::string& b) {
+            if (ids.empty()) ids = rsmo::textIds(repo, change.head);
+            return ids[a].empty() || ids[b].empty() || ids[a] == ids[b];
+        };
         repository.hasCpp = [&] {
             if (tree.empty()) tree = rsmo::listFiles(repo, change.head);
             return std::any_of(tree.begin(), tree.end(), isCpp) || std::any_of(before.begin(), before.end(), [](const rsmo::SourceFile& f) { return isCpp(f.path); });
@@ -235,6 +246,7 @@ int run(int argc, char** argv) {
             return unchanged;
         };
         repository.directives = [&] { return rsmo::directivesOf(repo, change.head); };
+        repository.definitions = [&](const std::vector<std::string>& macros) { return rsmo::definitionsIn(repo, change.head, macros); };
         const rsmo::Report r = rsmo::compare(before, after, repository);
         switch (r.verdict) {
             case rsmo::Verdict::Yes:
