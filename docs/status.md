@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0.10.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 to 0.10.0 on 26 December, all in this private repository.
+Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0.11.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 to 0.11.0 on 26 December, all in this private repository.
 
 ## Done
 
@@ -30,10 +30,11 @@ Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0
 - Members that only name something: `copyOf`, `namesOnlyAClass` and `framing` in `src/compare.cpp`
 - `#pragma pack`: `findPacking` in `src/pieces.cpp`, `comparePacking` in `src/compare.cpp`
 - `inline` and attributes of namespaces: `namespaceWords` in `src/compare.cpp`
-- Other pragmas with a state: `findSettings` in `src/pieces.cpp`, `compareSettings` in `src/compare.cpp`. `followPragma` does the counting for them and for `#pragma pack`
+- Other pragmas with a state: `findSettings` in `src/pieces.cpp`, `compareSettings` in `src/compare.cpp`. `followPragma` does the counting for them and for `#pragma pack`. With `addsUp` a line does not end the ones before it
 - Includes that lost their `#if` in a copy: `onlyUnderIf`. `"string.h"` for `<string.h>`: `otherQuotes` and `otherHeaderBefore`. All in `src/compare.cpp`
-- `class X;` in another namespace: `namesOneInItsSpace`. Static variables in functions: `staticVariables`. Questions about an old include guard: `oldGuards`. All in `src/compare.cpp`
+- `class X;` in another namespace: `namesOneInItsSpace`. Static variables in functions: `staticVariables`. Questions about an old include guard: `oldGuards`, for unchanged files with `withWords` of `Repository` and `filesWithWords` in `src/git.cpp`. All in `src/compare.cpp`
 - Lines that change places around code that stays: `meaningsInPlace` in `src/compare.cpp`
+- All `#include` lines of a full clone in one go: `Includes::has` in `src/git.cpp`
 - Macros that are a `main`: `endsProgram` in `src/compare.cpp`
 - The words of a changed `#define`: `lexDirective` in `src/lexer.cpp`, `editsInside` in `src/compare.cpp`. Lists too long for the table of `differences` are cut at rows of tokens that stand once in each: `anchors` in `src/align.cpp`
 - GitHub Action: `action.yml`. `test.yml` runs it on a small repository with one clean and one spoiled move
@@ -41,9 +42,9 @@ Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0
 
 ## Next, in this order
 
-1. A header got a new guard, and an unchanged file asks for the old one with `#ifdef`. `oldGuards` sees only the files of the change. `git grep` on the new side can answer it in a full clone.
-2. A new file gets a copy of `#pragma GCC visibility push(hidden)` and its `pop` around the code that moved. The first line may stand at the top of a new file, the `pop` is a second copy and makes a no. The state is followed now, so both could be accepted. Count first how often this is all the difference.
-3. `GCC optimize` and `GCC target` keep only the last line, and `#pragma clang attribute push` is not followed.
+1. A `#define` went from `a.h` to `b.h`, and an unchanged file that includes only `a.h` asks `#ifdef X`. A compiler says nothing, and the answer is another one now. `filesWithWords` can find such files. A note is enough, and it should come only when the file does not get `b.h` through `a.h`. Count first how often the note would come.
+2. `data_seg`, `code_seg`, `const_seg` and `bss_seg` of Visual C++ are not followed. A variable that leaves `#pragma data_seg(".shared")` gets a yes. 10 of 85 projects have a `data_seg` line in their newest commit, two a `code_seg`. `clang fp` outside of functions (six projects) and `runtime_checks` (four) are the same kind.
+3. No 100 no answers were read since round 7, and the rules of 0.7.0 to 0.11.0 came after it. Do a round with new projects, as in "How the field test works".
 
 ## How to release
 
@@ -154,6 +155,27 @@ Then 0.9.0 and 0.10.0 ran on 3,142 commits of 20 projects, to see what the new r
 - The first form of the rule for copied includes took two yes answers away. In both, a header of the repository had stood under an `#if` in the old file, and the new file includes it without one or under another. A header of the repository that is new in a file only gets a note, so this gets one too now. Outside headers stay a no.
 - No other new rule was all the difference in any of the commits.
 - The second `main`: in 224 of the 2,717 no answers a `main` is among the differences. In 11 of them it is the only thing: nine have a `main` with other code in it, one has a new `main` in 11 files, and in one a `main` went away while the other one changed, because it calls the tests of both now. In none is a `main` that went away all the difference. No rule was added for it.
+
+## Guards, options that add up, and copies of a pragma
+
+Round 11, on 26 December 2026, in full clones. All rounds before it used partial clones, and there nobody can look for a question about an old include guard. The tests from `an_unchanged_file_asks_for_an_old_guard` to `clang_attributes_for_all_code_after_them` in `tests/cases.cpp` failed with 0.10.0.
+
+The copied `#pragma GCC visibility push` and `pop` came first, because only a count could say whether a rule is worth it. In the history of 85 projects, 65 commits of 23 projects add or delete a file with such a line and change another C or C++ file. In none of them are the pragma lines all the difference, so there is no rule for it.
+
+Then 0.10.0 and 0.11.0 ran on 9,423 commits of 71 projects with at most 300 changed files each: commits with such pragmas in a new or a deleted file, commits whose subject has the word guard, commits where a header got another path, and commits picked like in round 8. Three are the first commit of their repository, and one took more than 100 seconds in both versions.
+
+| | 0.10.0 | 0.11.0 |
+|---|---|---|
+| Yes | 1,379 | 1,379 |
+| No | 7,997 | 7,997 |
+| Cannot tell because of a file | 43 | 43 |
+
+- One commit went from yes to no. It gives a header another guard, and an unchanged header has an `#ifdef` with the old one and an `#error` in it. That check never fires again.
+- One went from no to yes. A changed header has the same guard as the one that got a new name. That is no question, and there is a note now.
+- In 12 commits a file that did not change, or that is not C, asks for a guard that is gone. In three of them it is a list of symbols for the linker with an `#ifdef` for each header. The other 11 were a no before.
+- The first form of the rule took a file for a question that was put together from many headers and has all their guards. It made one wrong no.
+- 0.10.0 did not end in one of the projects. For each new include it started `git grep` with `[[:space:]]*` at the start of the line, which also matches the ends of lines, so a file with many empty lines took minutes. The pattern has only spaces and tabs now, and `tests/command_line.cmake` has a file with 300,000 empty lines.
+- All includes are read in one go now. One commit with many new includes took 16 seconds before and 0.4 now.
 
 ## Whole pull requests
 
