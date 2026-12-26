@@ -636,13 +636,6 @@ bool registers(const std::string& t) {
     return isWord(t) && (t.ends_with("_init") || t.ends_with("_exit") || t.ends_with("_initcall"));
 }
 
-// #ifdef A ... #else   is the same place as   #ifndef A
-std::string withElse(const std::string& condition, const std::string& directive) {
-    if (directive == "#else" && condition.rfind("#ifdef ", 0) == 0 && condition.find('#', 1) == std::string::npos) return "#ifndef " + condition.substr(7);
-    if (directive == "#else" && condition.rfind("#ifndef ", 0) == 0 && condition.find('#', 1) == std::string::npos) return "#ifdef " + condition.substr(8);
-    return condition + " " + directive;
-}
-
 // #if defined( A )&&B   and   #if defined A && B   are both   #if defined(A) && B
 std::string tidyCondition(const std::string& directive) {
     const size_t start = directive.find(' ');
@@ -684,6 +677,20 @@ std::string plainCondition(const std::string& raw) {
         if (isWord(name) && name.find_first_of(" ()&|!") == std::string::npos) return (negated ? "#ifndef " : "#ifdef ") + name;
     }
     return directive;
+}
+
+// #ifdef A ... #else   is the same place as   #ifndef A
+std::string withElse(const std::string& condition, const std::string& directive) {
+    if (directive == "#else" && condition.rfind("#ifdef ", 0) == 0 && condition.find('#', 1) == std::string::npos) return "#ifndef " + condition.substr(7);
+    if (directive == "#else" && condition.rfind("#ifndef ", 0) == 0 && condition.find('#', 1) == std::string::npos) return "#ifdef " + condition.substr(8);
+    if (condition == "#if 0" && directive == "#else") return {};
+    if (condition == "#if 0" && directive.rfind("#elif ", 0) == 0) return plainCondition("#if " + directive.substr(6));
+    if (directive == "#else" && condition.rfind("#if ", 0) == 0) {  // #if A ... #else   is   #if !A
+        const bool negated = condition[4] == '!';
+        const std::string word = condition.substr(negated ? 5 : 4);
+        if (isWord(word) && word.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") == std::string::npos) return (negated ? "#if " : "#if !") + word;
+    }
+    return condition + " " + directive;
 }
 
 struct Open {
@@ -1252,7 +1259,11 @@ private:
         // Also for   struct S { ... }  #include "pack_end.h"   where the header has the semicolon.
         for (size_t i = 0; i < many && !includes_.empty(); ++i)
             if (const auto it = isDirective(piece.tokens[i].text()) ? includes_.find(piece.tokens[i].text()) : includes_.end(); it != includes_.end())
-                for (const auto& [name, steps] : it->second) piece.leaves[name].insert(piece.leaves[name].end(), steps.begin(), steps.end());
+                for (const auto& [name, left] : it->second) {
+                    Left& all = piece.leaves[name];
+                    all.steps.insert(all.steps.end(), left.steps.begin(), left.steps.end());
+                    all.from = left.from;
+                }
         file_.pieces.push_back(std::move(piece));
     }
 
@@ -1282,6 +1293,8 @@ private:
         size_t pops = 0;
         bool eitherWay = false;  // one branch of an #if has a push and the other a pop, so it depends on a macro
         std::string lastAsk;
+        std::string from = file_.path;
+        bool emptyPop = false;  // the line before was a pop without a push
         const auto follow = [&](const std::string& ask, const std::string& where) {
             const bool other = last && !where.empty() && !last->empty() && where != *last;  // the other branch
             const std::string condition = where.empty() ? "" : " under '" + where + "'";
@@ -1301,12 +1314,14 @@ private:
             const auto is = [](const std::string& s, const char* word) { return s.rfind(word, 0) == 0; };
             if (other && ((is(ask, "pop") && is(lastAsk, "push")) || (is(ask, "push") && is(lastAsk, "pop")))) eitherWay = true;
             lastAsk = ask;
+            const bool wasEmptyPop = std::exchange(emptyPop, false);
             if (is(ask, "pop")) {
                 if (!other && levels.size() > 1) {
                     levels.pop_back();
                 } else if (!other) {
                     ++pops;
                     levels.back() = {};
+                    emptyPop = outer.empty() && !now.empty();
                 }
                 if (!other && !outer.empty()) {
                     now = outer.back();
@@ -1316,6 +1331,10 @@ private:
                 if (!other) outer.push_back(was);
                 if (!other) levels.push_back({now, false});
                 if (const size_t comma = ask.rfind(','); comma != std::string::npos) set(ask.substr(comma + 1));
+            } else if (ask.empty() && other && wasEmptyPop) {  // pack(1) ...  #ifdef _AIX  pack(pop)  #else  pack()  #endif
+                --pops;
+                now.clear();
+                levels.back() = {now, true};
             } else {
                 set(ask);
             }
@@ -1324,6 +1343,7 @@ private:
         for (Piece& p : file_.pieces) {
             if (const std::optional<std::string> line = askOf(p)) {
                 follow(*line, p.condition);
+                from = file_.path;
             } else {
                 if (!preprocessorLine(p)) last = nullptr;
                 tell(p, now);
@@ -1334,11 +1354,18 @@ private:
                 written.name = pragma;
                 if (const std::optional<std::string> line = askOf(written)) follow(*line, p.condition);
             }
-            if (const auto steps = p.leaves.find(name); steps != p.leaves.end())
-                for (const std::string& step : steps->second) follow(step, p.condition);
+            if (const auto left = p.leaves.find(name); left != p.leaves.end()) {
+                for (const std::string& step : left->second.steps) {
+                    // Two headers can include the same third one. It has a guard then, and its options count once.
+                    if (addsUp && !step.empty() && ("," + now + ",").find("," + step + (p.condition.empty() ? "" : " under '" + p.condition + "'") + ",") != std::string::npos) continue;
+                    follow(step, p.condition);
+                }
+                from = left->second.from;
+            }
         }
         if (eitherWay || (pops == 0 && levels.size() == 1 && !levels[0].set)) return;
-        std::vector<std::string>& steps = file_.leaves[name];
+        file_.leaves[name].from = from;
+        std::vector<std::string>& steps = file_.leaves[name].steps;
         steps.assign(pops, "pop");
         for (size_t i = 0; i < levels.size(); ++i) {
             if (i > 0) steps.push_back("push");
@@ -1363,9 +1390,10 @@ private:
                     if (const std::string last = ask.substr(ask.rfind(',') + 1); ask.rfind("push,", 0) == 0 && std::islower(static_cast<unsigned char>(last[0]))) return "push";
                     return ask == "show" ? std::nullopt : std::optional(ask);
                 }
-                if (p.kind != Kind::Include) return std::nullopt;
-                if (p.name.find("poppack.h") != std::string::npos) return "pop";
-                if (const size_t at = p.name.find("pshpack"); at != std::string::npos) return "push," + p.name.substr(at + 7, 1);
+                if (p.kind != Kind::Include || p.leaves.count("pack")) return std::nullopt;  // a file of the repository says what it does
+                const std::string header = p.name.substr(p.name.find_last_of("/<\" ", p.name.size() - 2) + 1);
+                if (header.rfind("poppack.h", 0) == 0) return "pop";
+                if (header.rfind("pshpack", 0) == 0) return "push," + header.substr(7, 1);
                 return std::nullopt;
             },
             [](Piece& p, const std::string& now) {
@@ -1517,7 +1545,7 @@ private:
         for (const Piece& p : file_.pieces)
             if (const auto name = owner(p)) owners.insert(*name);
         for (const Piece& p : file_.pieces)
-            for (const auto& [name, steps] : p.leaves)
+            for (const auto& [name, left] : p.leaves)
                 if (name.rfind(attribute, 0) == 0) owners.insert(name.substr(attribute.size()));
         for (const std::string& name : owners) {
             follow(attribute + name, [&](const Piece& p) -> std::optional<std::string> {

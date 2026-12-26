@@ -33,6 +33,7 @@ FileLines linesOf(const std::string& path, const std::string& text);
 
 // config.h.in and config.h.cmake are what a build step writes config.h from. Empty for other files.
 std::string templateOf(const std::string& path);
+inline constexpr const char* kTemplates[] = {".cmake.in", ".in", ".cmake", ".meson"};
 
 // One line that defines a macro, or #undef. In a template #undef X and #cmakedefine X stand for a #define that the build may write.
 struct Definition {
@@ -47,9 +48,22 @@ std::vector<Definition> definitionsOf(const std::string& path, const std::string
 
 std::string includeName(const std::string& directive);
 
-// The #include lines of a file whose headers leave a pragma open. headers has all files that the names can mean, most of them
-// with nothing. A line that can mean two files which do not leave the same is left out.
-LeavingIncludes leavingIncludes(const SourceFile& file, const std::map<std::string, Leaves>& headers);
+// Which #include lines leave a pragma open. A header can do that itself, or include another one that does.
+class OpenPragmas {
+public:
+    // paths: all files that an #include can mean. texts: the ones that may leave something, the others leave nothing.
+    OpenPragmas(const std::vector<std::string>& paths, std::map<std::string, std::string> texts, PragmaMacros macros);
+    // A line that can mean two files which do not leave the same is left out.
+    LeavingIncludes of(const SourceFile& file);
+
+private:
+    const Leaves& leftBy(const std::string& path);
+
+    std::unordered_map<std::string, std::vector<std::string>> named_;  // last part -> paths
+    std::map<std::string, std::string> texts_;
+    PragmaMacros macros_;
+    std::map<std::string, Leaves> known_;
+};
 
 // Who includes whom. Nothing knows the include paths of the build, so a name can mean every file with this end, unless
 // there is one next to the file that asks. Conditions around an #include do not count.
@@ -59,6 +73,7 @@ public:
     // The files that read one of these, directly or through others, and these themselves. A name with more than one meaning
     // counts only when sure is false.
     std::vector<char> reading(const std::set<std::string>& paths, bool sure) const;
+    std::vector<char> readBy(const std::set<std::string>& paths) const;  // the other way round: all that these can read, and they themselves
     bool isRoot(size_t file) const;  // a compiler starts with it, or nobody includes it
     std::optional<size_t> find(const std::string& path) const;
     const FileLines& file(size_t i) const { return *files_[i]; }

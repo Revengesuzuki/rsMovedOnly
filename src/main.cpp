@@ -16,6 +16,7 @@
 #include "build.h"
 #include "compare.h"
 #include "git.h"
+#include "reach.h"
 
 #ifndef RSMOVEDONLY_VERSION
 #define RSMOVEDONLY_VERSION "unknown"
@@ -188,26 +189,78 @@ rsmo::PragmaMacros pragmaMacros(const std::string& repo, const rsmo::Change& cha
     return macros;
 }
 
-// Reads the files again when a header leaves a #pragma pack or something like it open. In a partial clone git would download
-// the headers one by one, so there only the changed ones count.
-void readWithHeaders(const std::string& repo, const std::string& commit, const rsmo::PragmaMacros& macros, std::vector<rsmo::SourceFile>& files) {
-    std::map<std::string, rsmo::Leaves> headers;
-    if (rsmo::isPartial(repo)) {
-        for (const rsmo::SourceFile& f : files) headers[f.path] = f.leaves;
-    } else {
-        const auto lastPart = [](const std::string& path) { return path.substr(path.rfind('/') + 1); };
+// Reads the files of both sides again when a header leaves a #pragma pack or something like it open, or includes one that does.
+// Unchanged files are the same on both sides, so git reads them once. In a partial clone it would download them one by one, so there
+// only the changed ones count.
+class HeaderPragmas {
+public:
+    using Files = std::vector<rsmo::SourceFile>;
+
+    HeaderPragmas(const std::string& repo, const rsmo::Change& change, const Files& before, const Files& after, const rsmo::PragmaMacros& macros) : repo_(repo), head_(change.head), macros_(macros), partial_(rsmo::isPartial(repo)) {
+        for (const rsmo::ChangedFile& f : change.sources) changed_.insert(f.path);
+        if (partial_) return;
         std::unordered_set<std::string> names;
-        for (const rsmo::SourceFile& f : files)
-            for (const std::string& line : rsmo::includeLines(f)) names.insert(lastPart(rsmo::includeName(line)));
-        std::vector<std::string> meant;
-        for (const std::string& path : rsmo::listFiles(repo, commit))
-            if (names.count(lastPart(path))) meant.push_back(path);
-        for (const std::string& path : meant) headers[path];
-        for (rsmo::TextFile& f : rsmo::withStatePragmas(repo, commit, meant)) headers[f.path] = rsmo::readSource(f.path, std::move(f.text), macros).leaves;
+        for (const Files* files : {&before, &after})
+            for (const rsmo::SourceFile& f : *files)
+                for (const std::string& line : rsmo::includeLines(f)) names.insert(lastPart(rsmo::includeName(line)));
+        for (rsmo::TextFile& f : rsmo::withStatePragmas(repo, head_, names, changed_)) {
+            if (!rsmo::readSource(f.path, f.text, macros).leaves.empty()) open_.insert(f.path);
+            texts_[f.path] = std::move(f.text);
+        }
     }
-    for (rsmo::SourceFile& f : files)
-        if (const rsmo::LeavingIncludes includes = rsmo::leavingIncludes(f, headers); !includes.empty()) f = rsmo::readSource(f.path, f.text, macros, includes);
-}
+
+    void apply(Files& files) {
+        std::vector<std::string> paths;
+        std::map<std::string, std::string> texts;
+        std::set<std::string> open = open_, own;
+        for (const rsmo::SourceFile& f : files) {
+            own.insert(f.path);
+            texts[f.path] = f.text;
+            if (!f.leaves.empty()) open.insert(f.path);
+        }
+        if (open.empty()) return;
+        if (partial_) {
+            paths.assign(own.begin(), own.end());
+        } else {
+            if (!lines_) lines_ = rsmo::directivesOf(repo_, head_).value_or(std::vector<rsmo::FileLines>());
+            std::vector<rsmo::FileLines> changed;
+            for (const rsmo::SourceFile& f : files) changed.push_back(rsmo::linesOf(f.path, f.text));
+            std::vector<const rsmo::FileLines*> all;
+            for (const rsmo::FileLines& f : changed) all.push_back(&f);
+            for (const rsmo::FileLines& f : *lines_)
+                if (!changed_.count(f.path)) all.push_back(&f);
+            const rsmo::IncludeGraph graph(all);
+            const std::vector<char> affected = graph.reading(open, false), read = graph.readBy(own);
+            std::vector<std::string> between;  // the headers on the way
+            for (const std::string& path : open)
+                if (!graph.find(path)) texts[path] = texts_[path];  // no name of a header, like pack.def
+            for (size_t i = 0; i < graph.size(); ++i) {
+                const std::string& path = graph.file(i).path;
+                if (!affected[i] || !read[i] || own.count(path)) continue;
+                if (const auto text = texts_.find(path); text != texts_.end()) texts[path] = text->second;
+                else between.push_back(path);
+            }
+            for (rsmo::TextFile& f : rsmo::readFiles(repo_, head_, between)) texts_[f.path] = texts[f.path] = std::move(f.text);
+            if (tree_.empty()) tree_ = rsmo::listFiles(repo_, head_);
+            std::copy_if(tree_.begin(), tree_.end(), std::back_inserter(paths), [&](const std::string& path) { return !changed_.count(path); });
+            paths.insert(paths.end(), own.begin(), own.end());
+        }
+        rsmo::OpenPragmas pragmas(paths, std::move(texts), macros_);
+        for (rsmo::SourceFile& f : files)
+            if (const rsmo::LeavingIncludes includes = pragmas.of(f); !includes.empty()) f = rsmo::readSource(f.path, f.text, macros_, includes);
+    }
+
+private:
+    static std::string lastPart(const std::string& path) { return path.substr(path.rfind('/') + 1); }
+
+    std::string repo_, head_;
+    const rsmo::PragmaMacros& macros_;
+    bool partial_;
+    std::set<std::string> changed_, open_;      // open_: the unchanged headers that leave something themselves
+    std::map<std::string, std::string> texts_;  // of unchanged headers
+    std::optional<std::vector<rsmo::FileLines>> lines_;
+    std::vector<std::string> tree_;
+};
 
 int run(int argc, char** argv) {
     std::string repo = ".";
@@ -251,8 +304,9 @@ int run(int argc, char** argv) {
     if (!macros.empty())
         for (auto* files : {&before, &after})
             for (rsmo::SourceFile& f : *files) f = rsmo::readSource(f.path, f.text, macros);
-    readWithHeaders(repo, change.base, macros, before);
-    readWithHeaders(repo, change.head, macros, after);
+    HeaderPragmas headers(repo, change, before, after, macros);
+    headers.apply(before);
+    headers.apply(after);
 
     const std::string range = change.base.substr(0, 12) + " -> " + change.head.substr(0, 12);
     int code = kCannotTell;
@@ -261,11 +315,22 @@ int run(int argc, char** argv) {
     } else {
         // Listing the whole tree costs a moment in a big repository, so only when an include asks for it.
         std::vector<std::string> tree;
+        std::unordered_map<std::string, std::vector<std::string>> named;  // last part in small letters -> paths
         rsmo::Repository repository;
         repository.files = [&](const std::string& name) {
             if (tree.empty()) tree = rsmo::listFiles(repo, change.head);
+            const auto low = [](std::string text) {
+                std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c); });
+                return text;
+            };
+            if (named.empty())
+                for (const std::string& path : tree) named[low(path.substr(path.rfind('/') + 1))].push_back(path);
             std::vector<std::string> found;
-            std::copy_if(tree.begin(), tree.end(), std::back_inserter(found), [&](const std::string& path) { return rsmo::canMean(name, path); });
+            const auto some = named.find(low(name.substr(name.rfind('/') + 1)));
+            if (some == named.end()) return found;
+            std::copy_if(some->second.begin(), some->second.end(), std::back_inserter(found), [&](const std::string& path) { return rsmo::canMean(name, path); });
+            // Windows and macOS find "SubPic/x.h" as subpic/x.h.
+            if (found.empty()) std::copy_if(some->second.begin(), some->second.end(), std::back_inserter(found), [&](const std::string& path) { return rsmo::canMean(low(name), low(path)); });
             return found;
         };
         for (const std::string& path : change.others) {
@@ -286,6 +351,10 @@ int run(int argc, char** argv) {
         for (const rsmo::ChangedFile& f : change.sources) near.push_back(f.path);
         rsmo::Includes includes(repo, change.base, near);
         repository.includedBefore = [&](const std::string& directive) { return includes.has(directive); };
+        repository.libraryBefore = [&](const std::string& library) {
+            const std::vector<std::string> some = includes.ofLibrary(library);
+            return std::any_of(some.begin(), some.end(), [&](const std::string& name) { return repository.files(name).empty(); });
+        };
         repository.withWords = [&](const std::vector<std::string>& words) -> std::optional<std::vector<rsmo::UnchangedFile>> {
             auto files = rsmo::filesWithWords(repo, change.head, words);
             if (!files) return std::nullopt;
