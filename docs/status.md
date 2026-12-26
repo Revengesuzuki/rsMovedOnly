@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0.9.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 to 0.9.0 on 26 December, all in this private repository.
+Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0.10.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 to 0.10.0 on 26 December, all in this private repository.
 
 ## Done
 
@@ -30,6 +30,9 @@ Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0
 - Members that only name something: `copyOf`, `namesOnlyAClass` and `framing` in `src/compare.cpp`
 - `#pragma pack`: `findPacking` in `src/pieces.cpp`, `comparePacking` in `src/compare.cpp`
 - `inline` and attributes of namespaces: `namespaceWords` in `src/compare.cpp`
+- Other pragmas with a state: `findSettings` in `src/pieces.cpp`, `compareSettings` in `src/compare.cpp`. `followPragma` does the counting for them and for `#pragma pack`
+- Includes that lost their `#if` in a copy: `onlyUnderIf`. `"string.h"` for `<string.h>`: `otherQuotes` and `otherHeaderBefore`. All in `src/compare.cpp`
+- `class X;` in another namespace: `namesOneInItsSpace`. Static variables in functions: `staticVariables`. Questions about an old include guard: `oldGuards`. All in `src/compare.cpp`
 - Lines that change places around code that stays: `meaningsInPlace` in `src/compare.cpp`
 - Macros that are a `main`: `endsProgram` in `src/compare.cpp`
 - The words of a changed `#define`: `lexDirective` in `src/lexer.cpp`, `editsInside` in `src/compare.cpp`. Lists too long for the table of `differences` are cut at rows of tokens that stand once in each: `anchors` in `src/align.cpp`
@@ -38,9 +41,9 @@ Last change to this page: 26 December 2026. The version in `CMakeLists.txt` is 0
 
 ## Next, in this order
 
-1. Look at the wrong yes answers that are known and still there. None of them was seen in a real commit. An `#include` that stood under an `#if` is copied to a new file without it. `#import` becomes `#include`, or `"string.h"` becomes `<string.h>`. A header got a new name and a new guard, and another file asks for the old guard with `#ifdef`. `class X;` comes in another namespace than the `X` of the old code. An `inline` function with a `static` variable in it becomes a `static` function, so each file has a variable of its own.
-2. Other pragmas with a state: `GCC visibility push`, `GCC push_options`, `float_control`. `findPacking` in `src/pieces.cpp` does it for `#pragma pack`.
-3. When two test programs become one, the second `main` is gone and the answer is a no. Count how often this is all the difference.
+1. A header got a new guard, and an unchanged file asks for the old one with `#ifdef`. `oldGuards` sees only the files of the change. `git grep` on the new side can answer it in a full clone.
+2. A new file gets a copy of `#pragma GCC visibility push(hidden)` and its `pop` around the code that moved. The first line may stand at the top of a new file, the `pop` is a second copy and makes a no. The state is followed now, so both could be accepted. Count first how often this is all the difference.
+3. `GCC optimize` and `GCC target` keep only the last line, and `#pragma clang attribute push` is not followed.
 
 ## How to release
 
@@ -140,6 +143,17 @@ Then about 150 small changes were written by hand and tried. They showed `#pragm
 - In 174 of the moves a random line was copied to a random place 6,332 times, and a random line was taken away 6,094 times. Tries that changed only comments do not count. 177 copies and 477 losses got a yes. They were includes, declarations, `class X;`, access labels without effect, `#pragma once` and copies of a `#define`, which the rules accept.
 
 How other projects write a `main` in a macro: in 39 projects, 1,700 source files have a line with a name like `DEFINE_TEST_MAIN(x);`, `QTEST_MAIN(X)` or `TEST_HARNESS_MAIN` as their last code. The names have `MAIN` as a word of its own. Where the definition is in the same project, a script looked into it. All have a `main` in them, apart from one that writes the entry point of a firmware program. No line of another meaning stood in this place. About 60 more stand before other code, all but one of them from one test library. A new file with such a line further up stays a no, unless it is the first line.
+
+## Examples written by hand, and the second main
+
+Round 10, on 26 December 2026. Six kinds of wrong yes and the pragmas with a state were known from thinking about the rules, not from commits. Each got tests that failed with 0.9.0 before the rule changed: `a_copied_include_loses_its_if` to `other_pragmas_with_a_state` in `tests/cases.cpp`.
+
+Then 0.9.0 and 0.10.0 ran on 3,142 commits of 20 projects, to see what the new rules cost. 2,396 of them were picked like in round 8, at most 160 from one project. 109 have a subject that speaks of putting tests together. 686 delete a test source file and add or change another one, at most 150 from one project. The clones could not reach their server during the count, so includes that need it are a no in both versions.
+
+- Both versions say yes 404 times, no 2,717 times and cannot tell 21 times, each time about the same commits.
+- The first form of the rule for copied includes took two yes answers away. In both, a header of the repository had stood under an `#if` in the old file, and the new file includes it without one or under another. A header of the repository that is new in a file only gets a note, so this gets one too now. Outside headers stay a no.
+- No other new rule was all the difference in any of the commits.
+- The second `main`: in 224 of the 2,717 no answers a `main` is among the differences. In 11 of them it is the only thing: nine have a `main` with other code in it, one has a new `main` in 11 files, and in one a `main` went away while the other one changed, because it calls the tests of both now. In none is a `main` that went away all the difference. No rule was added for it.
 
 ## Whole pull requests
 
