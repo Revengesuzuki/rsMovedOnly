@@ -191,12 +191,11 @@ bool hasLine(const std::string& text, const std::string& wanted) {
 
 }  // namespace
 
-std::optional<std::vector<TextFile>> filesWithWords(const std::string& repo, const std::string& commit, const std::vector<std::string>& words) {
-    if (!promisor(repo).empty()) return std::nullopt;
-    std::vector<std::string> ask = {"git", "-C", repo, "grep", "-I", "-w", "-F", "-l", "-z", "--full-name"};
-    for (const std::string& word : words) ask.insert(ask.end(), {"-e", word});
-    ask.insert(ask.end(), {commit, "--", ":/"});
-    const ProcessResult r = runProcess(ask, {}, true);
+namespace {
+
+// What git grep -l -z found, with the texts.
+std::optional<std::vector<TextFile>> filesOf(const std::string& repo, const std::string& commit, const std::vector<std::string>& grep) {
+    const ProcessResult r = runProcess(grep, {}, true);
     if (r.status != 0 && r.status != 1) return std::nullopt;  // 1: no file has them
     std::vector<TextFile> files;
     std::vector<std::string> names;
@@ -211,6 +210,21 @@ std::optional<std::vector<TextFile>> filesWithWords(const std::string& repo, con
     auto texts = readBlobs(repo, names);
     for (size_t i = 0; i < files.size(); ++i) files[i].text = std::move(texts[names[i]]);
     return files;
+}
+
+}  // namespace
+
+std::optional<std::vector<TextFile>> filesWithWords(const std::string& repo, const std::string& commit, const std::vector<std::string>& words) {
+    if (!promisor(repo).empty()) return std::nullopt;
+    std::vector<std::string> ask = {"git", "-C", repo, "grep", "-I", "-w", "-F", "-l", "-z", "--full-name"};
+    for (const std::string& word : words) ask.insert(ask.end(), {"-e", word});
+    ask.insert(ask.end(), {commit, "--", ":/"});
+    return filesOf(repo, commit, ask);
+}
+
+std::vector<TextFile> headersWithPragmas(const std::string& repo, const std::string& commit) {
+    if (!promisor(repo).empty()) return {};
+    return filesOf(repo, commit, {"git", "-C", repo, "grep", "-I", "-F", "-l", "-z", "--full-name", "-e", "_Pragma", "-e", "__pragma", commit, "--", ":/*.h", ":/*.hh", ":/*.hpp", ":/*.hxx", ":/*.inc", ":/*.inl"}).value_or(std::vector<TextFile>());
 }
 
 // -a below: .gitattributes can call a header binary to keep it out of diffs.

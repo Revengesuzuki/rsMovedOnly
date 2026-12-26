@@ -7,6 +7,7 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -166,6 +167,26 @@ void explainConditions(const rsmo::Report& r, const std::string& repo, const rsm
     }
 }
 
+// PACK_BEGIN for #pragma pack(push, 1). The headers that define such macros need not be in the change.
+rsmo::PragmaMacros pragmaMacros(const std::string& repo, const rsmo::Change& change, const std::vector<rsmo::SourceFile>& before, const std::vector<rsmo::SourceFile>& after) {
+    std::set<std::string> words;
+    for (const auto* files : {&before, &after})
+        for (const rsmo::SourceFile& f : *files) rsmo::maybePragmas(f, words);
+    rsmo::PragmaMacros macros;
+    if (words.empty()) return macros;
+    std::set<std::string> known;
+    for (const auto* files : {&after, &before})
+        for (const rsmo::SourceFile& f : *files) {
+            known.insert(f.path);
+            if (f.text.find("ragma") != std::string::npos) rsmo::readPragmaMacros(f.text, words, macros);
+        }
+    std::erase_if(words, [&](const std::string& word) { return macros.count(word) > 0; });
+    if (words.empty()) return macros;
+    for (const rsmo::TextFile& f : rsmo::headersWithPragmas(repo, change.head))
+        if (!known.count(f.path) && std::any_of(words.begin(), words.end(), [&](const std::string& word) { return f.text.find(word) != std::string::npos; })) rsmo::readPragmaMacros(f.text, words, macros);
+    return macros;
+}
+
 int run(int argc, char** argv) {
     std::string repo = ".";
     std::vector<std::string> names;
@@ -204,6 +225,9 @@ int run(int argc, char** argv) {
         if (f.hasOld) before.push_back(rsmo::readSource(f.path, f.oldText));
         if (f.hasNew) after.push_back(rsmo::readSource(f.path, f.newText));
     }
+    if (const rsmo::PragmaMacros macros = pragmaMacros(repo, change, before, after); !macros.empty())
+        for (auto* files : {&before, &after})
+            for (rsmo::SourceFile& f : *files) f = rsmo::readSource(f.path, f.text, macros);
 
     const std::string range = change.base.substr(0, 12) + " -> " + change.head.substr(0, 12);
     int code = kCannotTell;
