@@ -1232,6 +1232,51 @@ TEST(somebody_asks_for_an_old_guard) {
     EXPECT(yes(check({{"a.h", old}, {"c.c", asks}}, {{"b.h", old}, {"c.c", asks}})));
 }
 
+TEST(an_unchanged_file_asks_for_an_old_guard) {
+    const std::string body = "int f();\n#endif\n";
+    const std::string old = "#ifndef A_H\n#define A_H\n" + body, now = "#ifndef B_H\n#define B_H\n" + body;
+    const auto beside = [&](const std::string& path, const std::string& text) { return check({{"a.h", old}}, {{"b.h", now}}, false, {{path, text}}); };
+    EXPECT(yes(beside("c.c", "int c; /* A_H */\n")));
+    EXPECT(yes(beside("c.c", "#ifdef A_H_\nint more;\n#endif\n")));
+    EXPECT(no(beside("c.c", "#ifdef A_H\nint more;\n#endif\n")));
+    EXPECT(mentions(beside("c.c", "#ifdef A_H\nint more;\n#endif\n").differences, "c.c did not change and asks for A_H, the old include guard of a.h"));
+    EXPECT(no(beside("c.c", "int g() {\n#if X || \\\n  defined(A_H)\n return 1;\n#endif\n return 2; }\n")));
+    EXPECT(no(beside("c.h", "#ifndef A_H\n#error \"include a.h first\"\n#endif\n")));
+    EXPECT(no(beside("c.h", "#pragma once\n#ifdef A_H\n#define WITH_A 1\n#endif\n")));
+    // the header has the same path and only another guard
+    EXPECT(no(check({{"a.h", old}}, {{"a.h", now}}, false, {{"c.c", "#ifdef A_H\nint more;\n#endif\n"}})));
+    // a guard around the include of a header that has one itself saves time and says nothing else
+    EXPECT(yes(check({{"a.h", old}}, {{"a.h", now}}, false, {{"c.c", "#ifndef A_H\n#include \"a.h\"\n#endif\n"}})));
+    EXPECT(yes(check({{"a.h", old}, {"c.c", "#ifndef A_H\n#include \"a.h\"\n#endif\n"}}, {{"a.h", now}, {"c.c", "#ifndef A_H\n#include \"a.h\"\n#endif\n"}})));
+    EXPECT(no(check({{"a.h", old}}, {{"a.h", now}}, false, {{"c.c", "#ifndef A_H\n#include \"other.h\"\n#endif\n"}})));
+    const std::string saves = "#ifndef A_H\n#include \"a.h\"\n#endif\n", b = "#pragma once\nint f();\n";
+    EXPECT(!mentions(check({{"a.h", old}}, {{"a.h", "#include \"b.h\"\n"}, {"b.h", b}}, false, {{"c.c", saves}}).differences, "asks for A_H"));  // it only includes now
+    EXPECT(mentions(check({{"a.h", old}}, {{"a.h", "#include \"b.h\"\nint a;\n"}, {"b.h", b}}, false, {{"c.c", saves}}).differences, "asks for A_H"));
+    // another header has the same guard, so nobody knows which one is meant
+    const Report two = check({{"a.h", old}}, {{"b.h", now}}, false, {{"x/a.h", old}, {"c.c", "#ifdef A_H\nint more;\n#endif\n"}});
+    EXPECT(yes(two));
+    EXPECT(mentions(two.notes, "c.c did not change and asks for A_H"));
+    EXPECT(mentions(two.notes, "x/a.h has the guard A_H too, which a.h had"));
+    EXPECT(mentions(check({{"a.h", old}, {"d.h", old + "int d;\n"}}, {{"a.h", now}, {"d.h", old + "int d;\n"}}).notes, "d.h has the guard A_H too, which a.h had"));
+    // one file made of many headers has their guards
+    const std::string all = "#if X\n#ifndef A_H\n#define A_H\nint f();\n#endif  // A_H\n#endif\n";
+    EXPECT(yes(beside("all.cpp", all)));
+    EXPECT(beside("all.cpp", all).notes.empty());
+    EXPECT(yes(check({{"a.h", old}, {"all.cpp", all + "int c;\nint d;\n"}}, {{"b.h", now}, {"all.cpp", all + "int d;\nint c;\n"}})));
+    EXPECT(mentions(check({{"a.h", old}, {"all.cpp", all}, {"c.c", "#ifdef A_H\nint more;\n#endif\n"}}, {{"b.h", now}, {"all.cpp", all}, {"c.c", "#ifdef A_H\nint more;\n#endif\n"}}).notes, "c.c asks for A_H"));
+    // a file that cannot be read, and one that is not C
+    EXPECT(no(beside("c.c", "#ifdef A_H\nint more(;\n#endif\n")));
+    EXPECT(yes(beside("c.c", "// #ifdef A_H\nint more(;\n")));
+    EXPECT(yes(beside("c.S", "#ifdef A_H\n.globl x\n#endif\n")));
+    EXPECT(mentions(beside("c.S", "#ifdef A_H\n.globl x\n#endif\n").notes, "c.S is not read by this tool and asks for A_H"));
+    const Report many = check({{"a.h", old}, {"d.h", "#ifndef D_H\n#define D_H\n#endif\n"}}, {{"b.h", now}}, false, {{"c.c", "#ifdef A_H\nint a;\n#endif\n#ifdef D_H\nint d;\n#endif\n"}});
+    EXPECT(many.differences.size() == 1);
+    EXPECT(mentions(many.differences, "c.c did not change and asks for A_H, the old include guard of a.h, and for 1 more"));
+    // a partial clone cannot tell
+    EXPECT(yes(beside("partial clone", "")));
+    EXPECT(mentions(beside("partial clone", "").notes, "A_H, the include guard of a.h, is gone"));
+}
+
 TEST(a_class_line_in_another_namespace) {
     const std::string use = "void f(X* x) { x->go(); }\n";
     const auto with = [&](const std::string& was, const std::string& now) { return check({{"a.cpp", was}, {"b.cpp", "int b;\n"}}, {{"a.cpp", "int b;\n"}, {"b.cpp", now}}); };
@@ -1288,4 +1333,44 @@ TEST(other_pragmas_with_a_state) {
     // both branches have a line, and one line ends both
     const std::string both = "#ifdef A\n#pragma GCC visibility push(hidden)\n#else\n#pragma GCC visibility push(default)\n#endif\n";
     EXPECT(yes(check({{"a.cpp", both + f + "#pragma GCC visibility pop\n" + g}}, {{"a.cpp", both + f + "#pragma GCC visibility pop\n"}, {"b.cpp", g}})));
+}
+
+TEST(options_that_add_up) {
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n", s = "struct S { int a; };\n";
+    const std::string push = "#pragma GCC push_options\n", pop = "#pragma GCC pop_options\n";
+    const auto went = [&](const std::string& was, const std::string& now) { return check({{"a.cpp", was + f + pop + "int a;\n"}, {"b.cpp", now + g + pop}}, {{"a.cpp", was + pop + "int a;\n"}, {"b.cpp", now + g + f + pop}}); };
+    for (const std::string& kind : {std::string("optimize"), std::string("target")}) {
+        const std::string x = "#pragma GCC " + kind + "(\"x\")\n", y = "#pragma GCC " + kind + "(\"y\")\n";
+        EXPECT(no(went(push + x + y, push + y)));
+        EXPECT(mentions(went(push + x + y, push + y).differences, "was under #pragma GCC " + kind + " \"x\",\"y\""));
+        EXPECT(yes(went(push + x + y, push + x + y)));
+        EXPECT(yes(went(push + x + y, push + "#pragma GCC " + kind + " (\"x\", \"y\")\n")));  // one line may have both
+        EXPECT(no(went(push + x + y, push + y + x)));  // the last one can take the first one back
+        EXPECT(yes(went(push + x + "#pragma GCC reset_options\n" + y, push + y)));
+        EXPECT(yes(went(push + x + push + y + pop, push + x)));
+        EXPECT(no(went(push + x + "#ifdef A\n" + y + "#endif\n", push + x)));
+        EXPECT(no(went(push + x + "#ifdef A\n#pragma GCC reset_options\n#endif\n", push + x)));
+        EXPECT(no(went(push + x + "#ifdef A\n#pragma GCC reset_options\n#endif\n", push)));
+    }
+}
+
+TEST(clang_attributes_for_all_code_after_them) {
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n", s = "struct S { int a; };\n", v = "int v = 1;\n";
+    const auto a = [](const std::string& x, const std::string& space = "") { return "#pragma clang attribute " + space + "push(__attribute__((annotate(\"" + x + "\"))), apply_to = function)\n"; };
+    const std::string pop = "#pragma clang attribute pop\n";
+    const auto out = [&](const std::string& code) { return check({{"a.cpp", a("x") + g + code + pop}, {"b.cpp", "int b;\n"}}, {{"a.cpp", a("x") + g + pop}, {"b.cpp", "int b;\n" + code}}); };
+    for (const std::string& code : {f, s, v}) EXPECT(no(out(code)));
+    EXPECT(mentions(out(f).differences, "function f stands under no #pragma clang attribute, was under #pragma clang attribute "));
+    EXPECT(yes(check({{"a.cpp", a("x") + f + pop + g}}, {{"a.cpp", a("x") + f + pop}, {"b.cpp", g}})));
+    // two of them hold at once, and one pop ends the second
+    const std::string both = a("x") + a("y") + f + pop + g + pop;
+    EXPECT(yes(check({{"a.cpp", both + "int c;\n"}}, {{"a.cpp", "int c;\n" + both}})));
+    EXPECT(no(check({{"a.cpp", both}}, {{"a.cpp", a("x") + a("y") + g + pop + f + pop}})));
+    // a push without an attribute, and lines that add one
+    const std::string bare = "#pragma clang attribute push\n#pragma clang attribute (__attribute__((annotate(\"x\"))), apply_to = function)\n";
+    EXPECT(no(check({{"a.cpp", bare + f + pop + g}}, {{"a.cpp", bare + g + pop + f}})));
+    // a name in front belongs to the pop with the same name
+    const std::string named = a("x", "N.") + a("y") + f + pop + g + "#pragma clang attribute N.pop\n";
+    EXPECT(no(check({{"a.cpp", named + "int h() { return 3; }\n"}}, {{"a.cpp", a("x", "N.") + a("y") + f + pop + "#pragma clang attribute N.pop\n" + g + "int h() { return 3; }\n"}})));
+    EXPECT(yes(check({{"a.cpp", named + "int h() { return 3; }\n"}}, {{"a.cpp", named}, {"b.cpp", "int h() { return 3; }\n"}})));
 }

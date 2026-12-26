@@ -11,7 +11,7 @@
 using Files = std::map<std::string, std::string>;
 
 // onlyC: the repository has no C++ file besides these.
-rsmo::Report check(const Files& before, const Files& after, bool onlyC = false);
+rsmo::Report check(const Files& before, const Files& after, bool onlyC = false, const Files& unchanged = {});
 
 void expect(bool ok, const char* what, const char* file, int line);
 #define EXPECT(what) expect((what), #what, __FILE__, __LINE__)
