@@ -47,7 +47,7 @@ rsmovedonly -C ../repo --all main feature
 |---|---|
 | 0 | yes, the C and C++ code is the same |
 | 1 | no, and the list says where |
-| 2 | cannot tell: a file could not be read, no C or C++ file changed, or git failed |
+| 2 | cannot tell: a file could not be read and the others do not decide it, no C or C++ file changed, or git failed |
 
 Under a yes there can be two more lists. "Accepted as part of the move" shows what had to change with the place: a `static` that went away, a new declaration, an include. "Look at these yourself" shows equal code whose surroundings differ, for example a macro that the new file defines in its own way. [docs/decisions.md](docs/decisions.md) has the full rules.
 
@@ -61,15 +61,17 @@ A no often has a small reason. The report says so when it knows one:
     function add_all is new, its body is lines 3-6 of function f, nothing changed
   ```
 
-- Code went to a file of its own and left its `#ifdef` behind, because the build file has the condition now, or the line that includes the new header. The report shows these lines, also when they have no condition. Whether they do the same as the `#ifdef` is for you to read:
+- Code went to a file of its own and left its `#ifdef` behind, because the build file has the condition now, or the line that includes the new header. The report shows these lines, and the `if` around them in the build file. Whether they do the same as the `#ifdef` is for you to read:
 
   ```console
   The only difference is code that went to another file and left an #if behind.
     x.c is without '#ifdef CONFIG_X'
-      Makefile:2: obj-$(CONFIG_X) += x.o
+      CMakeLists.txt:2: if(WITH_X)
+      CMakeLists.txt:3: target_sources(k PRIVATE x.c)
   ```
 
 - Only a namespace came in front of names, like `llvm::`, or only the name of a parameter in a declaration is another one.
+- A file could not be read, but the change is in another one. The answer is no only if the unreadable files cannot have the missing code. The report lists them.
 - The repository is a partial clone, made with `git clone --filter`. A new include is fine when unchanged files have the same line, but there the old files are missing. The tool fetches the 1,000 files next to the change and looks in them. If the line is in none of them, the report says that it cannot tell. Try it in a full clone then.
 
 ## Use it on GitHub
@@ -91,7 +93,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v0.7.0
+      - uses: Revengesuzuki/rsMovedOnly@v0.8.0
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
@@ -113,6 +115,8 @@ The tool also ran on commits of public projects whose message says that code onl
 It ran on 542 whole pull requests too, with 2 to 30 commits each, whose title or commits speak of a move or a split. 38 got a yes. In 33 of them, and in no other, each commit alone got a yes too. We read 99 of the no answers, drawn at random, and found no false alarm.
 
 To look for a wrong yes, a second script compares statements instead of pieces, and we read what it leaves over. It found none. In the last two rounds we also changed one word at a time in commits that had a yes, 4,522 times. Eleven of these got a yes again: six were the name of an Objective-C category, where the tool accepts another name, four stood under `#if 0`, and one was the parameter name of a template that is only declared.
+
+Then we ran it on 5,829 more commits to look at files that it cannot read, and found eight wrong yes answers of version 0.7.0. In five, a file had a character that C++ does not use, the tool stopped there, and the change came later in the file. In three, a line like `REGISTER(foo);` came a second time and was taken for a declaration. 0.8.0 says no to all eight.
 
 Many no answers are right, because "no functional change" is often more than a move. To see how many are not, we read 100 random ones in each round. Between 1 and 16 were false alarms, 1 in the last round: the code had only changed its place, and the tool did not accept something around it. The rules changed after each round, and what was found is fixed. New projects brought new kinds each time, so expect some in yours. [docs/status.md](docs/status.md) has the numbers of each round.
 
