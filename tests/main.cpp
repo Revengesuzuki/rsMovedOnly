@@ -50,6 +50,7 @@ rsmo::Report check(const Files& before, const Files& after, bool onlyC, const Fi
     if (!macros.empty())
         for (auto* files : {&a, &b})
             for (rsmo::SourceFile& f : *files) f = rsmo::readSource(f.path, f.text, macros);
+    std::map<std::string, rsmo::Entered> entered, enteredNow;
     for (auto* files : {&a, &b}) {
         rsmo::UnchangedFiles others;
         others.partial = unchanged.count("partial clone") > 0;
@@ -74,10 +75,18 @@ rsmo::Report check(const Files& before, const Files& after, bool onlyC, const Fi
             for (const std::string& path : paths) texts[path] = unchanged.at(path);
             return texts;
         };
-        rsmo::HeaderPragmas(others, a, b, macros).apply(*files);
+        others.withWords = [&](const std::vector<std::string>& asked) {
+            std::vector<std::string> paths;
+            for (const auto& [path, text] : unchanged)
+                if (std::any_of(asked.begin(), asked.end(), [&](const std::string& word) { return text.find(word) != std::string::npos; })) paths.push_back(path);
+            return paths;
+        };
+        (files == &a ? entered : enteredNow) = rsmo::HeaderPragmas(others, a, b, macros).apply(*files);
     }
     // Some unchanged files stand in the repository besides the files of the test, and one line is known from an unchanged file.
     rsmo::Repository repository;
+    repository.enteredBefore = entered;
+    repository.enteredAfter = enteredNow;
     repository.files = [&](const std::string& name) {
         std::vector<std::string> found;
         std::vector<std::string> all = {"present.h", "other.h", "one/twin.h", "two/twin.h", "proto/new/x.proto", "proto/new/y.mojom", "qapi/dump.json", "forms/window.ui"};
