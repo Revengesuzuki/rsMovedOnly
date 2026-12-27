@@ -19,7 +19,7 @@ Differences (1)
 
 One space went into a string, and the command now deletes something else. `git diff -w` skips a change like this. `git diff --color-moved` in its default mode does not paint that line as moved, so you can see it there if you look at every line.
 
-It reads C, C++, Objective-C and Arduino sketches. It is still an early version.
+It reads C, C++, Objective-C and Arduino sketches.
 
 A yes means that the code is the same. It can still behave differently in its new place, see [below](#what-a-yes-does-not-say).
 
@@ -104,7 +104,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v0.19.0
+      - uses: Revengesuzuki/rsMovedOnly@v0.20.0
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
@@ -127,26 +127,21 @@ Some differences are ignored that can matter in rare code: spaces between tokens
 
 The tests take a clean move and spoil it in one spot at a time: a letter, a digit, an operator, a space in a string, a line removed or added. None of the 1,190 spoiled versions gets a yes. The tests also put a second copy of a line in another place, 1,115 times, and change something behind a character that the reader may not know, 4,968 times. None of these gets a yes either.
 
-The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were twelve rounds with different commits, 24,787 of them with C or C++ in them, and 6,174 got a yes. Most commits of the last six rounds split or move a file and do not claim that nothing else changed. 4,943 of these 19,485 got a yes.
+The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were thirteen rounds with different commits, 26,371 of them with C or C++ in them, and 6,365 got a yes. Most commits of the last seven rounds split or move a file and do not claim that nothing else changed. 5,134 of these 21,069 got a yes.
 
-It ran on whole pull requests too, 1,797 in three rounds, with 2 to 30 commits each, whose title or commits speak of a move or a split. 203 got a yes. We read 299 of the no answers, drawn at random, and one was a false alarm. Then we grouped all of them by kind, and that found twelve more that only moved code. The thirteen are among the 203 now. One of them moves 31,344 functions, macros and other pieces.
+It ran on whole pull requests too, 1,941 in four rounds, with 2 to 30 commits each, whose title or commits speak of a move or a split. 222 got a yes.
 
-To look for a wrong yes, a second script compares statements instead of pieces, and we read what it leaves over. It found none. In six of the rounds we also changed one word at a time in code that had a yes, 6,487 times. 39 of these got a yes again: 23 were in the name of a header in an `#include`, seven stood under `#if 0`, six were the name of an Objective-C category, where the tool accepts another name, two were in an `#if` without code of its own, and one was the parameter name of a template that is only declared.
+### Wrong yes answers
 
-Then we ran it on 5,829 more commits to look at files that it cannot read, and found eight wrong yes answers of version 0.7.0. In five, a file had a character that C++ does not use, the tool stopped there, and the change came later in the file. In three, a line like `REGISTER(foo);` came a second time and was taken for a declaration. 0.8.0 says no to all eight.
+A second script compares statements instead of pieces, and we read what it leaves over from the yes answers. It found none. In seven of the rounds we also changed one word at a time in code that had a yes, 7,123 times. 56 of these got a yes again: 37 were in the name of a header in an `#include`, eight stood under `#if 0`, six were the name of an Objective-C category, where the tool accepts another name, two were in an `#if` without code of its own, two in a makefile named `Makefile.inc`, which is not checked, and one was the parameter name of a template that is only declared.
 
-Since then each version looks for more ways to a wrong yes. Most were found by thinking about the rules, and only some of them ever came up in a commit:
+Version 0.7.0 still had eight wrong yes answers in 5,829 commits. In five, a file had a character that C++ does not use, and the reader stopped there. In three, a line like `REGISTER(foo);` came a second time and was taken for a declaration. Since then we look for more of them by thinking about the rules: a `struct` that leaves its `#pragma pack`, a macro that goes to another header, a header that somebody includes between two pragma lines. [CHANGELOG.md](CHANGELOG.md) and the release page name them. On the commits of the rounds these rules took eleven yes answers away. We read each of them, and each commit changes more than places.
 
-- 0.9.0 and 0.10.0: a second `static Registrar r(&foo);`, a class that lost its `Q_OBJECT`, a `struct` that left its `#pragma pack`, and an `#include` that went out of its `#ifdef`. On 4,269 commits from 34 projects eight yes answers became a no. We read all eight, and each one changes more than places.
-- 0.11.0: a header gets another include guard, and an unchanged file still has `#ifdef OLD_H` in it. On 9,419 commits from 71 projects, one yes became a no because of such a line.
-- 0.12.0 and 0.13.0: a macro goes to another header, or code with `#ifdef X` goes to a file that does not get `X`. No compiler says a word about it. The tool follows the `#include` lines of the whole repository and names such files under "Look at these yourself". In one commit that 0.11.0 gave a yes, the code under an `#ifndef` in an unchanged file was no longer compiled.
-- 0.14.0 and 0.15.0: a function leaves a `#pragma` line about it behind, or a header with `#pragma pack(push, 1)` in it. We looked at the newest commit of 607 projects, and in 34 of them a class or a function depends on a header like that. On 743 commits that touch such files no answer changed.
-- 0.16.0: the same when the header only includes another one that has the `#pragma`. In 430 projects, 35 have such headers. On 7,287 commits the report names one in 16, all with a no for other reasons.
-- 0.17.0: a file has `#pragma pack(push, 1)`, then `#include "types.h"`, then `#pragma pack(pop)`, and a class leaves `types.h`. Of 430 projects, 12 have a header between such lines that needs them. On 4,524 commits no yes became a no, and seven no answers that were wrong became a yes.
-- 0.18.0: the same when the header did not change, and only the `#include` that leads to it goes to another file. Of 426 projects, six have a header where that could happen. In 4,930 commits and pull requests it never did. A new `#include` of a source file that did not change is a no now. On 465 pull requests that took a yes away once.
-- 0.19.0: `#include <lib/sub/upd.h>`, when the repository has `lib/sub/udp.h` and all other headers of `lib/sub/` that somebody includes. It passed as a header of an outside library. On 2,421 commits that took a yes away once. That commit had two letters of a name the wrong way round.
+### Wrong no answers
 
-Many no answers are right, because "no functional change" is often more than a move. To see how many are not, we read 100 random ones in each round. Up to 16 of them were false alarms: the code had only changed its place, and the tool did not accept something around it. The rules changed after each round, and what was found is fixed. New projects brought new kinds each time, so expect some in yours. [docs/status.md](docs/status.md) has the numbers of each round.
+"No functional change" is often more than a move, so many no answers are right. To see how many are not, we read 100 random ones in most rounds. Up to 16 of them were false alarms: the code had only changed its place, and the tool did not accept something around it. In the last four rounds it was none, none, three and one. For pull requests we read 399, and one was a false alarm. What we found is fixed, apart from an `#include` whose name comes from a macro. New projects brought new kinds each time, so expect some in yours.
+
+[docs/status.md](docs/status.md) has the numbers of each round.
 
 ## License
 
