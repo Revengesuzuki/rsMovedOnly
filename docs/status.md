@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 27 December 2026. The version in `CMakeLists.txt` is 0.18.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 to 0.16.0 on 26 December, 0.17.0 and 0.18.0 on 27 December, all in this private repository. The README has pictures since 27 December, they are in `docs/images/art`.
+Last change to this page: 27 December 2026. The version in `CMakeLists.txt` is 0.19.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 to 0.16.0 on 26 December, 0.17.0 to 0.19.0 on 27 December, all in this private repository. The README has pictures since 27 December, they are in `docs/images/art`.
 
 ## Done
 
@@ -61,16 +61,17 @@ Last change to this page: 27 December 2026. The version in `CMakeLists.txt` is 0
 - `#include` of a file with a new name, also several times: `findRenamed` and `renamedTo`. Two headers of which one only includes the other: `forwards`. Both in `src/compare.cpp`
 - Headers that did not change and have another state now: `within` in `HeaderPragmas::apply` of `src/surroundings.cpp` finds the headers that only changed files include, `enteredBefore` and `enteredAfter` of `Repository` have what holds at their start, and `compareUnchanged` in `src/compare.cpp` prints it. Macros for pragmas in files that did not change: `learnMacros` in `src/surroundings.cpp`
 - A new `#include` of a source file: `bringsCode`. Equal macro lines in files with new paths: the start of `macroNeighbours`. A header that a build step writes, in a directory with a new name: `directoryMoved`. All in `src/compare.cpp`. `import x;`: `importsModule` in `src/pieces.cpp`
+- A missing header in a directory of the repository: `inOwnDirectory` in `src/compare.cpp`, with `ownDirectory` of `Repository`. `__BEGIN_DECLS` in a new header: `saysExternC` and `onlyDeclaresForC` in `src/compare.cpp`. `#pragma - Name`: `editorOnly` in `src/lexer.cpp`
 - Speed: `plainLocale` in `src/process.cpp`, `onlySources` and `treeOf` in `src/git.cpp`, `PartIndex` in `src/align.cpp`
 - GitHub Action: `action.yml`. `test.yml` runs it on a small repository with one clean and one spoiled move
 - Tests: `tests/cases.cpp` for rules, `tests/build.cpp` for build files, `tests/reading.cpp` for the parser, `tests/spoil.cpp` for spoiled moves, `tests/command_line.cmake` for the program itself
 
 ## Next, in this order
 
-1. `b.c` is new and includes `types.h` without the pragma lines that `a.c` has around the same `#include`. The code that went to `b.c` sees other classes than before. The tool says nothing, because the files that include `types.h` do not agree. Look how often a note would come in the commits of a round, and whether it says something.
-2. `#include "lib/new.h"` of a header that is not in the repository, when `lib/` is a directory of it. Today that is a note as soon as some other `lib/x.h` is not there either. Count how many of these a build step writes, and how many are a mistake.
-3. `import <x>;`, `export import x;` and files of modules, `.cppm` and `.ixx`. First look how many projects have them.
-4. Another round with new projects, and 100 no answers.
+1. `Base::State` for `State` when a method goes out of its class and the class has a base with that name. Count how many commits of older projects have it.
+2. An `#include` that a macro writes, `#include PLACE(x.h)`. Three of 430 projects have commits with a new one. The tool does not look whether an unchanged file has the same line.
+3. A round of pull requests with 0.19.0 in projects under 15 MB, as in round 18.
+4. Read the README and the pages in `docs` once from start to end, and cut what no longer helps.
 
 ## How to release
 
@@ -104,6 +105,7 @@ Which commits: the subject has "move only", "moveonly", "pure move" or "code mot
 | 14 | 1,627 | any, projects of round 13 | 1,598 | 566, now 573 | 1,019, now 1,012 | 13 | 2 |
 | 16 | 5,934 | any, only new projects | 5,934 | 1,298, now 1,334 | 4,602, now 4,567 | 32 | 0 |
 | 18 | 3,875 | any, projects drawn again | 3,875 | 933, now 935 | 2,920, now 2,918 | 22 | 0 |
+| 19 | 2,168 | any, projects under 15 MB | 2,168 | 297, now 301 | 1,849, now 1,845 | 22 | 3 |
 
 The later numbers are after the rules changed. Rounds 1 to 6 were not counted again with later rules. The 273, the 190, the 173, the 175, the 298 and the 564 were checked the second way, no wrong yes. Before 0.7.0 the partial clones could not answer the question about outside includes, so two more commits that needed it were no there. One of them was tried again in a full clone and is a yes.
 
@@ -382,6 +384,27 @@ Round 18, on 27 December 2026, in full clones. GitHub search gave 1,914 projects
 - One commit did not end within five minutes. The repository has a PDF file, and `git grep` with UTF-8 needs very long for lines with many spaces. In the C locale the same search takes 0.1 seconds, so the tool starts git with that one. It also asks only about source files now.
 - 0.17.0 asked git up to three times for the same list of files or `#include` lines.
 - One file with 18,853 lines like `{"a", "b"},` took 17 seconds to read, because each bracket looked at all tokens before it. A change with thousands of new functions looked at each pair of a new and a changed one. Now one table says which pairs can fit. The slowest commit took 33 seconds and takes 17 now, the one with the list 38 and 4.
+
+## Small projects, missing headers and modules
+
+Round 19, on 27 December 2026, in full clones. GitHub search gave 3,184 projects with 6 to 14.9 MB and more than 30 stars that changed since March, and 430 were drawn at random. Rounds 15 to 18 began at 15 MB, so none of these was in them. Some may have been in rounds 1 to 14, because nobody kept the names. The tests `a_missing_header_of_the_repository` and `a_new_header_with_a_macro_for_extern_c`, and new checks in `words_behind_an_include`, `headers_that_qt_writes` and the one with `#pragma mark`, failed with 0.18.0.
+
+**Counted first.** 16,152 commits, at most 134 from one project, that add a C or C++ file and change another one, whatever their subject says.
+
+- A file gets an `#include` that another file of the change has under another state of a pragma: 50 commits. In 11 of them the header has a class or a function that the pragma is about. A rule for code that goes from one of these files to the other was written, with tests and a real repository. It said nothing in the 50, not even when functions that changed on the way counted. It is not in 0.19.0, and [decisions.md](decisions.md) says what the answer is instead.
+- A new `#include "lib/new.h"` that is not in the repository, although a directory `lib/` is: 1,455 different lines in 150 projects. 471 are in another old file of the change too, 242 in an unchanged one. Of the other 742, 134 are written by a build step (12 have an `x.h.in`, 20 a `.proto` or the like, 102 are named in a build file). 90 name a file of the repository that came later, was there before or went away in the same commit. The other 518 were not all read. In samples most name outside headers like `linux/if.h`, and some are mistakes.
+- The directory alone says little, because `linux/` and `sys/` are directories of many projects. It says more when old files include other headers of the same directory and all of these are there. That is so for 83 lines in 35 projects. 29 of them came later or went away. The other 54 were read: 26 are copies for a framework in one project, about eight are written by a build step or belong to a library in the repository, and the rest are missing headers and names with other letters.
+- 253 commits have a line of the 518 or the 90. The tool says yes to four of them now. One yes became a no, a header whose name has two letters the wrong way round. 34 more reports name the reason now.
+- Two of the 430 projects have files of modules, `.cppm` or `.ixx`, and six commits in their history touch one. Nobody has `import <x>;`, and one line says `export import x;`. A module that is split gets a no, because `export module` and `import :part;` count as new code. That stays so.
+
+**The round.** 2,168 of these commits, from 304 projects, picked like the first set of round 16 but at most 14 from one project.
+
+- Four went from no to yes, none the other way. One has `__BEGIN_DECLS` in new headers, one `#pragma - Name`, one an `#include` with two quote marks at its end, and one an `x_ispc.h`.
+- Three of the 100 no answers that were drawn are false alarms. The one with `__BEGIN_DECLS` is fixed. Two are not, because no other commit of the round is like them. In one a method went out of its class, and its return type `State` had to become `Base::State`, with the name of the base class. In the other `#include PLACE(x.h)` is `PLACE(y.h)` now, because all files `x.h` have a new name.
+- The second script went over the 301 yes answers and left lines in 50. The first lines of each were read, and none is a wrong yes. They are new declarations, `static` that went away, members that are written outside of their class now, and two makefiles named `Makefile.inc` or the like.
+- It also found the same statements on both sides of 59 no answers. The `#include` lines with two quote marks and with `_ispc.h` come from there. Most others stand under another `#if`.
+- One word or number of the new code got a letter or a digit more, 560 times. Ten got a yes again, all in the name of a header in an `#include`, which is not in the repository then.
+- The round takes 771 seconds of computing with 0.19.0 and 756 with 0.18.0, two commits at a time.
 
 ## Whole pull requests
 
