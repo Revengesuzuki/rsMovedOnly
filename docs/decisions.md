@@ -139,7 +139,7 @@ It also goes the other way: a file says `#pragma pack(push, 1)`, then `#include 
 - An `#include` that stays in its file and has another state around it now is a no, if the header has a class or a function that the pragma says something about, and if only one file has that name.
 - A header that did not change can get another state too. `a.c` has `#include "types.h"` between two pragma lines, `types.h` includes `more.h`, and that line goes to `b.c`. The classes in `more.h` are not packed any more. This is a no, `more.h did not change, but it stands under no #pragma pack, was under #pragma pack 1 from a.c`. The tool looks at it when only changed files include `more.h`, or headers that only they include. When some other file does, both states were there before or are there now, and nothing is said.
 - The files with these lines may use a macro, `PACK_BEGIN`, that no changed file has. The tool takes such macros from all files that have a followed pragma in them.
-- When both sides have the same state and only the `#if` lines around it differ, there is nothing about a header that did not change.
+- Nothing is said when the header has such lines itself and its code gets the same state with them, or when both sides have the same state and only the `#if` lines around it differ.
 - A compiler starts with a `.c` or `.cpp` file, so nothing holds at its start.
 - Nobody knows which `#include` of a header with a guard comes first. The tool takes all of them as if each could be.
 - In a partial clone nobody looks.

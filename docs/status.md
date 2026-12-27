@@ -357,7 +357,8 @@ Round 18, on 27 December 2026, in full clones. GitHub search gave 1,914 projects
 **Headers that did not change.** The newest commit of 426 of them, the other four gave no result in five minutes. In 21 all files that include some header have the same state in front of the line, and in 10 the header has a class or a function that the pragma is about. In 8 another header hands the state on, in 6 of these to code that the pragma is about. So 6 of 426 projects have an `#include` like the one that this version looks at.
 
 - With macros like `PACK_BEGIN` it is one more project. 20 of the 426 have such a macro for a followed pragma. That one has `float_control` around 54 headers by a macro.
-- 590 commits of 20 of these projects touch such headers or files that include them. No answer changed, and no report names a header that did not change. The first form had one more note, about a header where only the `#if` lines around the state were others, and it said nothing.
+- 590 commits of 20 of these projects touch such headers or files that include them. No answer changed, and no report names a header that did not change, not in the 3,875 commits and the 465 pull requests below either. So the rule has tests and no commit that shows it. The first forms said something twice, and both were wrong: about headers that have such lines themselves, or where only the `#if` lines around the state were others.
+- The tests had passed with a form that never said anything in a real repository. The list of files with a pragma in the tests had headers with `#pragma once` in it, and `git grep` does not list them. The tests leave them out now, and `tests/command_line.cmake` has the case with real commits.
 
 **Pull requests.** Chosen like in round 15, from 1,249 projects that changed in December. 296 of them have more than 300 merges with two parents, 283 have a branch whose words fit, and 139 have one whose files fit. 465 in all, with 2,539 commits. They may overlap with those of round 15, because nobody kept the names.
 
@@ -376,7 +377,7 @@ Round 18, on 27 December 2026, in full clones. GitHub search gave 1,914 projects
 
 **100 no answers.** 3,875 commits of 402 of the 430 projects, picked like the first set of round 16 but at most 12 from one project. None of the 100 is a false alarm. In one, three `#include` lines of a header got an `#if` around them. In another one `#ifndef X` came around a `#define X`. Both are a no by the rules. The second script went over all of them, and that found an `#include` with a backslash and a slash in a row. 0.18.0 says yes to it, and to one more with two equal macro lines. No yes became a no.
 
-**Time.** The 465 pull requests took 394 seconds of computing with 0.17.0 and 234 with 0.18.0, one after the other on the same machine. Half of them take less than 0.35 seconds, 0.59 before.
+**Time.** The 465 pull requests took 388 seconds of computing with 0.17.0 and 233 with 0.18.0, one after the other on the same machine. Half of them take less than 0.34 seconds, 0.57 before.
 
 - One commit did not end within five minutes. The repository has a PDF file, and `git grep` with UTF-8 needs very long for lines with many spaces. In the C locale the same search takes 0.1 seconds, so the tool starts git with that one. It also asks only about source files now.
 - 0.17.0 asked git up to three times for the same list of files or `#include` lines.
