@@ -9,6 +9,7 @@ These differences are accepted, and the answer lists each of them:
 |---|---|
 | `static`, `inline`, `extern` in front of a function or variable outside a class, `G_GNUC_INTERNAL`, `DECLSPEC_HIDDEN` or `Q_DECL_HIDDEN` at a function | everything else is equal |
 | `Class::` in front of the name, or the same path spelled as a namespace block | the full path is equal |
+| `typename List<T, N>::Row List<T, N>::row()` outside of the class for `Row row();` inside of it, `Base::State C::get()` for `State get();`, `void C::f()` for `Q_INVOKABLE void f();` | the class declares the method, see [below](#methods-outside-of-their-class) |
 | A declaration added or removed | the function is on both sides, with the same types, defaults, `virtual`, `noexcept`, access label and macros. It stands under the same `#if`, or the function itself is defined under the same `#if` on both sides. A new declaration outside a class may leave parameter names out, and one that goes away may have had any names. `REGISTER(foo);` and `Registrar r(foo);` look like declarations too, but they may run code. Without the function itself on both sides, another copy of such a line, or one copy less, is a no. See [below](#objects-that-look-like-declarations) |
 | A declaration removed from a `.c` file, however its types are written | the function is in the same file and is still there. In C one name is one function, so a compiler has compared the two |
 | `class A::B { };` behind `A` for `class B { };` inside it, or the other way round | `class B;` stands in `A` under the same access label. A base class from inside `A` may get `A::` in front of it |
@@ -79,6 +80,8 @@ Code that left an `#if` behind when it went to another file stays a no. The repo
 
 An `#include` may name a file with a longer path than the repository has, `big/tree/lib/a.h` for `lib/a.h`. Some repositories are one directory of a bigger one. The whole path in the repository has to be the end of the name, and it needs a directory in it. When no file has the name of an `#include`, one with other small and capital letters counts, `SubPic/x.h` for `subpic/x.h`, because Windows and macOS find it. Words behind the name, `#include "a.h" for X`, and a second quote mark mean nothing, because compilers skip them.
 
+A name that a macro writes, `#include LIB_CONFIG_FILE` or `#include PLACE(x.h)`, counts as it stands. It is fine in another file when an old file of the change had the same line, and a no otherwise.
+
 A declaration that moved and has another parameter name now, `f(int)` for `f(int size)`, stays a no when the function itself is not in the change. A new declaration with another name than the function has stays a no too, because the name may be a slip. A compiler reads none of these names, so the report counts such declarations. Names that changed places, `f(int h, int w)` for `f(int w, int h)`, are not counted as such.
 
 An Arduino sketch, `.ino`, is read as a C++ source file. `.pde` is not, because Processing uses it for another language.
@@ -95,13 +98,22 @@ An include guard around a part of a header counts as one when its name ends like
 
 A macro alone on its line, without brackets, usually belongs to the code after it, like `MY_EXPORT`. When a namespace, an `#include` or the end of the file follows, it stands for itself. If it has `BEGIN`, `END`, `PUSH` or `POP` in its name, a file that received code may get a copy.
 
-A macro line without a semicolon has to stay before the same code. An `#include` or `#define` that came or went in between does not count.
+A macro line without a semicolon has to stay before the same code. An `#include` or `#define` that came or went in between does not count. `row(a, 1)` counts as such a line when the one before or after it starts with `row` too. Lists for a macro are written like that. A part of one may go to another file when the text of the macro ends with `}` or `;`, as in the list above. For `{#a, b},` it is a no, because the order can mean something.
 
 A new function whose body was cut out of an old one, or a function that was put back into its caller, stays a no. Both functions did change. The report pairs them up, so there is only the difference left to read. The body counts as cut out when at least 60 % of its tokens come from one stretch of the other function and are gone there.
 
 Code that moved to another place and got or lost a namespace in front of a name, `Twine` to `llvm::Twine`, stays a no. The two names are usually the same thing, but only a compiler can tell. The report says when that is all the difference. Another namespace in the place of the old one is not counted as such.
 
 The question about unchanged files with the same `#include` line needs all files of the old commit. In a partial clone git would download them one by one. There the tool sorts them by their distance from the changed files, fetches the first 300 in one go, and 700 more when the line is in none of these. A line that is found counts like in a full clone. When all files of the repository have been read, the answer counts too. Otherwise the answer stays a no, and the report names the reason and how many files were read. The files stay in the clone, like all others that git fetches.
+
+## Methods outside of their class
+
+A method that leaves the body of its class has to spell more than inside. Its class may be a template, and names that the class knows need their full path. The class still declares the method, and a compiler stops when the two do not fit. So the definition counts like the declaration, and that one has to be the same as before, word for word. This is so when all of these hold:
+
+- The class is in the change and declares a method with this name, these parameters and the same words behind them. When two declarations fit that differ in their type, the tool does not choose.
+- `template <class T, int N>` in front is the line of the class without its defaults, and `List<T, N>` has the same names in the same order. Other names, or `List<int, 3>` for one case, are a no.
+- The return type differs only in `typename`, in the class, the namespaces and classes around it, and in the bases that the class names. `Base::State` is fine when the class says `: public Base`, `Other::State` is not. `List<T, N>&` is `List&` inside.
+- A macro in capitals that stands first in the declaration, like `Q_INVOKABLE`, may be missing. One that only the definition has, like `LIB_INLINE`, is a no, because it may be more than `inline`.
 
 ## Objects that look like declarations
 
@@ -143,7 +155,7 @@ It also goes the other way: a file says `#pragma pack(push, 1)`, then `#include 
 - Nothing is said when the header has such lines itself and its code gets the same state with them, or when both sides have the same state and only the `#if` lines around it differ.
 - A compiler starts with a `.c` or `.cpp` file, so nothing holds at its start.
 - Nobody knows which `#include` of a header with a guard comes first. The tool takes all of them as if each could be.
-- One case has no rule. `a.c` and `b.c` both have `#include "types.h"`, only `a.c` has `#pragma pack(push, 1)` in front of it, and a function goes from `a.c` to `b.c`. It sees another layout of the classes in `types.h` then, and the answer is a yes without a word about it. A rule was written and tried. In 16,152 commits that add a file, 11 have such a pair of files with a class or a function in the header that the pragma is about, and the rule had nothing to say in any of them, so it was taken out again.
+- One case has no rule. `a.c` and `b.c` both have `#include "types.h"`, only `a.c` has `#pragma pack(push, 1)` in front of it, and a function goes from `a.c` to `b.c`. It sees another layout of the classes in `types.h` then, and the answer is a yes without a word about it. A rule for it had nothing to say in 16,152 commits, so it was taken out again.
 - In a partial clone nobody looks.
 
 ## Other pragmas with a state
@@ -154,7 +166,7 @@ The same is done for `GCC visibility`, `GCC optimize` and `GCC target` with `pus
 
 `init_seg` of Visual C++ says when the objects after it are made. It counts for variables outside of classes that run code at the start of the program, like `Log log;` or `Log log = make();`, and not for `int n = 1;`. The tool does not know the types, so a plain `struct` without a value counts as well. `execution_character_set` counts for code with a string or a character in it that is not ASCII, or that has a `\u`. `L"..."` and `u8"..."` do not depend on it.
 
-`bitfield_order`, `ms_struct` and `vtordisp` are not followed. In 607 projects one has a `ms_struct`, one a `vtordisp`, and none the first.
+`bitfield_order`, `ms_struct` and `vtordisp` are not followed, because hardly anybody uses them.
 
 Some lines say something about one function:
 

@@ -209,11 +209,97 @@ Ids bareType(const Piece& p) {
     return out;
 }
 
-// What a function is, apart from linkage words, extras and the body.
-Key functionKey(const Piece& p, const std::string& path) {
+// How deep in < > the next token stands. A > in brackets is an operator.
+void countAngles(const std::string& s, int& depth, int& brackets) {
+    if (s == "(" || s == "[" || s == "{") ++brackets;
+    else if (s == ")" || s == "]" || s == "}") --brackets;
+    else if (brackets > 0) return;
+    else if (s == "<") ++depth;
+    else if (s == ">") --depth;
+    else if (s == ">>") depth -= 2;
+}
+
+// The end of  <...>  that starts here.
+size_t anglesEnd(const Ids& ids, size_t i) {
+    for (int depth = 0, brackets = 0; i < ids.size(); ++i) {
+        countAngles(textOf(ids[i]), depth, brackets);
+        if (depth <= 0) return i + 1;
+    }
+    return ids.size();
+}
+
+// template <class T, int N = 3>   as a definition outside of the class writes it, and the arguments  T, N
+struct TemplateLine {
+    Ids text, arguments;
+};
+
+TemplateLine templateLine(const Ids& ids) {
+    TemplateLine line;
+    const int comma = intern(",");
+    int depth = 0, brackets = 0, name = -1;
+    bool pack = false, skips = false;
+    size_t i = 0;
+    for (; i < ids.size(); ++i) {
+        const std::string& s = textOf(ids[i]);
+        const int before = depth;
+        countAngles(s, depth, brackets);
+        const bool ends = before > 0 && depth <= 0, here = depth == 1 && brackets == 0;
+        if (ends || (here && s == ",")) {
+            if (name != -1) {
+                if (!line.arguments.empty()) line.arguments.push_back(comma);
+                line.arguments.push_back(name);
+                if (pack) line.arguments.push_back(intern("..."));
+            }
+            name = -1;
+            pack = skips = false;
+        } else if (here && s == "=") {
+            skips = true;
+        } else if (here && !skips) {
+            if (isWord(s)) name = ids[i];
+            else if (s == "...") pack = true;
+        }
+        if (!skips) line.text.push_back(s == "class" ? intern("typename") : ids[i]);
+        if (ends) break;
+    }
+    for (++i; i < ids.size(); ++i) line.text.push_back(ids[i]);  // requires ...
+    return line;
+}
+
+// template <class T> template <class U>   is two lines
+std::vector<Ids> templateLines(const Ids& ids) {
+    std::vector<Ids> lines;
+    for (size_t i = 0; i < ids.size();) {
+        if (textOf(ids[i]) == "template" && i + 1 < ids.size() && textOf(ids[i + 1]) == "<") {
+            const size_t end = anglesEnd(ids, i + 1);
+            lines.emplace_back(ids.begin() + static_cast<std::ptrdiff_t>(i), ids.begin() + static_cast<std::ptrdiff_t>(end));
+            i = end;
+        } else if (lines.empty()) {
+            return {};
+        } else {
+            lines.back().push_back(ids[i++]);
+        }
+    }
+    return lines;
+}
+
+// A::B<T>::C   is  A, B<T>, C
+std::vector<Ids> pathParts(const Ids& ids) {
+    std::vector<Ids> parts(1);
+    for (size_t i = 0; i < ids.size();) {
+        const std::string& s = textOf(ids[i]);
+        const size_t end = s == "<" ? anglesEnd(ids, i) : i + 1;
+        if (s == "::") parts.emplace_back();
+        else parts.back().insert(parts.back().end(), ids.begin() + static_cast<std::ptrdiff_t>(i), ids.begin() + static_cast<std::ptrdiff_t>(end));
+        i = end;
+    }
+    return parts;
+}
+
+// What a function is, apart from linkage words, extras and the body. The second piece is the one whose head counts.
+Key functionKey(const Piece& p, const Piece& spelled, const std::string& path) {
     Key key = path + "\n";
-    append(key, p.head.templ);
-    append(key, bareType(p));
+    append(key, spelled.head.templ);
+    append(key, bareType(spelled));
     append(key, p.head.name);
     for (const Ids& param : p.head.params) append(key, param);
     key += "|";
@@ -342,6 +428,7 @@ public:
         collect(after_, new_);
         out_.pieces = static_cast<int>(old_.refs.size());
 
+        findDeclared();
         findHomes();
         matchExact();
         matchLanguages();
@@ -523,7 +610,7 @@ private:
             }
         for (const Side* side : {&old_, &new_})
             for (const Ref& r : side->refs) {
-                if (!isFunction(*r.piece) || !r.piece->spaces().empty()) continue;
+                if (!isFunction(*r.piece) || !r.piece->spaces().empty() || declared_.count(r.piece)) continue;
                 const std::string path = fullPath(*r.piece);
                 for (const std::string& space : opened_.at(r.file)) {
                     const std::string longer = path.empty() ? space : space + "::" + path;
@@ -531,6 +618,169 @@ private:
                 }
             }
     }
+
+    // template <class T> typename A<T>::Row A<T>::f() { }   and   Base::State B::f() { }   are written   Row f();   and   State f();   in the class.
+    // A compiler has compared the two, so the definition counts like its declaration.
+    void findDeclared() {
+        for (const Side* side : {&old_, &new_}) {
+            std::unordered_map<std::string, std::vector<const Piece*>> classes, declared;
+            std::vector<const Ref*> outside;
+            for (const Ref& r : side->refs) {
+                const Piece& p = *r.piece;
+                if (p.kind == Kind::Class) classes[fullPath(p) + (fullPath(p).empty() ? "" : "::") + p.name].push_back(&p);
+                else if (p.kind == Kind::Declaration && p.head.ok && p.inClass() && p.head.qualifier.empty() && !p.head.extras.count(intern("friend"))) declared[fullPath(p) + "\n" + join(p.head.name)].push_back(&p);
+                else if (p.kind == Kind::Function && p.head.ok && !p.head.qualifier.empty()) outside.push_back(&r);
+            }
+            if (declared.empty()) continue;
+            for (const Ref* r : outside) {
+                std::vector<std::string> starts = {r->piece->spaces()};
+                if (starts[0].empty())
+                    for (const std::string& space : openedBy(*r->file)) starts.push_back(space);
+                for (const std::string& start : starts)
+                    if (const Piece* d = declaredAs(*r->piece, start, classes, declared)) {
+                        declared_[r->piece] = d;
+                        homes_[r->piece] = fullPath(*d);
+                        break;
+                    }
+            }
+        }
+        // When only the declaration on this side has the macro, the definition fits the other side better as it is.
+        for (const bool isNew : {false, true}) {
+            std::unordered_set<Key> theirs;
+            for (const Ref& r : (isNew ? old_ : new_).refs)
+                if (r.piece->kind == Kind::Function && r.piece->head.ok) theirs.insert(functionKey(*r.piece));
+            for (const Ref& r : (isNew ? new_ : old_).refs) {
+                const auto it = declared_.find(r.piece);
+                if (it != declared_.end() && it->second->head.type.size() > r.piece->head.type.size() && !theirs.count(functionKey(*r.piece))) declared_.erase(it);
+            }
+        }
+    }
+
+    using ByPath = std::unordered_map<std::string, std::vector<const Piece*>>;
+
+    // The template line in front of a class.
+    static TemplateLine classLine(const Piece& c) {
+        if (c.ids.empty() || textOf(c.ids[0]) != "template") return {};
+        const auto from = c.ids.begin() + static_cast<std::ptrdiff_t>(anglesEnd(c.ids, 1));
+        return templateLine(Ids(c.ids.begin(), std::find_if(from, c.ids.end(), [](int id) { return textOf(id) == "class" || textOf(id) == "struct"; })));
+    }
+
+    static const Piece* declaredAs(const Piece& p, std::string path, const ByPath& classes, const ByPath& declared) {
+        std::vector<Ids> lines = templateLines(p.head.templ);
+        size_t used = 0;
+        const Piece* inner = nullptr;
+        std::string names = "::" + path + "::";  // without <T>
+        for (const Ids& part : pathParts(p.head.qualifier)) {
+            if (part.empty()) return nullptr;
+            const std::string outer = path + (path.empty() ? "" : "::");
+            const auto look = [&](const std::string& name) {
+                const auto known = classes.find(outer + name);
+                return known == classes.end() ? nullptr : known->second.front();
+            };
+            names += textOf(part[0]) + "::";
+            inner = look(join(part));  // struct A, or a struct A<T*> of its own
+            path = outer + join(part);
+            const bool open = !inner && part.size() > 1;
+            if (open) {
+                inner = look(textOf(part[0]));
+                path = outer + textOf(part[0]);
+                if (!inner) return nullptr;
+            }
+            if (part.size() == 1 || textOf(inner->ids[0]) != "template") continue;
+            const TemplateLine line = classLine(*inner);
+            const auto& all = classes.at(path);  // there can be one for #if and one for #else
+            if (std::any_of(all.begin(), all.end(), [&](const Piece* c) { return classLine(*c).text != line.text; })) return nullptr;
+            if (!open && line.arguments.empty()) continue;  // template <> struct A<int>
+            if (used == lines.size() || line.text != templateLine(lines[used++]).text || (open && line.arguments != Ids(part.begin() + 2, part.end() - 1))) return nullptr;
+        }
+        if (!inner) return nullptr;
+        const auto known = declared.find(path + "\n" + join(p.head.name));
+        if (known == declared.end()) return nullptr;
+        Ids own;
+        for (; used < lines.size(); ++used) {
+            const Ids text = templateLine(lines[used]).text;
+            own.insert(own.end(), text.begin(), text.end());
+        }
+        const Piece* found = nullptr;
+        for (const Piece* d : known->second) {
+            Ids theirs;
+            for (const Ids& line : templateLines(d->head.templ)) {
+                const Ids text = templateLine(line).text;
+                theirs.insert(theirs.end(), text.begin(), text.end());
+            }
+            if (d->head.params != p.head.params || d->head.trail != p.head.trail || theirs != own) continue;
+            if (found && (found->head.type != d->head.type || found->head.templ != d->head.templ)) return nullptr;
+            found = d;
+        }
+        if (!found) return nullptr;
+        const Ids mine = typeInside(p.head.type, *inner, names), theirs = typeInside(found->head.type, *inner, names);
+        // Q_INVOKABLE void f();   and   void A::f() { }
+        size_t macros = 0;
+        while (theirs.size() > mine.size() + macros && isShouting(textOf(theirs[macros]))) ++macros;
+        const bool typed = !mine.empty() || macros == 0 || found->name == inner->name;
+        return typed && std::equal(theirs.begin() + static_cast<std::ptrdiff_t>(macros), theirs.end(), mine.begin(), mine.end()) ? found : nullptr;
+    }
+
+    // A type without the names that only code outside of the class has to write: typename, the class, the ones around it and its bases.
+    static Ids typeInside(const Ids& type, const Piece& c, const std::string& own) {
+        const auto plain = [](const std::vector<Ids>& parts) {
+            std::string all;
+            for (const Ids& part : parts) all += "::" + (part.empty() ? "" : textOf(part[0]));
+            return all + "::";
+        };
+        std::vector<std::string> bases;
+        const auto colon = std::find(c.ids.begin(), c.ids.end(), intern(":"));
+        Ids base;
+        for (auto it = colon; it != c.ids.end();) {
+            const std::string& s = textOf(*it);
+            const auto next = s == "<" ? c.ids.begin() + static_cast<std::ptrdiff_t>(anglesEnd(c.ids, static_cast<size_t>(it - c.ids.begin()))) : it + 1;
+            if (s == "," || s == "{") {
+                bases.push_back(plain(pathParts(base)));
+                base.clear();
+            } else if (it != colon && s != "public" && s != "protected" && s != "private" && s != "virtual") {
+                base.insert(base.end(), it, next);
+            }
+            it = next;
+        }
+        const std::string name = c.name.substr(0, c.name.find('<'));
+        Ids kept;
+        for (size_t i = 0; i < type.size();) {
+            const std::string& s = textOf(type[i]);
+            if (s == "typename") {
+                ++i;
+                continue;
+            }
+            if (!isWord(s)) {
+                kept.push_back(type[i++]);
+                continue;
+            }
+            std::string names = "::";  // all A<T>::B:: from here
+            size_t at = i, last = i;
+            while (at < type.size() && isWord(textOf(type[at]))) {
+                size_t end = at + 1;
+                if (end < type.size() && textOf(type[end]) == "<") end = anglesEnd(type, end);
+                if (end >= type.size() || textOf(type[end]) != "::") break;
+                names += textOf(type[at]) + "::";
+                at = last = end + 1;
+            }
+            const bool known = last > i && (own.find(names) != std::string::npos || std::any_of(bases.begin(), bases.end(), [&](const std::string& b) { return b.find(names) != std::string::npos; }));
+            if (known) i = last;
+            else if (last > i) kept.insert(kept.end(), type.begin() + static_cast<std::ptrdiff_t>(i), type.begin() + static_cast<std::ptrdiff_t>(last)), i = last;
+            if (i >= type.size()) break;
+            kept.push_back(type[i]);
+            // A<T>   is   A   inside of it
+            const bool itself = textOf(type[i]) == name && i + 1 < type.size() && textOf(type[i + 1]) == "<";
+            i = itself ? anglesEnd(type, i + 1) : i + 1;
+        }
+        return kept;
+    }
+
+    const Piece& spelled(const Piece& p) const {
+        const auto it = declared_.find(&p);
+        return it == declared_.end() ? p : *it->second;
+    }
+
+    Key functionKey(const Piece& p) const { return rsmo::functionKey(p, spelled(p), home(p)); }
 
     std::string home(const Piece& p) const {
         const auto it = homes_.find(&p);
@@ -689,7 +939,7 @@ private:
         match(
             [&](const Piece& p) -> Key {
                 if (p.kind != Kind::Function || !p.head.ok) return {};
-                Key key = p.condition + "\n" + functionKey(p, home(p));
+                Key key = p.condition + "\n" + functionKey(p);
                 append(key, p.head.rest);
                 return key;
             },
@@ -888,7 +1138,7 @@ private:
         match(
             [&](const Piece& p) -> Key {
                 if (p.kind != Kind::Function || !p.head.ok) return {};
-                Key key = functionKey(p, home(p));
+                Key key = functionKey(p);
                 append(key, p.head.rest);
                 return key;
             },
@@ -1677,7 +1927,7 @@ private:
         Entities all;
         for (const Ref& ref : side.refs) {
             if (!isFunction(*ref.piece)) continue;
-            Entity& e = all[functionKey(*ref.piece, home(*ref.piece))];
+            Entity& e = all[functionKey(*ref.piece)];
             const Piece& p = *ref.piece;
             auto extra = [&](const std::string& text) { e.extras[intern(text)] = text; };
             e.extras.insert(p.head.extras.begin(), p.head.extras.end());
@@ -1746,7 +1996,7 @@ private:
         auto judge = [&](Ref& ref, const Entities& mine, const Entities& theirs, bool isNew) {
             const Piece& p = *ref.piece;
             if (!isFunction(p)) return;
-            const Key key = functionKey(p, home(p));
+            const Key key = functionKey(p);
             auto other = theirs.find(key);
             if (other == theirs.end()) return;  // stays a leftover
             const Entity& oldE = isNew ? other->second : mine.at(key);
@@ -1809,11 +2059,11 @@ private:
                 std::set<std::string> known;  // defaults, macros and the like that the function had on the other side
                 bool there = false;
                 for (const Piece* q : theirs->second) {
-                    if (!otherNames(p, *q, false) && functionKey(p, home(p)) != functionKey(*q, home(*q))) continue;
+                    if (!otherNames(p, *q, false) && functionKey(p) != functionKey(*q)) continue;
                     for (const auto& [id, text] : q->head.extras) known.insert(text);
                     if (languages(*q).find("\"C\"") != std::string::npos) known.insert("extern \"C\"");
                     if (q->kind != Kind::Function || (isNew && !namesNothingElse(p, *q))) continue;
-                    const Key key = functionKey(*q, home(*q));
+                    const Key key = functionKey(*q);
                     const auto was = before.find(key), now = after.find(key);
                     there = there || (was != before.end() && now != after.end() && was->second.definedLike(now->second));
                 }
@@ -2812,7 +3062,7 @@ private:
                 if (p.kind == Kind::Include || std::none_of(p.ids.begin(), p.ids.end(), isInclude)) return {};
                 Key key = p.condition + "\n" + languages(p) + "\n";
                 if (p.kind == Kind::Function && p.head.ok) {
-                    key += functionKey(p, home(p));
+                    key += functionKey(p);
                     append(key, plain(p, p.head.rest));
                     return key;
                 }
@@ -3012,7 +3262,7 @@ private:
         if (!isFunction(p) || !isFunction(q) || p.head.params.size() != q.head.params.size() || p.head.name != q.head.name) return false;  // most end here
         if (p.access() != q.access() || home(p) != home(q)) return false;
         if (sameKind && (p.kind != Kind::Declaration || q.kind != Kind::Declaration || p.head.extras != q.head.extras || p.head.rest != q.head.rest)) return false;
-        if (p.head.templ != q.head.templ || bareType(p) != bareType(q) || p.head.trail != q.head.trail) return false;
+        if (spelled(p).head.templ != spelled(q).head.templ || bareType(spelled(p)) != bareType(spelled(q)) || p.head.trail != q.head.trail) return false;
         std::vector<int> was, now;
         for (size_t i = 0; i < p.head.params.size(); ++i) {
             const auto [a, x] = splitName(p.head.params[i]);
@@ -3153,6 +3403,9 @@ private:
     // Part of a changed function became a function of its own, or a function was put back into its caller.
     // Both sides did change, so this stays a no. The report shows only what is left to read.
     void splitFunctions(const std::vector<std::pair<int, int>>& changed, const std::vector<int>& gone, const std::vector<int>& added) {
+        // This only makes the list shorter to read. With hundreds of long generated functions it took more than five minutes.
+        size_t work = 0;
+        bool stopped = false;
         auto look = [&](bool out) {  // out: from an old function into a new one
             Side& smallSide = out ? new_ : old_;
             PartIndex index;
@@ -3166,7 +3419,8 @@ private:
                 const Ids& other = out ? b.piece->ids : a.piece->ids;
                 const std::vector<int> smalls = index.candidates(big);
                 if (smalls.empty()) continue;
-                size_t cost = runTokens(differences(big, other));
+                if (stopped) break;
+                size_t cost = runTokens(differences(big, other, &work));
                 std::vector<std::pair<size_t, size_t>> cuts;
                 std::vector<Finding> parts;
                 std::vector<size_t> origin;
@@ -3175,13 +3429,17 @@ private:
                     if (g.partner != -1 && g.partner != kPart) continue;
                     const auto [body, start] = bodyOf(*g.piece);
                     if (body.empty() || body.size() > big.size() * 2) continue;
-                    const Part part = findPart(big, body);
+                    if (work > repository_.patience) {
+                        stopped = true;
+                        break;
+                    }
+                    const Part part = findPart(big, body, &work);
                     if (!part.found) continue;
                     if (std::any_of(cuts.begin(), cuts.end(), [&](const auto& c) { return part.from < c.second && c.first < part.to; })) continue;
                     // the code must really be missing on the other side
                     std::vector<std::pair<size_t, size_t>> tryCuts = cuts;
                     tryCuts.push_back({part.from, part.to});
-                    const size_t left = runTokens(differences(without(big, tryCuts, origin), other));
+                    const size_t left = runTokens(differences(without(big, tryCuts, origin), other, &work));
                     if (left + (part.to - part.from) / 8 > cost) continue;
                     cost = left;
                     cuts = std::move(tryCuts);
@@ -3221,6 +3479,7 @@ private:
         };
         look(true);
         look(false);
+        if (stopped) out_.notes.push_back({"the change has many long functions, so the tool did not look for all new ones inside of old ones", {}, {}, {}});
 
         // The declaration of such a function has nothing to add.
         for (const bool isNew : {true, false}) {
@@ -3496,6 +3755,7 @@ private:
     std::pair<size_t, size_t> words_;  // the differences that compareEntities found: from, to
     std::map<const SourceFile*, std::vector<std::string>> opened_;
     std::unordered_map<const Piece*, std::string> homes_;
+    std::unordered_map<const Piece*, const Piece*> declared_;  // a definition outside of its class -> its declaration, see findDeclared
     std::map<std::pair<std::string, std::string>, SpaceChange> namespaceChanges_;
     std::optional<bool> onlyC_;
     World world_;

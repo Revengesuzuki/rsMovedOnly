@@ -991,10 +991,18 @@ private:
         return true;
     }
 
+    // Whether the line before or the next one starts with the same word, or this line stands in a row of another one.
+    bool inRow(const std::string& word) const {
+        if (!isWord(word) || oneOf(word, {"__attribute__", "__attribute", "__declspec", "alignas", "_Alignas", "_Pragma", "__pragma"})) return false;
+        return listed_ == word || at(i_) == word || (!listed_.empty() && (at(i_) == listed_ || i_ >= t_.size() || isDirective(at(i_))));
+    }
+
     bool macroLineEnds(const std::string& last) const {
         const std::string& first = current_[0].text();
         const bool one = current_.size() == 4 && registers(first) && isWord(current_[2].text()) && current_[2].text() != "void";
-        if (!isShouting(first) && !one) return false;
+        // row(a, 1)  row(b, 2)  on lines of their own: a list for a macro, whatever its name looks like
+        const bool list = inRow(first);
+        if (!isShouting(first) && !one && !list) return false;
         const std::string& next = at(i_);
         const bool newLine = i_ >= t_.size() || t_[i_].line > current_.back().line;
         if (current_.size() == 1) return newLine && next != "(" && (standsAlone(first) || framesFile());
@@ -1243,7 +1251,10 @@ private:
             describe(piece);
             const std::string& word = piece.tokens[0].text();
             const auto has = [&](const char* part) { return ("_" + word + "_").find(part) != std::string::npos; };
-            const bool macro = isShouting(word) || (piece.tokens.size() == 4 && registers(word));
+            const bool call = piece.tokens.size() > 2 && last == ")" && piece.tokens[1].text() == "(" && isWord(word);
+            const bool list = call && inRow(word);
+            if (!list || listed_.empty()) listed_ = list ? word : std::string();
+            const bool macro = isShouting(word) || (piece.tokens.size() == 4 && registers(word)) || list;
             const bool frame = open_.empty() && std::any_of(kFrames.begin(), kFrames.end(), has);
             const bool ended = macro && frame && piece.tokens.size() == 2 && last == ";";  // X_BEGIN_DECLARATIONS;
             if (macro && (ended || (last != ";" && last != "}")) && piece.kind != Kind::Define) {
@@ -1720,6 +1731,7 @@ private:
     std::set<size_t> checks_;  // #if and #else lines whose other branch only has an #error
     std::vector<Open> open_;
     std::vector<Condition> conditions_;
+    std::string listed_;  // the macro of the line before, when this may be the next one of its list
     std::vector<char> brackets_;
     std::vector<Token> current_;
     std::string condition_;

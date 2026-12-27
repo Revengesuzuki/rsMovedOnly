@@ -89,6 +89,89 @@ TEST(inline_method_goes_to_the_source_file) {
     EXPECT(mentions(other.differences, "gained 'argument 1 defaults to 4'"));
 }
 
+TEST(method_leaves_a_class_template) {
+    const auto list = [](const std::string& f, const std::string& rows, const std::string& add) {
+        return "#pragma once\nnamespace n {\ntemplate <class T, int N = 3>\nclass List : public Base<T> {\npublic:\n  typedef T* Row;\n  void f(T a)" + f + "\n  Row rows() const" + rows + "\n  template <class U> List& add(U u)" + add + "\n  T* p;\n};\n}\n";
+    };
+    const std::string f = " { p[N] = a; }", rows = " { return p; }", add = " { p += u; return *this; }";
+    const auto to = [&](const std::string& code) { return check({{"a.h", list(f, rows, add)}}, {{"a.h", list(";", ";", ";") + code}}); };
+    const std::string t = "template <typename T, int N>\n", all = t + "void n::List<T, N>::f(T a)" + f + "\n" + t + "typename n::List<T, N>::Row n::List<T, N>::rows() const" + rows + "\n" + t + "template <class U> n::List<T, N>& n::List<T, N>::add(U u)" + add + "\n";
+    const Report r = to(all);
+    EXPECT(yes(r));
+    EXPECT(mentions(r.adjusted, "fits its new place"));
+    EXPECT(yes(check({{"a.h", list(";", ";", ";") + all}}, {{"a.h", list(f, rows, add)}})));
+    const auto spoiled = [&](const std::string& a, const std::string& b) {
+        std::string code = all;
+        const size_t at = code.find(a);
+        return to(at == std::string::npos ? all : code.replace(at, a.size(), b));
+    };
+    EXPECT(no(spoiled("p[N] = a", "p[N] = b")));
+    EXPECT(no(spoiled("int N>", "long N>")));                 // no compiler takes it
+    EXPECT(no(spoiled("typename T, int N>", "typename T, int M>")));
+    EXPECT(no(spoiled("List<T, N>::f", "List<N, T>::f")));
+    EXPECT(no(spoiled("List<T, N>::f", "List<T, 3>::f")));    // only for one of the lists
+    EXPECT(no(spoiled("<T, N>::Row n", "<T, N>::Raw n")));
+    EXPECT(no(spoiled("typename n::List", "typename n::Lost")));
+    EXPECT(no(spoiled("class U", "class V")));
+    EXPECT(no(spoiled("rows() const", "rows()")));
+}
+
+TEST(method_leaves_a_partial_specialization) {
+    const std::string c = "template <class T> struct A { void f(); };\n", body = " { return 1; }";
+    const auto part = [&](const std::string& f) { return c + "template <class T> struct A<T*> {\n  int f()" + f + "\n};\n"; };
+    EXPECT(yes(check({{"a.h", part(body)}}, {{"a.h", part(";") + "template <class T> int A<T*>::f()" + body}})));
+    EXPECT(no(check({{"a.h", part(body)}}, {{"a.h", part(";") + "template <class T> int A<T>::f()" + body}})));
+    // the body for one type is another function
+    const auto whole = [&](const std::string& f) { return "template <class T> struct A {\n  int f()" + f + "\n};\n"; };
+    EXPECT(yes(check({{"a.h", whole(body)}}, {{"a.h", whole(";") + "template <class T> int A<T>::f()" + body}})));
+    EXPECT(no(check({{"a.h", whole(body)}}, {{"a.h", whole(";") + "template <> int A<int>::f()" + body}})));
+}
+
+TEST(template_lines_of_classes) {
+    const std::string body = " { return 1; }";
+    const auto side = [](const std::string& line, const std::string& f) { return line + " struct A {\n  struct In {\n    int f()" + f + "\n  };\n};\n"; };
+    const auto to = [&](const std::string& line, const std::string& code) { return check({{"a.h", side(line, body)}}, {{"a.h", side(line, ";") + code + body}}); };
+    EXPECT(yes(to("template <typename... Ts>", "template <class... Ts> int A<Ts...>::In::f()")));
+    EXPECT(no(to("template <typename... Ts>", "template <class... Ts> int A<Ts>::In::f()")));
+    EXPECT(yes(to("template <class T> requires Big<T>", "template <class T> requires Big<T> int A<T>::In::f()")));
+    EXPECT(no(to("template <class T> requires Big<T>", "template <class T> int A<T>::In::f()")));
+    EXPECT(no(to("template <class T, class = void>", "template <class T, class V> int A<T, V>::In::f()")));  // V has no name in the class
+    EXPECT(yes(to("template <class T, template <class> class C = List, int N = (3 > 2)>", "template <class T, template <class> class C, int N> int A<T, C, N>::In::f()")));
+    // one class for #if and one for #else, and T is the first in one of them
+    const std::string two = "#ifdef X\ntemplate <class T, class U> struct B {\n  int f();\n};\n#else\ntemplate <class U, class T> struct B {\n  int f();\n};\n#endif\n";
+    EXPECT(no(check({{"b.h", two + "template <class T, class U> int B<T, U>::f() { return sizeof(T); }\n"}}, {{"b.h", two + "template <class U, class T> int B<U, T>::f() { return sizeof(T); }\n"}})));
+}
+
+TEST(a_macro_that_only_the_class_has) {
+    const auto side = [](const std::string& get, const std::string& make) { return "class C {\npublic:\n  Q_INVOKABLE int get()" + get + "\n  EXPORT C()" + make + "\n  int n;\n};\n"; };
+    const std::string get = " { return n; }", make = " { n = 1; }", before = side(get, make), after = side(";", ";");
+    EXPECT(yes(check({{"c.cpp", before}}, {{"c.cpp", after + "int C::get()" + get + "\nC::C()" + make + "\n"}})));
+    EXPECT(no(check({{"c.cpp", before}}, {{"c.cpp", after + "long C::get()" + get + "\nC::C()" + make + "\n"}})));
+    EXPECT(no(check({{"c.cpp", before}}, {{"c.cpp", after + "OTHER int C::get()" + get + "\nC::C()" + make + "\n"}})));
+    EXPECT(no(check({{"c.cpp", before}}, {{"c.cpp", side(";", ";").replace(18, 11, "INVOKABLE_Q") + "int C::get()" + get + "\nC::C()" + make + "\n"}})));
+    // it goes back, and the macro is gone
+    const Report back = check({{"c.cpp", "class C {\n  API int f();\n};\nint C::f() { return 1; }\n"}}, {{"c.cpp", "class C {\n  int f() { return 1; }\n};\n"}});
+    EXPECT(no(back));
+    EXPECT(mentions(back.adjusted, "head of function C::f fits its new place"));
+}
+
+TEST(type_of_a_method_comes_from_a_base) {
+    const auto side = [](const std::string& bases, const std::string& get) { return "#pragma once\n#include \"base.h\"\nclass C : " + bases + " {\npublic:\n  State get()" + get + "\n  State s;\n};\n"; };
+    const std::string body = " { return s; }", old = "public n::Base, private Other<int>";
+    const auto to = [&](const std::string& type) { return check({{"c.h", side(old, body)}}, {{"c.h", side(old, ";")}, {"c.cpp", "#include \"c.h\"\n" + type + " C::get()" + body}}); };
+    EXPECT(yes(to("n::Base::State")));
+    EXPECT(yes(to("Base::State")));
+    EXPECT(yes(to("Other<int>::State")));
+    EXPECT(yes(to("C::State")));
+    EXPECT(no(to("Bass::State")));
+    EXPECT(yes(to("n::State")));  // what n::Base sees
+    EXPECT(no(to("Base::Stat")));
+    EXPECT(no(to("Base::State*")));
+    // two functions with one name and one type inside
+    const std::string two = "struct B {\n  template <class U> typename U::X g(U u);\n  template <class U> typename V<U>::X g(U u);\n};\n";
+    EXPECT(no(check({{"b.h", two + "template <class U> typename U::X B::g(U u) { return 1; }\n"}}, {{"b.h", two + "template <class U> typename V<U>::X B::g(U u) { return 1; }\n"}})));
+}
+
 TEST(inline_method_leaves_and_changes_its_access) {
     const Report r = check({{"a.h", "class A {\npublic:\n  int f() { return 1; }\n};"}}, {{"a.h", "class A {\nprivate:\n  int f();\n};"}, {"a.cpp", "#include \"a.h\"\nint A::f() { return 1; }"}});
     EXPECT(no(r));
@@ -162,6 +245,30 @@ TEST(preprocessor_lines) {
     EXPECT(no(check({{"a.h", "#pragma once\nint f();"}}, {{"a.h", "int f();"}})));
 }
 
+TEST(rows_of_a_macro_with_a_small_name) {
+    // a file that is included several times, each time with another #define of row
+    const auto rows = [](std::initializer_list<const char*> all) {
+        std::string text;
+        for (const char* x : all) text += std::string("row(") + x + ")\n";
+        return text;
+    };
+    const std::string f = "int f() { return 1; }\n", end = "#undef row\n";
+    const Files uses = {{"use.c", "#define row(a, b) int a = b;\n#define text(a, b) char a[] = b;\n#include \"list.h\"\n"}}, table = {{"use.c", "#define row(a, b) {#a, b},\n"}};
+    const auto split = [&](const Files& around) { return check({{"list.h", rows({"a, 1", "b, 1.e-3", "c, x->y", "d, \"s\""}) + end}}, {{"list.h", rows({"a, 1", "b, 1.e-3"}) + "#include \"more.h\"\n" + end}, {"more.h", rows({"c, x->y", "d, \"s\""})}}, false, around); };
+    EXPECT(yes(split(uses)));
+    EXPECT(split(uses).moved == 2);
+    EXPECT(no(split(table)));  // the order can mean something
+    const std::string all = rows({"a, 1", "b, 2", "c, 3"});
+    for (const std::string& other : {rows({"b, 2", "a, 1", "c, 3"}), rows({"a, 1", "c, 3"}), rows({"a, 1", "b, 2", "b, 2", "c, 3"}), rows({"a, 1", "b, 3", "c, 3"})})
+        for (const Files& around : {Files(), table}) EXPECT(no(check({{"list.h", all}}, {{"list.h", other}}, false, around)));
+    // another macro between them
+    const std::string text = "text(x, \"s\")\n", mixed = rows({"a, 1", "b, 2"}) + text + rows({"c, 3", "d, 4"});
+    EXPECT(yes(check({{"list.h", mixed}}, {{"list.h", rows({"a, 1", "b, 2"}) + text}, {"more.h", rows({"c, 3", "d, 4"})}}, false, uses)));
+    // two that belong to a function
+    const std::string two = "needs(a)\nneeds(b)\n";
+    EXPECT(no(check({{"a.c", two + f + "int g() { return 2; }\n"}}, {{"a.c", two + "int g() { return 2; }\n"}, {"b.c", f}})));
+}
+
 TEST(macro_line_keeps_its_neighbour) {
     EXPECT(no(check({{"a.cpp", "SECTION(fast)\nint a;\nint b;"}}, {{"a.cpp", "int a;\nSECTION(fast)\nint b;"}})));
     EXPECT(yes(check({{"a.cpp", "SECTION(fast)\nint a;\nint b;"}}, {{"a.cpp", "int b;\nSECTION(fast)\nint a;"}})));
@@ -203,6 +310,24 @@ TEST(function_goes_back_into_its_caller) {
     const Report r = check({{"a.cpp", std::string(kPart) + kRest}}, {{"a.cpp", kWhole}});
     EXPECT(no(r));
     EXPECT(mentions(r.differences, "function add_all is gone, its body is now lines 3-6 of function f, nothing changed"));
+}
+
+TEST(the_search_for_parts_ends) {
+    std::string body;
+    for (int i = 0; i < 30; ++i) body += "  add(" + std::to_string(i % 7) + ", x" + std::to_string(i) + ");\n";
+    std::string other;
+    for (int i = 0; i < 40; ++i) other += "  if (y" + std::to_string(i) + ") stop(" + std::to_string(i) + ");\n";
+    const std::string f = "void f() {\n" + other + body + "}\n", g = "void g() {\n" + body + "  done();\n}\n", rest = "void f() {\n" + other + "  g();\n}\n";
+    const std::vector<rsmo::SourceFile> before = {rsmo::readSource("a.cpp", f)}, after = {rsmo::readSource("a.cpp", g + rest)};
+    rsmo::Repository repository;
+    const Report found = rsmo::compare(before, after, repository);
+    EXPECT(no(found));
+    EXPECT(mentions(found.differences, "function g is new, its body is lines"));
+    EXPECT(found.notes.empty());
+    repository.patience = 0;
+    const Report stopped = rsmo::compare(before, after, repository);
+    EXPECT(no(stopped));
+    EXPECT(mentions(stopped.notes, "the tool did not look for all new ones inside of old ones"));
 }
 
 TEST(an_unrelated_new_function_is_no_part) {

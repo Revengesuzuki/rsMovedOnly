@@ -420,6 +420,16 @@ git(add -A)
 git(commit -q -m "a macro line moves")
 expect(0 "^YES .*macro line MAKE\\(a\\) now stands before function after" HEAD~1)
 
+# Each comment was looked through together with all that comes after it, which took a minute for this file
+string(REPEAT "// a comment\n" 400000 comments)
+file(WRITE "${WORK}/comments.h" "${comments}int comments;\n")
+git(add -A)
+git(commit -q -m "comments")
+file(APPEND "${WORK}/comments.h" "// one more\n")
+git(add -A)
+git(commit -q -m "one more comment")
+expect(0 "^YES .*Comments differ in 1 place" HEAD~1)
+
 # a header that did not change, and only the #include that leads to it goes to another file
 file(WRITE "${WORK}/types.h" "#pragma once\n#include \"deep.h\"\n")
 file(WRITE "${WORK}/deep.h" "#pragma once\nstruct T { char a; int b; };\n")
@@ -444,6 +454,21 @@ file(WRITE "${WORK}/plain.c" "#include \"deep.h\"\nint plain;\n")
 git(add -A)
 git(commit -q -m "the include goes to another file")
 expect(1 "deep.h did not change, but it stands under no #pragma pack, was under #pragma pack 1 from packed.c" HEAD~1)
+
+# a method leaves its class template
+git(checkout -q packed)
+file(WRITE "${WORK}/list.h" "#pragma once\ntemplate <class T, int N = 3> struct List {\n    typedef T* Row;\n    Row row() { return a + N; }\n    T a[N];\n};\n")
+git(add -A)
+git(commit -q -m "a list")
+file(WRITE "${WORK}/list.h" "#pragma once\ntemplate <class T, int N = 3> struct List {\n    typedef T* Row;\n    Row row();\n    T a[N];\n};\n#include \"list.tpp\"\n")
+file(WRITE "${WORK}/list.tpp" "template <typename T, int N>\ntypename List<T, N>::Row List<T, N>::row() { return a + N; }\n")
+git(add -A)
+git(commit -q -m "a method leaves its class")
+expect(0 "^YES .*head of function List<T, N>::row fits its new place" HEAD~1)
+file(WRITE "${WORK}/list.tpp" "template <typename N, int T>\ntypename List<N, T>::Row List<N, T>::row() { return a + N; }\n")
+git(add -A)
+git(commit -q --amend -m "a method leaves its class")
+expect(1 "^NO .*row" HEAD~1)
 
 # lib/upd.h is not there, and all other headers of lib/ that somebody includes are. far/ has no other header here
 git(checkout -q packed)

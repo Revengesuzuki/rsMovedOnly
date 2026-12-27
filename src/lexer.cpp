@@ -106,7 +106,8 @@ private:
 
     // Some compilers end a line at a carriage return alone, others do not. What stands behind it is code or a comment then.
     bool hidesLine(size_t from, size_t to) {
-        for (size_t i = buf_.find('\r', from); i < to; i = buf_.find('\r', i + 1)) {
+        const std::string_view here = std::string_view(buf_).substr(0, to);  // without it, each comment of a big file looks through all that comes after it
+        for (size_t i = here.find('\r', from); i < to; i = here.find('\r', i + 1)) {
             const size_t next = buf_.find_first_not_of(" \t\r\f\v", i);
             if (next >= to || buf_[next] == '\n') continue;
             fail(i, "a carriage return inside a line");

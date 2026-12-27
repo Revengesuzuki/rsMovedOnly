@@ -14,6 +14,7 @@ namespace rsmo {
 namespace {
 
 constexpr size_t kLargest = 25'000'000;  // cells in the alignment table
+constexpr size_t kToken = 100;           // cells that take as long as one token in a table of grams
 constexpr size_t kGram = 5;              // tokens in a row that count as the same code
 constexpr size_t kSmallestPart = 12;     // shorter bodies fit everywhere
 
@@ -64,7 +65,7 @@ std::vector<std::pair<size_t, size_t>> anchors(const Ids& a, const Ids& b) {
 
 }  // namespace
 
-std::vector<Run> differences(const Ids& a, const Ids& b) {
+std::vector<Run> differences(const Ids& a, const Ids& b, size_t* work) {
     size_t head = 0;
     while (head < a.size() && head < b.size() && a[head] == b[head]) ++head;
     size_t tail = 0;
@@ -74,10 +75,11 @@ std::vector<Run> differences(const Ids& a, const Ids& b) {
     std::vector<Run> runs;
     if (n == 0 && m == 0) return runs;
     if (n > 0 && m > 0 && n * m > kLargest) {
+        if (work) *work += (n + m) * kToken;
         const Ids x = range(a, head, head + n), y = range(b, head, head + m);
         size_t i = 0, j = 0;
         const auto add = [&](size_t toA, size_t toB) {
-            for (const Run& r : differences(range(x, i, toA), range(y, j, toB))) runs.push_back({head + i + r.a0, head + i + r.a1, head + j + r.b0, head + j + r.b1});
+            for (const Run& r : differences(range(x, i, toA), range(y, j, toB), work)) runs.push_back({head + i + r.a0, head + i + r.a1, head + j + r.b0, head + j + r.b1});
         };
         const auto row = anchors(x, y);
         for (const auto& [atA, atB] : row) {
@@ -93,8 +95,12 @@ std::vector<Run> differences(const Ids& a, const Ids& b) {
         runs.push_back({head, head + n, head, head + m});
         return runs;
     }
-    std::vector<int> table((n + 1) * (m + 1), 0);
+    if (work) *work += n * m;
+    static thread_local std::vector<int> table;  // kept, because a big one takes as long to get from the system as to fill
+    if (table.size() < (n + 1) * (m + 1)) table.resize((n + 1) * (m + 1));
     auto cell = [&](size_t i, size_t j) -> int& { return table[i * (m + 1) + j]; };
+    for (size_t i = 0; i <= n; ++i) cell(i, m) = 0;
+    for (size_t j = 0; j <= m; ++j) cell(n, j) = 0;
     for (size_t i = n; i-- > 0;)
         for (size_t j = m; j-- > 0;)
             cell(i, j) = a[head + i] == b[head + j] ? cell(i + 1, j + 1) + 1 : std::max(cell(i + 1, j), cell(i, j + 1));
@@ -163,8 +169,9 @@ std::vector<int> PartIndex::candidates(const Ids& big) const {
     return found;
 }
 
-Part findPart(const Ids& big, const Ids& small) {
+Part findPart(const Ids& big, const Ids& small, size_t* work) {
     Part part;
+    if (work) *work += (big.size() + small.size()) * kToken;
     if (small.size() < kSmallestPart || big.size() < kGram) return part;
 
     std::unordered_map<std::uint64_t, int> grams;
@@ -188,7 +195,7 @@ Part findPart(const Ids& big, const Ids& small) {
     size_t to = std::min(big.size(), hits[best + bestCount - 1] + kGram + slack);
 
     // Cut the slack back. A few equal tokens far away from the rest are chance, not a beginning.
-    std::vector<Run> runs = differences(range(big, from, to), small);
+    std::vector<Run> runs = differences(range(big, from, to), small, work);
     const size_t length = to - from;
     struct Block {
         size_t a = 0, b = 0, n = 0;

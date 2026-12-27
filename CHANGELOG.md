@@ -1,5 +1,19 @@
 # Changes
 
+## 0.20.0
+
+Fixed, these were a no:
+
+- A method that leaves the body of a class template, or goes back into it: `template <class T, int N> typename List<T, N>::Row List<T, N>::row()` for `Row row()`.
+- `Base::State C::get()` for `State get()`, when `C` gets `State` from its base.
+- `void C::f()` for `Q_INVOKABLE void f()`, when the declaration keeps the macro.
+- A part of a list like `row(a, 1)`, `row(b, 2)` that goes to another file, when the macro makes whole lines of code. Before, only macros in capitals were read line by line.
+
+Faster:
+
+- Files with many `//` comments. A change in a repository with a header of 7.6 MB took 26 seconds and takes 4 now.
+- Changes with many long generated functions. The report pairs new functions with the old ones they were cut from, and that took more than five minutes for some. It stops earlier now and says so. The answer does not depend on it.
+
 ## 0.19.0
 
 New:
