@@ -16,4 +16,7 @@ struct ProcessResult {
 // Runs a program directly, no shell in between. Its stderr goes to ours.
 ProcessResult runProcess(const std::vector<std::string>& args, const std::string& input = {}, bool quiet = false);
 
+// For all programs that come after it. With UTF-8, git grep can need minutes for one long line of a file that is no text.
+void plainLocale();
+
 }  // namespace rsmo

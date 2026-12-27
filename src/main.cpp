@@ -11,12 +11,14 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "build.h"
 #include "compare.h"
 #include "git.h"
 #include "reach.h"
+#include "run_process.h"
 #include "surroundings.h"
 
 #ifndef RSMOVEDONLY_VERSION
@@ -202,6 +204,12 @@ rsmo::UnchangedFiles unchangedFiles(const std::string& repo, const std::string& 
         for (rsmo::TextFile& f : rsmo::readFiles(repo, commit, paths)) texts[f.path] = std::move(f.text);
         return texts;
     };
+    files.withWords = [=](const std::vector<std::string>& words) {
+        std::vector<std::string> paths;
+        for (const rsmo::TextFile& f : rsmo::filesWithWords(repo, commit, words).value_or(std::vector<rsmo::TextFile>()))
+            if (rsmo::isSourcePath(f.path)) paths.push_back(f.path);
+        return paths;
+    };
     return files;
 }
 
@@ -248,8 +256,10 @@ int run(int argc, char** argv) {
         for (auto* files : {&before, &after})
             for (rsmo::SourceFile& f : *files) f = rsmo::readSource(f.path, f.text, macros);
     rsmo::HeaderPragmas headers(unchangedFiles(repo, change.head), before, after, macros);
-    headers.apply(before);
-    headers.apply(after);
+    rsmo::Repository repository;
+    repository.enteredBefore = headers.apply(before);
+    repository.enteredAfter = headers.apply(after);
+    repository.readUnder = [&](const std::string& path, const std::string& text, rsmo::Entered entered) { return headers.read(path, text, std::move(entered)); };
 
     const std::string range = change.base.substr(0, 12) + " -> " + change.head.substr(0, 12);
     int code = kCannotTell;
@@ -259,7 +269,6 @@ int run(int argc, char** argv) {
         // Listing the whole tree costs a moment in a big repository, so only when an include asks for it.
         std::vector<std::string> tree;
         std::unordered_map<std::string, std::vector<std::string>> named;  // last part in small letters -> paths
-        rsmo::Repository repository;
         repository.files = [&](const std::string& name) {
             if (tree.empty()) tree = rsmo::listFiles(repo, change.head);
             const auto low = [](std::string text) {
@@ -348,6 +357,7 @@ int run(int argc, char** argv) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    rsmo::plainLocale();
     try {
         return run(argc, argv);
     } catch (const std::exception& e) {

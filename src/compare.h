@@ -98,6 +98,9 @@ struct Repository {
     std::function<std::vector<Definition>(const std::vector<std::string>& names)> definitions;
     // A file of the new side.
     std::function<std::string(const std::string& path)> text;
+    // What pragmas ask for at the start of headers that did not change, on both sides, see HeaderPragmas.
+    std::map<std::string, Entered> enteredBefore, enteredAfter;
+    std::function<SourceFile(const std::string& path, const std::string& text, Entered entered)> readUnder;
 };
 
 Report compare(const std::vector<SourceFile>& before, const std::vector<SourceFile>& after, const Repository& repository = {});

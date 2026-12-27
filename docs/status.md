@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 27 December 2026. The version in `CMakeLists.txt` is 0.17.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 to 0.16.0 on 26 December, 0.17.0 on 27 December, all in this private repository. The README has pictures since 27 December, they are in `docs/images/art`.
+Last change to this page: 27 December 2026. The version in `CMakeLists.txt` is 0.18.0. 0.1.0 to 0.5.0 were released on 25 December, 0.6.0 to 0.16.0 on 26 December, 0.17.0 and 0.18.0 on 27 December, all in this private repository. The README has pictures since 27 December, they are in `docs/images/art`.
 
 ## Done
 
@@ -59,14 +59,18 @@ Last change to this page: 27 December 2026. The version in `CMakeLists.txt` is 0
 - Assembler in `.inc` files: `isAssembler` in `src/git.cpp`
 - Headers that are included between two pragma lines: `EnteredPragmas` in `src/reach.cpp` asks the files that include them, `HeaderPragmas` in `src/surroundings.cpp` reads the changed files again with that. `enteredFrom`, `sometimes` and `compareIncluded` in `src/compare.cpp` print it
 - `#include` of a file with a new name, also several times: `findRenamed` and `renamedTo`. Two headers of which one only includes the other: `forwards`. Both in `src/compare.cpp`
+- Headers that did not change and have another state now: `within` in `HeaderPragmas::apply` of `src/surroundings.cpp` finds the headers that only changed files include, `enteredBefore` and `enteredAfter` of `Repository` have what holds at their start, and `compareUnchanged` in `src/compare.cpp` prints it. Macros for pragmas in files that did not change: `learnMacros` in `src/surroundings.cpp`
+- A new `#include` of a source file: `bringsCode`. Equal macro lines in files with new paths: the start of `macroNeighbours`. A header that a build step writes, in a directory with a new name: `directoryMoved`. All in `src/compare.cpp`. `import x;`: `importsModule` in `src/pieces.cpp`
+- Speed: `plainLocale` in `src/process.cpp`, `onlySources` and `treeOf` in `src/git.cpp`, `PartIndex` in `src/align.cpp`
 - GitHub Action: `action.yml`. `test.yml` runs it on a small repository with one clean and one spoiled move
 - Tests: `tests/cases.cpp` for rules, `tests/build.cpp` for build files, `tests/reading.cpp` for the parser, `tests/spoil.cpp` for spoiled moves, `tests/command_line.cmake` for the program itself
 
 ## Next, in this order
 
-1. A header that did not change, in the middle of others that did: `a.c` puts `#include "types.h"` between two pragma lines, and `types.h` includes `more.h`. When `types.h` drops that line and `b.c` gets it, nobody says that the classes in `more.h` are not packed any more. First look how many projects have an include like that.
-2. `PACK_BEGIN`, `#include "types.h"`, `PACK_END` in a file that did not change. The tool looks up macros for pragmas only when a changed file uses them.
-3. A new sample of whole pull requests with 0.17.0, chosen like in round 15 from projects of this month, to see whether the answers of the action are still right and how long they take.
+1. `b.c` is new and includes `types.h` without the pragma lines that `a.c` has around the same `#include`. The code that went to `b.c` sees other classes than before. The tool says nothing, because the files that include `types.h` do not agree. Look how often a note would come in the commits of a round, and whether it says something.
+2. `#include "lib/new.h"` of a header that is not in the repository, when `lib/` is a directory of it. Today that is a note as soon as some other `lib/x.h` is not there either. Count how many of these a build step writes, and how many are a mistake.
+3. `import <x>;`, `export import x;` and files of modules, `.cppm` and `.ixx`. First look how many projects have them.
+4. Another round with new projects, and 100 no answers.
 
 ## How to release
 
@@ -99,6 +103,7 @@ Which commits: the subject has "move only", "moveonly", "pure move" or "code mot
 | 12 | 3,323 | any, only new projects | 3,310 | 1,225, now 1,236 | 2,066, now 2,062 | 32, now 25 | 1 |
 | 14 | 1,627 | any, projects of round 13 | 1,598 | 566, now 573 | 1,019, now 1,012 | 13 | 2 |
 | 16 | 5,934 | any, only new projects | 5,934 | 1,298, now 1,334 | 4,602, now 4,567 | 32 | 0 |
+| 18 | 3,875 | any, projects drawn again | 3,875 | 933, now 935 | 2,920, now 2,918 | 22 | 0 |
 
 The later numbers are after the rules changed. Rounds 1 to 6 were not counted again with later rules. The 273, the 190, the 173, the 175, the 298 and the 564 were checked the second way, no wrong yes. Before 0.7.0 the partial clones could not answer the question about outside includes, so two more commits that needed it were no there. One of them was tried again in a full clone and is a yes.
 
@@ -344,6 +349,39 @@ Round 17, on 27 December 2026, in full clones of 430 projects. GitHub search gav
 - Both versions together took 10,347 seconds of computing, 4,814 and 5,533.
 - No 100 answers were drawn this time. Two other lists were read. One has the 278 reports with nothing but includes or with at most two differences. The other has the 118 no answers where the second script finds the same statements on both sides. The seven false alarms in them are fixed: a header with a new name that the build copies to `lib/` (two), a new `#include` of such a header, a header that a build step writes, `"x_moc.cpp"`, words behind the name in an `#include`, and a check with an `#error` in front of an include guard. What is left stands under another `#if` or `extern "C"`, or has another number, string or macro.
 - One header has `#ifndef NAME_H` without the `#define`. The tool could take it for a guard, but then nobody would see a guard that lost its `#define`, so it stays a condition.
+
+## Pull requests of this month, headers that did not change, and time
+
+Round 18, on 27 December 2026, in full clones. GitHub search gave 1,914 projects as in round 15, 15 to 90 MB, and 430 were drawn at random. The tests from `a_header_that_did_not_change_leaves_the_lines` to `macros_around_an_include_in_a_file_that_did_not_change` in `tests/cases.cpp` each have checks that failed with 0.17.0, apart from the one about long conditions.
+
+**Headers that did not change.** The newest commit of 426 of them, the other four gave no result in five minutes. In 21 all files that include some header have the same state in front of the line, and in 10 the header has a class or a function that the pragma is about. In 8 another header hands the state on, in 6 of these to code that the pragma is about. So 6 of 426 projects have an `#include` like the one that this version looks at.
+
+- With macros like `PACK_BEGIN` it is one more project. 20 of the 426 have such a macro for a followed pragma. That one has `float_control` around 54 headers by a macro.
+- 590 commits of 20 of these projects touch such headers or files that include them. No answer changed, and no report names a header that did not change, not in the 3,875 commits and the 465 pull requests below either. So the rule has tests and no commit that shows it. The first forms said something twice, and both were wrong: about headers that have such lines themselves, or where only the `#if` lines around the state were others.
+- The tests had passed with a form that never said anything in a real repository. The list of files with a pragma in the tests had headers with `#pragma once` in it, and `git grep` does not list them. The tests leave them out now, and `tests/command_line.cmake` has the case with real commits.
+
+**Pull requests.** Chosen like in round 15, from 1,249 projects that changed in December. 296 of them have more than 300 merges with two parents, 283 have a branch whose words fit, and 139 have one whose files fit. 465 in all, with 2,539 commits. They may overlap with those of round 15, because nobody kept the names.
+
+| | Yes | No | Cannot tell |
+|---|---|---|---|
+| Branch, 0.17.0 | 87 | 378 | 0 |
+| Branch, 0.18.0 | 89 | 376 | 0 |
+
+- In 24 branches every commit alone is a yes, and all 24 are a yes.
+- Three merges have another answer than their branch. In two of them somebody changed code while merging. The third one left the work of the branch out.
+- One of the 100 no answers that were drawn is a false alarm. Two files with the same macro line both had a new path, and the tool took one line for the other.
+- The second script found 16 no answers with the same statements on both sides. Two more are false alarms: an `import x;` copied to ten new headers, and `"../src/x.h"` that became `"../lib/x.h"`, a header that configure writes. In another one the new `#include` lines name headers that nobody added. The others have another macro, `#if` or copy.
+- One yes became a no. A test that included `x.h` includes `x.c` now.
+- The second script left lines in 5 of the 87. All are of kinds that [decisions.md](decisions.md) names, and one is a `Makefile.inc`.
+- In 85 of the 89 one word or number of the new code got a letter or a digit more, 510 times. 14 got a yes again. In 11 the word is in the name of a header that is not in the repository then, one stands under `#if 0`, one in an `#if` around nothing but an `#include`, and one in an `#ifndef` around nothing.
+
+**100 no answers.** 3,875 commits of 402 of the 430 projects, picked like the first set of round 16 but at most 12 from one project. None of the 100 is a false alarm. In one, three `#include` lines of a header got an `#if` around them. In another one `#ifndef X` came around a `#define X`. Both are a no by the rules. The second script went over all of them, and that found an `#include` with a backslash and a slash in a row. 0.18.0 says yes to it, and to one more with two equal macro lines. No yes became a no.
+
+**Time.** The 465 pull requests took 388 seconds of computing with 0.17.0 and 233 with 0.18.0, one after the other on the same machine. Half of them take less than 0.34 seconds, 0.57 before.
+
+- One commit did not end within five minutes. The repository has a PDF file, and `git grep` with UTF-8 needs very long for lines with many spaces. In the C locale the same search takes 0.1 seconds, so the tool starts git with that one. It also asks only about source files now.
+- 0.17.0 asked git up to three times for the same list of files or `#include` lines.
+- One file with 18,853 lines like `{"a", "b"},` took 17 seconds to read, because each bracket looked at all tokens before it. A change with thousands of new functions looked at each pair of a new and a changed one. Now one table says which pairs can fit. The slowest commit took 33 seconds and takes 17 now, the one with the list 38 and 4.
 
 ## Whole pull requests
 

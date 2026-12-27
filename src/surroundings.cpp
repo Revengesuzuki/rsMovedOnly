@@ -41,6 +41,20 @@ std::set<std::string> exchanging(const std::vector<SourceFile>& before, const st
     return found;
 }
 
+// The lines of each file that decide what its headers get.
+std::map<std::string, std::vector<std::string>> arrangement(const std::vector<SourceFile>& files) {
+    std::map<std::string, std::vector<std::string>> all;
+    for (const SourceFile& f : files) {
+        std::vector<std::string>& lines = all[f.path];
+        for (const Piece& p : f.pieces) {
+            if (p.kind == Kind::Include || (p.kind == Kind::Directive && p.name.rfind("#pragma ", 0) == 0)) lines.push_back(p.name);
+            lines.insert(lines.end(), p.pragmas.begin(), p.pragmas.end());
+        }
+        if (lines.empty()) all.erase(f.path);
+    }
+    return all;
+}
+
 }  // namespace
 
 HeaderPragmas::HeaderPragmas(UnchangedFiles unchanged, const Files& before, const Files& after, PragmaMacros macros) : unchanged_(std::move(unchanged)), macros_(std::move(macros)) {
@@ -54,16 +68,56 @@ HeaderPragmas::HeaderPragmas(UnchangedFiles unchanged, const Files& before, cons
     moving_ = exchanging(before, after);
     for (std::string& path : unchanged_.withPragmas(names))
         if (!changed_.count(path)) speaking_.insert(std::move(path));
+    rearranged_ = arrangement(before) != arrangement(after);
+    if (!rearranged_ && moving_.empty()) return;
+    learnMacros(before, after);
+    for (const Files* files : {&before, &after})
+        for (const SourceFile& f : *files) either_ = either_ || !f.leaves.empty() || rsmo::wraps(f);
+}
+
+// PACK_BEGIN  #include "types.h"  PACK_END   in a file that did not change. The changed files may not use these macros themselves.
+void HeaderPragmas::learnMacros(const Files& before, const Files& after) {
+    load({speaking_.begin(), speaking_.end()});
+    std::vector<const std::string*> texts;
+    for (const std::string& path : speaking_) texts.push_back(&texts_[path]);
+    for (const Files* files : {&after, &before})
+        for (const SourceFile& f : *files) texts.push_back(&f.text);
+    std::erase_if(texts, [](const std::string* text) { return text->find("_Pragma") == std::string::npos && text->find("__pragma") == std::string::npos; });
+    std::set<std::string> words;
+    for (const std::string* text : texts)
+        for (const Definition& d : definitionsOf({}, *text))
+            if (!d.undefines && !macros_.count(d.name) && maybePragma(d.name)) words.insert(d.name);
+    if (words.empty()) return;
+    PragmaMacros found;
+    for (const std::string* text : texts) readPragmaMacros(*text, words, found);
+    std::vector<std::string> names;
+    for (const auto& [name, pragmas] : found) {
+        std::string lines;
+        for (const std::string& line : pragmas) lines += line + "\n";
+        if (!readSource("x.h", lines).leaves.empty()) names.push_back(name);  // others only switch warnings
+    }
+    if (names.empty()) return;
+    for (const std::string& name : names) macros_[name] = found[name];
+    for (std::string& path : unchanged_.withWords(names))
+        if (!changed_.count(path)) speaking_.insert(std::move(path));
+}
+
+bool HeaderPragmas::wraps(const std::string& path) {
+    const auto [it, fresh] = wraps_.try_emplace(path);
+    if (fresh) it->second = texts_[path].find("include") != std::string::npos && rsmo::wraps(readSource(path, texts_[path], macros_));
+    return it->second;
 }
 
 void HeaderPragmas::load(const std::vector<std::string>& paths) {
+    if (paths_.empty()) paths_ = unchanged_.paths();
+    if (there_.empty()) there_.insert(paths_.begin(), paths_.end());
     std::vector<std::string> missing;
     for (const std::string& path : paths)
-        if (!texts_.count(path) && !changed_.count(path)) missing.push_back(path);
+        if (!texts_.count(path) && !changed_.count(path) && there_.count(path)) missing.push_back(path);  // the graph also has x.h for x.h.in
     if (!missing.empty()) texts_.merge(unchanged_.texts(missing));
 }
 
-void HeaderPragmas::apply(Files& files) {
+std::map<std::string, Entered> HeaderPragmas::apply(Files& files) {
     std::map<std::string, std::string> texts;
     std::set<std::string> open, own, headers, speaking;
     for (const SourceFile& f : files) {
@@ -71,14 +125,14 @@ void HeaderPragmas::apply(Files& files) {
         if (moving_.count(f.path)) headers.insert(f.path);
         texts[f.path] = f.text;
         if (!f.leaves.empty()) open.insert(f.path);
-        if (wraps(f)) speaking.insert(f.path);
+        if (rsmo::wraps(f)) speaking.insert(f.path);
     }
-    if (speaking_.empty() && open.empty() && speaking.empty()) return;
+    if (speaking_.empty() && open.empty() && speaking.empty() && !(rearranged_ && either_)) return {};
     if (unchanged_.partial) {
         OpenPragmas pragmas({own.begin(), own.end()}, std::move(texts), macros_);
         for (SourceFile& f : files)
             if (const LeavingIncludes includes = pragmas.of(f); !includes.empty()) f = readSource(f.path, f.text, macros_, includes);
-        return;
+        return {};
     }
 
     // The #include lines of all files cost the most, so first a look whether any header leaves something.
@@ -87,11 +141,15 @@ void HeaderPragmas::apply(Files& files) {
         if (fresh) it->second = !readSource(path, texts_[path], macros_).leaves.empty();
         return it->second;
     };
-    if (open.empty() && headers.empty()) {
+    if (open.empty()) {
         std::vector<std::string> some;
         std::copy_if(speaking_.begin(), speaking_.end(), std::back_inserter(some), [](const std::string& path) { return !isMainFile(path); });
         load(some);
-        if (std::none_of(some.begin(), some.end(), leaves)) return;
+        if (std::none_of(some.begin(), some.end(), leaves)) {
+            if (headers.empty() && !rearranged_) return {};
+            load({speaking_.begin(), speaking_.end()});
+            if (speaking.empty() && !(rearranged_ && either_) && std::none_of(speaking_.begin(), speaking_.end(), [&](const std::string& path) { return wraps(path); })) return {};
+        }
     }
     if (!lines_) lines_ = unchanged_.lines();
     std::vector<FileLines> changed;
@@ -102,8 +160,27 @@ void HeaderPragmas::apply(Files& files) {
         if (!changed_.count(f.path)) all.push_back(&f);
     const IncludeGraph graph(all);
 
-    // above: who includes a header that code went to or came from. near: what these and the changed files include.
-    const std::vector<char> above = graph.reading(headers, false), below = graph.readBy(own);
+    std::set<std::string> within;  // unchanged headers that nobody but changed files and other headers here includes
+    if (rearranged_) {
+        std::vector<char> ours(graph.size(), 0);
+        for (const std::string& path : own)
+            if (const auto i = graph.find(path)) ours[*i] = 1;
+        const std::vector<char> reached = graph.readBy(own);
+        for (bool more = true; std::exchange(more, false);)
+            for (size_t i = 0; i < graph.size(); ++i) {
+                if (!reached[i] || ours[i] || isMainFile(graph.file(i).path)) continue;
+                const auto& readers = graph.readers(i);
+                if (std::any_of(readers.begin(), readers.end(), [&](const IncludeGraph::Reader& reader) { return !ours[reader.file]; })) continue;
+                ours[i] = 1;
+                within.insert(graph.file(i).path);
+                more = true;
+            }
+    }
+
+    std::set<std::string> asking = headers;
+    asking.insert(within.begin(), within.end());
+    // above: who includes a header that code went to or came from, or that may have another state now. near: what these and the changed files include.
+    const std::vector<char> above = graph.reading(asking, false), below = graph.readBy(own);
     std::set<std::string> start = own;
     for (size_t i = 0; i < graph.size(); ++i)
         if (above[i]) start.insert(graph.file(i).path);
@@ -136,18 +213,19 @@ void HeaderPragmas::apply(Files& files) {
     for (const std::string& path : asked)
         if (const auto i = graph.find(path); i && above[*i]) speaking.insert(path);
 
-    if (paths_.empty()) paths_ = unchanged_.paths();
     std::vector<std::string> paths(own.begin(), own.end());
     std::copy_if(paths_.begin(), paths_.end(), std::back_inserter(paths), [&](const std::string& path) { return !changed_.count(path); });
     OpenPragmas pragmas(paths, texts, macros_);
     for (SourceFile& f : files)
         if (const LeavingIncludes includes = pragmas.of(f); !includes.empty()) f = readSource(f.path, f.text, macros_, includes);
-    if (speaking.empty() || headers.empty()) return;
+    if (asking.empty()) return {};
 
     std::map<std::string, SourceFile> read;
+    std::map<std::string, LeavingIncludes> leaving;
     EnteredPragmas entered(graph, speaking, [&](const std::string& path, const Entered& at) -> const SourceFile& {
         const auto [it, fresh] = read.try_emplace(path);
-        if (fresh || it->second.entered.all != at.all) it->second = readSource(path, texts[path], macros_, pragmas.of(path, includeLines(texts[path])), at);
+        if (fresh) leaving[path] = pragmas.of(path, includeLines(texts[path]));
+        if (fresh || it->second.entered.all != at.all) it->second = readSource(path, texts[path], macros_, leaving[path], at);
         return it->second;
     });
     for (SourceFile& f : files) {
@@ -155,6 +233,18 @@ void HeaderPragmas::apply(Files& files) {
         const Entered at = entered.of(f.path);
         if (!at.all.empty() || !at.some.empty()) f = readSource(f.path, f.text, macros_, pragmas.of(f), at);
     }
+    std::map<std::string, Entered> states;
+    load({within.begin(), within.end()});
+    for (const std::string& path : within) {
+        states[path] = entered.of(path);
+        leaving_[path] = pragmas.of(path, includeLines(texts_[path]));
+    }
+    return states;
+}
+
+SourceFile HeaderPragmas::read(const std::string& path, const std::string& text, Entered entered) const {
+    const auto includes = leaving_.find(path);
+    return readSource(path, text, macros_, includes == leaving_.end() ? LeavingIncludes() : includes->second, std::move(entered));
 }
 
 }  // namespace rsmo

@@ -1663,6 +1663,125 @@ TEST(an_include_leaves_the_lines_around_it) {
     EXPECT(yes(other));
 }
 
+TEST(a_header_that_did_not_change_leaves_the_lines) {
+    const std::string s = "struct S { char a; int b; };\n", push = "#pragma pack(push, 1)\n", pop = "#pragma pack(pop)\n", types = "#include \"types.h\"\n", more = "#include \"more.h\"\n";
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n", once = "#pragma once\n";
+    const Files before = {{"types.h", once + more + s}, {"b.c", f}}, after = {{"types.h", once + s}, {"b.c", more + f}};
+    const Files around = {{"a.c", push + types + pop}, {"more.h", once + "struct T { char a; int b; };\n"}};
+    const Report r = check(before, after, false, around);
+    EXPECT(no(r));
+    EXPECT(mentions(r.differences, "more.h did not change, but it stands under no #pragma pack, was under #pragma pack 1 from a.c"));
+    EXPECT(mentions(check(after, before, false, around).differences, "more.h did not change, but it stands under #pragma pack 1 from a.c, was under no #pragma pack"));
+    // over one more header, and with a macro for the line that no changed file has
+    EXPECT(no(check(before, after, false, {{"a.c", push + types + pop}, {"more.h", "#include \"deep.h\"\n"}, {"deep.h", once + "struct T { char a; int b; };\n"}})));
+    EXPECT(no(check(before, after, false, {{"pack.h", "#define PACK_BEGIN _Pragma(\"pack(push, 1)\")\n#define PACK_END _Pragma(\"pack(pop)\")\n"}, {"a.c", "#include \"pack.h\"\nPACK_BEGIN\n" + types + "PACK_END\n"}, {"more.h", around.at("more.h")}})));
+    // the line around types.h goes away, and types.h has no class itself
+    const Files outer = {{"types.h", once + more}, {"more.h", around.at("more.h")}};
+    EXPECT(no(check({{"a.c", push + types + pop + f + g}}, {{"a.c", types + f}, {"b.c", g}}, false, outer)));
+    EXPECT(yes(check({{"a.c", push + types + pop + f + g}}, {{"a.c", push + types + pop + f}, {"b.c", g}}, false, outer)));
+    // the lines themselves come or go, and nothing else in the repository has one
+    const Report off = check({{"a.c", push + types + pop + f + g}}, {{"a.c", types + f}, {"b.c", g}}, false, outer);
+    EXPECT(mentions(off.differences, "types.h did not change") || mentions(off.differences, "more.h did not change, but it stands under no #pragma pack, was under #pragma pack 1"));
+    EXPECT(mentions(check({{"a.c", types + f + g}}, {{"a.c", push + types + pop + f}, {"b.c", g}}, false, outer).differences, "more.h did not change, but it stands under #pragma pack 1 from a.c, was under no #pragma pack"));
+    // more.h has such lines itself
+    const std::string own = "struct T { char a; int b; };\n", pack = "#define PACK_BEGIN _Pragma(\"pack(push, 1)\")\n#define PACK_END _Pragma(\"pack(pop)\")\n";
+    EXPECT(yes(check(before, after, false, {{"a.c", push + types + pop}, {"more.h", once + push + own + pop}})));
+    EXPECT(yes(check(before, after, false, {{"a.c", push + types + pop}, {"pack.h", pack}, {"more.h", once + "#include \"pack.h\"\nPACK_BEGIN\n" + own + "PACK_END\n"}})));
+    EXPECT(yes(check(before, after, false, {{"a.c", push + types + pop}, {"on.h", push}, {"off.h", pop}, {"more.h", once + "#include \"on.h\"\n" + own + "#include \"off.h\"\n"}})));
+    EXPECT(yes(check(before, after, false, {{"a.c", push + types + pop}, {"more.h", once + "#ifdef A\n" + push + own + pop + "#endif\n"}})));
+    EXPECT(no(check(before, after, false, {{"a.c", push + types + pop}, {"more.h", once + "#ifdef A\n#pragma pack(push, 2)\n#endif\n" + own + "#ifdef A\n" + pop + "#endif\n"}})));
+    // a build step writes more.h
+    EXPECT(yes(check(before, after, false, {{"a.c", push + types + pop}, {"more.h.in", once + "int t();\n"}})));
+    // b.c has the same line, nothing in the header cares, or others include it too
+    EXPECT(yes(check(before, after, false, {{"a.c", push + types + pop}, {"more.h", once + "int t();\n"}})));
+    EXPECT(yes(check(before, {{"types.h", once + s}, {"b.c", more + f}}, false, {{"a.c", push + types + pop}, {"more.h", around.at("more.h")}, {"c.c", more}})));
+    EXPECT(yes(check(before, {{"types.h", once + s}, {"a2.h", once + more + f}}, false, {{"a.c", push + types + "#include \"a2.h\"\n" + pop}, {"more.h", around.at("more.h")}})));
+    EXPECT(yes(check(before, after, false, {{"a.c", types}, {"more.h", around.at("more.h")}})));
+    // under an #if it is a note
+    const Report maybe = check(before, after, false, {{"a.c", "#ifdef _MSC_VER\n" + push + "#endif\n" + types + "#ifdef _MSC_VER\n" + pop + "#endif\n"}, {"more.h", around.at("more.h")}});
+    EXPECT(yes(maybe));
+    EXPECT(mentions(maybe.notes, "more.h did not change, but it stands under no #pragma pack, was under #pragma pack 1 under '#ifdef _MSC_VER' from a.c"));
+    // under an #if on both sides, only another one
+    const auto under = [&](const std::string& condition, const std::string& include) { return "#ifdef " + condition + "\n" + push + "#endif\n" + include + "#ifdef " + condition + "\n" + pop + "#endif\n"; };
+    const Report both = check(before, {{"types.h", once + s}, {"b.h", once + more + f}}, false, {{"a.c", under("A", types)}, {"c.c", under("B", "#include \"b.h\"\n")}, {"more.h", around.at("more.h")}});
+    EXPECT(!mentions(both.notes, "more.h did not change"));
+}
+
+TEST(a_long_list_of_conditions_is_cut) {
+    std::string many;
+    for (int i = 0; i < 40; ++i) many += "#ifdef COMPILER_" + std::to_string(i) + "\n";
+    const std::string s = "struct S { char a; int b; };\n", t = "struct T { char a; int b; };\n", ends = [] { std::string all; for (int i = 0; i < 40; ++i) all += "#endif\n"; return all; }();
+    const auto packed = [&](const std::string& last) { return many + "#ifdef " + last + "\n#pragma pack(1)\n#endif\n" + ends; };
+    const Report r = check({{"a.h", packed("X") + s + t}}, {{"a.h", packed("X") + s}, {"b.h", packed("Y") + t}});
+    EXPECT(no(r));
+    for (const rsmo::Finding& x : r.differences) EXPECT(x.title.size() < 600);
+    EXPECT(mentions(r.differences, "#ifdef Y"));
+    EXPECT(mentions(r.differences, "#ifdef X"));
+}
+
+TEST(equal_macro_lines_in_files_with_new_paths) {
+    const std::string line = "FORWARD(a, B)\n", f = "int f() { return 1; }\n", g = "int g() { return 2; }\n";
+    EXPECT(yes(check({{"m/a.cpp", line + f}, {"t/b.cpp", line + g}}, {{"n/z.cpp", line + f}, {"n/b.cpp", line + g}})));
+    EXPECT(yes(check({{"m/a.cpp", line + f}, {"t/b.cpp", line + g}}, {{"n/c.cpp", line + g}, {"n/z.cpp", line + f}})));
+    EXPECT(no(check({{"m/a.cpp", line + f}, {"t/b.cpp", line + g}}, {{"n/c.cpp", line + "int h;\n" + g}, {"n/z.cpp", line + f}})));
+    EXPECT(no(check({{"m/a.cpp", line + f}, {"t/b.cpp", "#if A\n" + line + "#endif\n" + g}}, {{"n/c.cpp", line + g}, {"n/z.cpp", "#if A\n" + line + "#endif\n" + f}})));
+}
+
+TEST(a_new_include_of_a_source_file) {
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n", line = "#include \"x.c\"\n";
+    const Files x = {{"x.c", "int x() { return 3; }\n"}, {"x.h", "int x();\n"}};
+    const Report r = check({{"a.c", f + g}, {"t.c", "#include \"x.h\"\nint t;\n"}}, {{"a.c", f}, {"b.c", g}, {"t.c", line + "int t;\n"}}, false, x);
+    EXPECT(no(r));
+    EXPECT(mentions(r.differences, "'#include \"x.c\"' is new and brings the code of a file that did not change"));
+    EXPECT(no(check({{"a.c", f + g}}, {{"a.c", f}, {"b.c", line + g}}, false, x)));
+    // the old file had it, or the code in it moved
+    EXPECT(yes(check({{"a.c", line + f + g}}, {{"a.c", line + f}, {"b.c", line + g}}, false, x)));
+    EXPECT(yes(check({{"a.c", f + g}}, {{"a.c", "#include \"b.c\"\n" + f}, {"b.c", g}})));
+    // Qt writes this one from w.h
+    const Report moc = check({{"a.c", f + g}, {"w.cpp", "int w;\n"}}, {{"a.c", f}, {"b.c", g}, {"w.cpp", "int w;\n#include \"moc_w.cpp\"\n"}}, false, {{"w.h", "int q();\n"}});
+    EXPECT(!mentions(moc.differences, "brings the code"));
+}
+
+TEST(a_backslash_and_a_slash_in_an_include) {
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n";
+    const Files here = {{"common/x.h", "int x;\n"}};
+    for (const std::string name : {"common//x.h", "common\\/x.h", "common\\\\x.h"}) EXPECT(yes(check({{"a.c", f + g}}, {{"a.c", f}, {"b.c", "#include \"" + name + "\"\n" + g}}, false, here)));
+    EXPECT(no(check({{"a.c", f + g}}, {{"a.c", f}, {"b.c", "#include \"common//y.h\"\n" + g}}, false, here)));
+}
+
+TEST(cpp_modules) {
+    const std::string line = "import parts;\n", f = "int f() { return 1; }\n", g = "int g() { return 2; }\n";
+    EXPECT(yes(check({{"a.hpp", line + f + g}}, {{"a.hpp", line + f}, {"b.hpp", line + g}})));
+    EXPECT(no(check({{"a.hpp", line + f + g}}, {{"a.hpp", line + f}, {"b.hpp", "import other;\n" + g}})));
+    EXPECT(no(check({{"a.hpp", f + g}}, {{"a.hpp", f}, {"b.hpp", line + g}})));
+    EXPECT(no(check({{"a.cpp", "struct S {\nimport parts;\n};\n"}}, {{"a.cpp", "struct S {\nimport parts;\nimport parts;\n};\n"}})));
+}
+
+TEST(a_written_header_in_a_directory_with_a_new_name) {
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n", h = "int h() { return 3; }\n";
+    const Files before = {{"src/a.c", f}, {"src/b.c", g}, {"pub/c.c", "#include \"../src/conf.h\"\n" + h}};
+    const Report r = check(before, {{"lib/a.c", f}, {"lib/b.c", g}, {"pub/c.c", "#include \"../lib/conf.h\"\n" + h}});
+    EXPECT(yes(r));
+    EXPECT(mentions(r.notes, "Neither is in the repository"));
+    EXPECT(no(check(before, {{"lib/a.c", f}, {"src/b.c", g}, {"pub/c.c", "#include \"../lib/conf.h\"\n" + h}})));
+    EXPECT(no(check(before, {{"lib/a.c", f}, {"lib/b.c", g}, {"pub/c.c", "#include \"../lib/other.h\"\n" + h}})));
+    EXPECT(no(check(before, {{"lib/a.c", f}, {"lib/b.c", g}, {"pub/c.c", "#include \"../more/conf.h\"\n" + h}})));
+}
+
+TEST(macros_around_an_include_in_a_file_that_did_not_change) {
+    const std::string s = "struct S { char a; int b; };\n", t = "struct T { char a; int b; };\n", once = "#pragma once\n";
+    const std::string pack = "#define PACK_BEGIN _Pragma(\"pack(push, 1)\")\n#define PACK_END _Pragma(\"pack(pop)\")\n";
+    const std::string user = "#include \"pack.h\"\nPACK_BEGIN\n#include \"types.h\"\nPACK_END\n";
+    const Files before = {{"types.h", once + s + t}}, after = {{"types.h", once + s}, {"moved.h", once + t}};
+    const Report r = check(before, after, false, {{"pack.h", pack}, {"a.c", user}, {"b.c", "#include \"moved.h\"\n"}});
+    EXPECT(no(r));
+    EXPECT(mentions(r.differences, "class T stands under no #pragma pack, was under #pragma pack 1 from a.c, which includes types.h"));
+    EXPECT(yes(check(before, after, false, {{"pack.h", pack}, {"a.c", "#include \"pack.h\"\nPACK_BEGIN\n#include \"types.h\"\n#include \"moved.h\"\nPACK_END\n"}})));
+    // macros that only switch warnings
+    const std::string quiet = "#define PACK_BEGIN _Pragma(\"GCC diagnostic push\")\n#define PACK_END _Pragma(\"GCC diagnostic pop\")\n";
+    EXPECT(yes(check(before, after, false, {{"pack.h", quiet}, {"a.c", user}, {"b.c", "#include \"moved.h\"\n"}})));
+}
+
 TEST(a_file_that_is_included_twice_gets_a_new_name) {
     const std::string part = "int NAME(f)() { return WIDTH; }\n", line = "#include \"part.h\"\n", now = "#include \"piece.h\"\n";
     const auto user = [](const std::string& include) { return "#define NAME(x) x##8\n#define WIDTH 8\n" + include + "#undef NAME\n#undef WIDTH\n#define NAME(x) x##16\n#define WIDTH 16\n" + include; };

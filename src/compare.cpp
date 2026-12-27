@@ -358,6 +358,7 @@ public:
         comparePacking();
         compareSettings();
         compareIncluded();
+        compareUnchanged();
         namespaceWords();
         staticVariables();
         oldGuards();
@@ -986,13 +987,16 @@ private:
         return "#pragma " + pragma + " " + *value + " from " + (canMean(names.back(), header) ? "" : header + " through ") + names.back();
     }
 
+    // A header can ask for ten compilers before the line. When both sides have such a list, only the place where they part says something.
+    static std::optional<std::string> brief(const std::optional<std::string>& value, const std::optional<std::string>& other) {
+        if (!value || value->size() <= 160) return value;
+        const size_t same = other ? static_cast<size_t>(std::mismatch(value->begin(), value->end(), other->begin(), other->end()).first - value->begin()) : 0;
+        const size_t from = same < 100 ? 0 : same - 40;
+        return (from ? "..." : "") + value->substr(from, 157) + (value->size() > from + 157 ? "..." : "");
+    }
+
     void otherState(const Ref& a, const Ref& b, const std::string& pragma, const std::optional<std::string>& was, const std::optional<std::string>& now, std::set<std::string>* said = nullptr) {
-        // A header can ask for ten compilers before the line. All of it only helps when there is something to compare it with.
-        const auto brief = [&](std::optional<std::string> value) {
-            if (value && was.has_value() != now.has_value() && value->size() > 160) value = value->substr(0, 157) + "...";
-            return value;
-        };
-        std::string what = " stands under " + stateAt(after_, *b.piece, pragma, brief(now)) + ", was under " + stateAt(before_, *a.piece, pragma, brief(was));
+        std::string what = " stands under " + stateAt(after_, *b.piece, pragma, brief(now, was)) + ", was under " + stateAt(before_, *a.piece, pragma, brief(was, now));
         if (said && !said->insert(a.piece->file + "\n" + b.piece->file + "\n" + what).second) return;
         const bool maybeSame = was.has_value() != now.has_value() && throughOthers(*a.piece, *b.piece, pragma, was.has_value());
         std::string header = maybeFarAway(before_, *a.piece, pragma, was);
@@ -1040,11 +1044,18 @@ private:
         const auto with = [&](const std::optional<std::string>& state) {
             Entered entered;
             if (state) entered.all[pragma] = *state;
-            return readSource(path, text, {}, {}, std::move(entered));
+            return repository_.readUnder ? repository_.readUnder(path, text, std::move(entered)) : readSource(path, text, {}, {}, std::move(entered));
         };
         const SourceFile a = with(was), b = with(now);
         for (size_t i = 0; i < a.pieces.size() && i < b.pieces.size(); ++i)
-            if (a.pieces[i].packing != b.pieces[i].packing || a.pieces[i].settings != b.pieces[i].settings) return true;
+            for (const std::string& name : {std::string("pack"), pragma}) {
+                const auto of = [&](const Piece& p) {
+                    if (name == "pack") return p.packing.empty() ? std::nullopt : std::optional(p.packing);
+                    return p.settings.count(name) ? std::optional(p.settings.at(name)) : std::nullopt;
+                };
+                // Own lines under an #if, with the code under the same one, ask for the same again.
+                if (of(a.pieces[i]) != of(b.pieces[i]) && !onlyConditions(of(a.pieces[i]), of(b.pieces[i]))) return true;
+            }
         return false;
     }
 
@@ -1064,11 +1075,53 @@ private:
                 if (was == now || !enteredFrom(before_, *a.piece, name).empty() || !enteredFrom(after_, *b.piece, name).empty()) continue;
                 if (files.empty()) files = filesNamed(b.piece->file, includeName(b.piece->name));
                 if (files.size() != 1 || !concerns(files[0], name, was, now)) continue;
+                saidIncluded_.insert(name + "\n" + files[0]);
                 std::string header = maybeFarAway(before_, *a.piece, name, was);
                 if (header.empty()) header = maybeFarAway(after_, *b.piece, name, now);
                 if (!header.empty() && !saidFar_.insert(name + "\n" + header).second) continue;
                 (header.empty() ? out_.differences : out_.notes)
-                    .push_back({label(*b.piece) + " stands under " + stateAt(after_, *b.piece, name, now) + ", was under " + stateAt(before_, *a.piece, name, was), placeOf(a), placeOf(b), {}});
+                    .push_back({label(*b.piece) + " stands under " + stateAt(after_, *b.piece, name, brief(now, was)) + ", was under " + stateAt(before_, *a.piece, name, brief(was, now)), placeOf(a), placeOf(b), {}});
+            }
+        }
+    }
+
+    // 1 under '#ifdef A' or 1 under '#ifdef B'   and   1 under '#ifdef A'   ask for the same when they ask for something.
+    static bool onlyConditions(const std::optional<std::string>& a, const std::optional<std::string>& b) {
+        const auto values = [](const std::string& state) {
+            std::set<std::string> found;
+            std::string value;
+            for (size_t i = 0; i <= state.size(); ++i) {
+                const bool ends = i == state.size() || state.compare(i, 4, " or ") == 0, under = state.compare(i, 8, " under '") == 0;
+                if (under) i = std::min(state.find('\'', i + 8), state.size() - 1);
+                else if (ends) found.insert(std::exchange(value, {})), i += 3;
+                else value += state[i];
+            }
+            return found;
+        };
+        return a && b && values(*a) == values(*b);
+    }
+
+    // a.c has #pragma pack(push, 1) in front of  #include "types.h",  and the  #include "more.h"  in types.h goes to b.c. Nothing in more.h changed.
+    void compareUnchanged() {
+        std::set<std::string> said;
+        for (const auto& [path, before] : repository_.enteredBefore) {
+            const auto other = repository_.enteredAfter.find(path);
+            if (other == repository_.enteredAfter.end() || !before.sure || !other->second.sure) continue;
+            const Entered& after = other->second;
+            std::set<std::string> names;
+            for (const Entered* side : {&before, &after})
+                for (const auto& [name, value] : side->all) names.insert(name);
+            for (const std::string& name : names) {
+                const auto of = [&](const Entered& side) { return side.all.count(name) ? std::optional(side.all.at(name)) : std::nullopt; };
+                const auto was = of(before), now = of(after);
+                if (was == now || onlyConditions(was, now) || before.some.count(name) || after.some.count(name) || saidIncluded_.count(name + "\n" + path) || !concerns(path, name, was, now)) continue;
+                const auto state = [&](const Entered& side, const std::optional<std::string>& value) {
+                    return value ? "#pragma " + name + " " + *value + " from " + side.from.at(name) : "no #pragma " + name;
+                };
+                const bool conditional = (was && was->find(" under '") != std::string::npos) || (now && now->find(" under '") != std::string::npos);
+                const std::string how = "stands under " + state(after, brief(now, was)) + ", was under " + state(before, brief(was, now));
+                if (!said.insert(how).second) continue;  // once for all headers that went the same way
+                (conditional ? out_.notes : out_.differences).push_back({path + " did not change, but it " + how, {path, 1}, {path, 1}, {}});
             }
         }
     }
@@ -1814,17 +1867,35 @@ private:
         auto follower = [](const Ref& ref) -> const Piece* {
             return ref.piece->follower < 0 ? nullptr : &ref.file->pieces[static_cast<size_t>(ref.piece->follower)];
         };
+        const auto stays = [&](const Ref& a, const Ref& b) {
+            const Piece *x = follower(a), *y = follower(b);
+            if ((!x && !y) || (x && y && x->ids == y->ids)) return true;
+            // An #include that came or went in between does not separate the line from its code.
+            const Piece *code = codeAfter(a), *now = codeAfter(b);
+            return code && now && code->ids == now->ids;
+        };
+        const auto partnerOf = [&](const Ref& a) -> Ref& { return new_.refs[static_cast<size_t>(a.partner)]; };
+        // Two equal lines in two files that both have a new path: each belongs to the one with the same code after it.
+        std::unordered_map<Key, std::vector<size_t>> apart;
+        for (size_t i = 0; i < old_.refs.size(); ++i) {
+            const Ref& a = old_.refs[i];
+            if (a.piece->kind == Kind::MacroLine && !a.piece->closes && a.partner >= 0 && !stays(a, partnerOf(a))) apart[a.piece->condition + "\n" + a.piece->spaces() + "\n" + tokenKey(*a.piece)].push_back(i);
+        }
+        for (const auto& [key, some] : apart)
+            for (const size_t i : some)
+                for (const size_t k : some) {
+                    Ref &a = old_.refs[i], &other = old_.refs[k];
+                    if (i == k || stays(a, partnerOf(a)) || stays(other, partnerOf(other)) || !stays(a, partnerOf(other))) continue;
+                    std::swap(partnerOf(a).partner, partnerOf(other).partner);
+                    std::swap(a.partner, other.partner);
+                }
         std::vector<std::pair<int, Finding>> found;  // the macro, and what to say
         std::set<std::string> unknown;
         for (Ref& a : old_.refs) {
             if (a.piece->kind != Kind::MacroLine || a.piece->closes || a.partner < 0) continue;
-            const Ref& b = new_.refs[static_cast<size_t>(a.partner)];
-            const Piece* x = follower(a);
-            const Piece* y = follower(b);
-            if ((!x && !y) || (x && y && x->ids == y->ids)) continue;
-            // An #include that came or went in between does not separate the line from its code.
-            const Piece* code = codeAfter(a);
-            if (const Piece* now = codeAfter(b); code && now && code->ids == now->ids) continue;
+            const Ref& b = partnerOf(a);
+            if (stays(a, b)) continue;
+            const Piece *x = follower(a), *y = follower(b);
             Finding finding{"macro line " + a.piece->name + " now stands before " + (y ? label(*y) : "nothing") + ", was before " + (x ? label(*x) : "nothing"), placeOf(a), placeOf(b), {}};
             if (!whole.count(a.piece->ids[0])) unknown.insert(textOf(a.piece->ids[0]));
             found.emplace_back(a.piece->ids[0], std::move(finding));
@@ -1989,6 +2060,9 @@ private:
                 if (const Ref* same = samePlaceBefore(p, sources[p.file])) {
                     r.partner = kExplained;
                     out_.adjusted.push_back({label(p) + " is " + label(*same->piece) + " from another directory", placeOf(*same), placeOf(r), {}});
+                } else if (!oldSoft.count(tokenKey(p)) && bringsCode(p)) {
+                    r.partner = kExplained;
+                    out_.differences.push_back({label(p) + " is new and brings the code of a file that did not change", {}, placeOf(r), {}});
                 } else if (const Ref* outside = otherDirectoryBefore(p, sources[p.file], &why)) {
                     r.partner = kExplained;
                     if (Ref& was = old_.refs[static_cast<size_t>(outside - old_.refs.data())]; was.partner == -1 && was.piece->file == p.file) was.partner = kExplained;
@@ -2498,6 +2572,14 @@ private:
         return nullptr;
     }
 
+    // #include "x.c"   of a file that is the same on both sides
+    bool bringsCode(const Piece& p) const {
+        const std::string name = p.kind == Kind::Include ? includeName(p.name) : std::string();
+        if (!isMainFile(name)) return false;
+        const std::vector<std::string> files = filesNamed(p.file, name);
+        return !files.empty() && std::none_of(files.begin(), files.end(), [&](const std::string& path) { return !isMainFile(path) || find(after_, path) || find(before_, path); });
+    }
+
     // <asm/arch/x.h> became <mach/x.h>, and nobody has either of them. Another line shows that asm/arch/ is mach/ now, with a header that is there.
     // Or one path is the end of the other, "x-endian.h" for <x/x-endian.h>.
     const Ref* otherDirectoryBefore(const Piece& p, const std::unordered_set<std::string>& from, std::string* why) const {
@@ -2526,11 +2608,31 @@ private:
         return nullptr;
     }
 
+    // ../src/  became  ../lib/,  and two or more files went from src/ to lib/ without a new name.
+    bool directoryMoved(const std::string& was, const std::string& now) const {
+        const auto plain = [](const std::string& path) {
+            std::string tail = plainPath(path);
+            while (tail.rfind("../", 0) == 0) tail.erase(0, 3);
+            return tail == ".." || tail.empty() ? std::string() : tail + "/";
+        };
+        const std::string from = plain(was), to = plain(now);
+        if (from.empty() || to.empty() || from == to) return false;
+        int moved = 0;
+        for (const SourceFile& f : before_) {
+            const size_t name = f.path.rfind('/') + 1;
+            if (!("/" + f.path.substr(0, name)).ends_with("/" + from) || find(after_, f.path)) continue;
+            const std::string other = f.path.substr(0, name - from.size()) + to + f.path.substr(name);
+            if (find(after_, other) && !find(before_, other)) ++moved;
+        }
+        return moved > 1;
+    }
+
     bool becameDirectory(const std::string& was, const std::string& now) const {
         std::set<std::string> gone, there;
         for (const Side* side : {&old_, &new_})
             for (const Ref& r : side->refs)
                 if (r.piece->kind == Kind::Include) (side == &old_ ? gone : there).insert(includeName(r.piece->name));
+        if (directoryMoved(was, now)) return true;
         return std::any_of(there.begin(), there.end(), [&](const std::string& name) {
             if (name.rfind(now, 0) != 0) return false;
             const std::string old = was + name.substr(now.size());
@@ -2866,9 +2968,10 @@ private:
 
     // Two heads that differ only in the names of parameters. Names that changed places are more than that.
     bool otherNames(const Piece& p, const Piece& q, bool sameKind = true) const {
-        if (!isFunction(p) || !isFunction(q) || p.head.params.size() != q.head.params.size() || p.access() != q.access() || home(p) != home(q)) return false;
+        if (!isFunction(p) || !isFunction(q) || p.head.params.size() != q.head.params.size() || p.head.name != q.head.name) return false;  // most end here
+        if (p.access() != q.access() || home(p) != home(q)) return false;
         if (sameKind && (p.kind != Kind::Declaration || q.kind != Kind::Declaration || p.head.extras != q.head.extras || p.head.rest != q.head.rest)) return false;
-        if (p.head.templ != q.head.templ || bareType(p) != bareType(q) || p.head.name != q.head.name || p.head.trail != q.head.trail) return false;
+        if (p.head.templ != q.head.templ || bareType(p) != bareType(q) || p.head.trail != q.head.trail) return false;
         std::vector<int> was, now;
         for (size_t i = 0; i < p.head.params.size(); ++i) {
             const auto [a, x] = splitName(p.head.params[i]);
@@ -3011,7 +3114,8 @@ private:
     void splitFunctions(const std::vector<std::pair<int, int>>& changed, const std::vector<int>& gone, const std::vector<int>& added) {
         auto look = [&](bool out) {  // out: from an old function into a new one
             Side& smallSide = out ? new_ : old_;
-            const std::vector<int>& smalls = out ? added : gone;
+            PartIndex index;
+            for (const int s : out ? added : gone) index.add(s, bodyOf(*smallSide.refs[static_cast<size_t>(s)].piece).first);
             for (const auto& [i, j] : changed) {
                 if (told_.count(i)) continue;
                 const Ref& a = old_.refs[static_cast<size_t>(i)];
@@ -3019,6 +3123,8 @@ private:
                 if (a.piece->kind != Kind::Function || b.piece->kind != Kind::Function) continue;
                 const Ids& big = out ? a.piece->ids : b.piece->ids;
                 const Ids& other = out ? b.piece->ids : a.piece->ids;
+                const std::vector<int> smalls = index.candidates(big);
+                if (smalls.empty()) continue;
                 size_t cost = runTokens(differences(big, other));
                 std::vector<std::pair<size_t, size_t>> cuts;
                 std::vector<Finding> parts;
@@ -3339,6 +3445,7 @@ private:
 
     const std::vector<SourceFile>& before_;
     const std::vector<SourceFile>& after_;
+    std::set<std::string> saidIncluded_;  // pragma and header
     std::set<std::string> saidFar_;
     std::map<std::string, std::string> renamed_;  // see findRenamed  // headers of headers that have a note about a state
     std::map<std::pair<std::string, bool>, std::vector<char>> readersOf_;  // #include line that leaves a pragma open, and whether it is an old one -> files

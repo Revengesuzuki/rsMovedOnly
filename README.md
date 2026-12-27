@@ -104,7 +104,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v0.17.0
+      - uses: Revengesuzuki/rsMovedOnly@v0.18.0
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
@@ -127,11 +127,11 @@ Some differences are ignored that can matter in rare code: spaces between tokens
 
 The tests take a clean move and spoil it in one spot at a time: a letter, a digit, an operator, a space in a string, a line removed or added. None of the 1,190 spoiled versions gets a yes. The tests also put a second copy of a line in another place, 1,115 times, and change something behind a character that the reader may not know, 4,968 times. None of these gets a yes either.
 
-The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were ten rounds with different commits, 18,744 of them with C or C++ in them, and 4,938 got a yes. Most commits of the last four rounds split or move a file and do not claim that nothing else changed. 3,707 of these 13,442 got a yes.
+The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were eleven rounds with different commits, 22,619 of them with C or C++ in them, and 5,873 got a yes. Most commits of the last five rounds split or move a file and do not claim that nothing else changed. 4,642 of these 17,317 got a yes.
 
-It ran on whole pull requests too, 542 in one round and 790 in another, with 2 to 30 commits each, whose title or commits speak of a move or a split. 114 got a yes. We read 199 of the no answers, drawn at random, and found no false alarm. Then we grouped all of them by kind, and that found ten that only moved code. They are among the 114 now. One of the ten moves 31,344 functions, macros and other pieces.
+It ran on whole pull requests too, 1,797 in three rounds, with 2 to 30 commits each, whose title or commits speak of a move or a split. 203 got a yes. We read 299 of the no answers, drawn at random, and one was a false alarm. Then we grouped all of them by kind, and that found twelve more that only moved code. The thirteen are among the 203 now. One of them moves 31,344 functions, macros and other pieces.
 
-To look for a wrong yes, a second script compares statements instead of pieces, and we read what it leaves over. It found none. In four of the rounds we also changed one word at a time in code that had a yes, 5,417 times. Fifteen of these got a yes again: six were the name of an Objective-C category, where the tool accepts another name, six stood under `#if 0`, two were a directory in an `#include`, and one was the parameter name of a template that is only declared.
+To look for a wrong yes, a second script compares statements instead of pieces, and we read what it leaves over. It found none. In five of the rounds we also changed one word at a time in code that had a yes, 5,927 times. 29 of these got a yes again: 13 were in the name of a header in an `#include`, seven stood under `#if 0`, six were the name of an Objective-C category, where the tool accepts another name, two were in an `#if` without code of its own, and one was the parameter name of a template that is only declared.
 
 Then we ran it on 5,829 more commits to look at files that it cannot read, and found eight wrong yes answers of version 0.7.0. In five, a file had a character that C++ does not use, the tool stopped there, and the change came later in the file. In three, a line like `REGISTER(foo);` came a second time and was taken for a declaration. 0.8.0 says no to all eight.
 
@@ -143,6 +143,7 @@ Since then each version looks for more ways to a wrong yes. Most were found by t
 - 0.14.0 and 0.15.0: a function leaves a `#pragma` line about it behind, or a header with `#pragma pack(push, 1)` in it. We looked at the newest commit of 607 projects, and in 34 of them a class or a function depends on a header like that. On 743 commits that touch such files no answer changed.
 - 0.16.0: the same when the header only includes another one that has the `#pragma`. In 430 projects, 35 have such headers. On 7,287 commits the report names one in 16, all with a no for other reasons.
 - 0.17.0: a file has `#pragma pack(push, 1)`, then `#include "types.h"`, then `#pragma pack(pop)`, and a class leaves `types.h`. Of 430 projects, 12 have a header between such lines that needs them. On 4,524 commits no yes became a no, and seven no answers that were wrong became a yes.
+- 0.18.0: the same when the header did not change, and only the `#include` that leads to it goes to another file. Of 426 projects, six have a header where that could happen. In 4,930 commits and pull requests it never did. A new `#include` of a source file that did not change is a no now. On 465 pull requests that took a yes away once.
 
 Many no answers are right, because "no functional change" is often more than a move. To see how many are not, we read 100 random ones in each round. Up to 16 of them were false alarms: the code had only changed its place, and the tool did not accept something around it. The rules changed after each round, and what was found is fixed. New projects brought new kinds each time, so expect some in yours. [docs/status.md](docs/status.md) has the numbers of each round.
 

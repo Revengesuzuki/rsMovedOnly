@@ -458,9 +458,9 @@ std::string callName(const Ids& ids) {
     return name;
 }
 
-// @import A.B;   A line without its semicolon would take the code after it along.
+// @import A.B;   or   import a.b;   A line without its semicolon would take the code after it along.
 bool importsModule(const View& t) {
-    if (t[0] != "@import" || !isWord(t[1])) return false;
+    if ((t[0] != "@import" && t[0] != "import") || !isWord(t[1])) return false;
     size_t i = 2;
     while (t[i] == "." && isWord(t[i + 1])) i += 2;
     return t[i] == ";" && i + 1 == t.size();
@@ -518,6 +518,11 @@ void describe(Piece& piece) {
     }
     if (first == "using" || first == "typedef" || first == "namespace") {
         piece.kind = Kind::Using;
+        piece.name = join(piece.ids);
+        return;
+    }
+    if (first == "import" && piece.scopes.empty() && importsModule(t)) {  // C++20
+        piece.kind = Kind::Include;
         piece.name = join(piece.ids);
         return;
     }
@@ -901,7 +906,9 @@ private:
         if (brackets_.empty() && opensObjectiveC(s) && objectiveC()) return;  // EXPORT @interface
         current_.push_back(t_[i_]);
         if (opens(s)) {
-            if (s == "{" && brackets_.empty() && !isClass_ && opensClass(currentIds(1))) {
+            // A file with nothing but  {1, "a"}, {2, "b"},  can have 20,000 of them, and each look goes over all that came before.
+            const bool inList = current_.size() > 1 && current_.front().text() == "," && current_[current_.size() - 2].text() == ",";
+            if (s == "{" && brackets_.empty() && !isClass_ && !inList && opensClass(currentIds(1))) {
                 Open open;
                 const Ids ids = currentIds(1);
                 open.scope.what = Scope::What::Class;
@@ -1837,18 +1844,19 @@ SourceFile readSource(std::string path, std::string text, const PragmaMacros& ma
     return file;
 }
 
+bool maybePragma(const std::string& word) {
+    if (word.size() < 4 || !isWord(word) || word.find('_') == std::string::npos) return false;
+    std::string low;
+    for (const char c : word) low += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const auto has = [&](const char* part) { return low.find(part) != std::string::npos; };
+    if (!has("pragma") && !has("pack") && !isShouting(word)) return false;
+    const auto parts = {"pack", "push", "pop", "begin", "end", "start", "stop", "pragma", "restore", "optimi", "region", "contract", "precise", "visib", "fastmath", "checks", "_on", "_off"};
+    return std::any_of(parts.begin(), parts.end(), has);
+}
+
 void maybePragmas(const SourceFile& file, std::set<std::string>& words) {
     const auto look = [&](const std::string& word) {
-        if (word.size() < 4 || !isWord(word)) return;
-        std::string low;
-        for (const char c : word) low += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        const bool says = low.find("pragma") != std::string::npos || low.find("pack") != std::string::npos;
-        if (!says && !isShouting(word)) return;
-        for (const char* part : {"pack", "push", "pop", "begin", "end", "start", "stop", "pragma", "restore", "optimi", "region", "contract", "precise", "visib", "fastmath", "checks", "_on", "_off"})
-            if (low.find(part) != std::string::npos && word.find('_') != std::string::npos) {
-                words.insert(word);
-                return;
-            }
+        if (maybePragma(word)) words.insert(word);
     };
     for (const Piece& p : file.pieces) {
         if (p.kind == Kind::Directive || p.kind == Kind::Define || p.kind == Kind::Include || p.ids.empty()) continue;

@@ -102,6 +102,8 @@ ProcessResult runProcess(const std::vector<std::string>& args, const std::string
     return result;
 }
 
+void plainLocale() { _putenv_s("LC_ALL", "C"); }
+
 #else
 
 ProcessResult runProcess(const std::vector<std::string>& args, const std::string& input, bool quiet) {
@@ -163,6 +165,8 @@ ProcessResult runProcess(const std::vector<std::string>& args, const std::string
     if (result.status == 127) result.status = -1;
     return result;
 }
+
+void plainLocale() { setenv("LC_ALL", "C", 1); }
 
 #endif
 

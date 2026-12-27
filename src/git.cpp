@@ -169,19 +169,37 @@ std::string readFile(const std::string& repo, const std::string& commit, const s
     return r.status == 0 ? std::move(r.out) : std::string();
 }
 
+namespace {
+
+// Asks git grep only about C, C++ and Objective-C files. Otherwise it reads pictures and archives too.
+std::vector<std::string> onlySources(std::vector<std::string> ask) {
+    for (const std::string& end : sourceEnds()) ask.push_back(":(top,icase)*." + end);
+    return ask;
+}
+
+// The program asks about two commits, and some answers more than once.
+const std::string& treeOf(const std::string& repo, const std::string& commit) {
+    static std::map<std::pair<std::string, std::string>, std::string> known;
+    const auto [it, fresh] = known.try_emplace({repo, commit});
+    if (fresh) it->second = git(repo, {"ls-tree", "-r", "-z", "--full-tree", commit});
+    return it->second;
+}
+
+}  // namespace
+
 std::vector<std::string> listFiles(const std::string& repo, const std::string& commit) {
-    const std::string raw = git(repo, {"ls-tree", "-r", "-z", "--name-only", "--full-tree", commit});
+    const std::string& raw = treeOf(repo, commit);
     std::vector<std::string> paths;
-    for (size_t at = 0; at < raw.size();) {
-        const size_t end = std::min(raw.find('\0', at), raw.size());
-        paths.push_back(raw.substr(at, end - at));
+    for (size_t at = 0; at < raw.size();) {  // 100644 blob ID<tab>PATH
+        const size_t end = std::min(raw.find('\0', at), raw.size()), tab = raw.find('\t', at);
+        if (tab < end) paths.push_back(raw.substr(tab + 1, end - tab - 1));
         at = end + 1;
     }
     return paths;
 }
 
 std::unordered_map<std::string, std::string> textIds(const std::string& repo, const std::string& commit) {
-    const std::string raw = git(repo, {"ls-tree", "-r", "-z", "--full-tree", commit});
+    const std::string& raw = treeOf(repo, commit);
     std::unordered_map<std::string, std::string> ids;
     for (size_t at = 0; at < raw.size();) {  // 100644 blob ID<tab>PATH
         const size_t end = std::min(raw.find('\0', at), raw.size()), tab = raw.find('\t', at);
@@ -194,10 +212,13 @@ std::unordered_map<std::string, std::string> textIds(const std::string& repo, co
 namespace {
 
 // Where a partial clone gets its files from. Empty for a full clone.
-std::string promisor(const std::string& repo) {
+const std::string& promisor(const std::string& repo) {
+    static std::map<std::string, std::string> known;
+    const auto [it, fresh] = known.try_emplace(repo);
+    if (!fresh) return it->second;
     const std::string setting = runProcess({"git", "-C", repo, "config", "--get-regexp", "^remote\\..*\\.promisor$"}, {}, true).out;  // remote.NAME.promisor true
     const size_t end = setting.find(".promisor");
-    return end != std::string::npos && end > 7 ? setting.substr(7, end - 7) : std::string();
+    return it->second = end != std::string::npos && end > 7 ? setting.substr(7, end - 7) : std::string();
 }
 
 std::string directoryOf(const std::string& path) {
@@ -273,8 +294,7 @@ std::vector<std::string> withStatePragmas(const std::string& repo, const std::st
     const std::string words =
         "(ragma[ \t(]+\"?(pack|optimize|float_control|runtime_checks|managed|unmanaged|fenv_access|fp_contract|data_seg|bss_seg|const_seg|code_seg|init_seg|execution_character_set|options[ \t]+align|STDC|"
         "clang[ \t]+(attribute|fp|optimize|section)|GCC[ \t]+(visibility|optimize|target|p[a-z]+_options|reset_options)|omp[ \t]+[a-z \t]*declare[ \t]+target)|pshpack|poppack)";
-    std::vector<std::string> ask = {"git", "-C", repo, "grep", "-a", "-E", "-l", "-z", "--full-name", "-e", words, commit, "--"};
-    for (const std::string& end : sourceEnds()) ask.push_back(":(top,icase)*." + end);
+    std::vector<std::string> ask = onlySources({"git", "-C", repo, "grep", "-a", "-E", "-l", "-z", "--full-name", "-e", words, commit, "--"});
     size_t others = 0;
     for (const std::string& name : names)  // pack.def, which somebody includes. A command line has a limit
         if (!name.empty() && !isSourcePath(name) && name.find_first_of("*?[\\\n") == std::string::npos && ++others <= 200) ask.insert(ask.end(), {":(top,glob)**/" + name});
@@ -283,8 +303,11 @@ std::vector<std::string> withStatePragmas(const std::string& repo, const std::st
 
 // -a below: .gitattributes can call a header binary to keep it out of diffs.
 std::optional<std::vector<FileLines>> directivesOf(const std::string& repo, const std::string& commit) {
-    if (!promisor(repo).empty()) return std::nullopt;
-    const std::string out = runProcess({"git", "-C", repo, "grep", "-a", "-n", "-E", "-z", "--full-name", "-e", "^[ \t]*#[ \t]*(include|import|if|elif)", commit, "--", ":/"}, {}, true).out;
+    if (isPartial(repo)) return std::nullopt;
+    static std::map<std::pair<std::string, std::string>, std::vector<FileLines>> read;
+    const auto [it, fresh] = read.try_emplace({repo, commit});
+    if (!fresh) return it->second;
+    const std::string out = runProcess(onlySources({"git", "-C", repo, "grep", "-a", "-n", "-E", "-z", "--full-name", "-e", "^[ \t]*#[ \t]*(include|import|if|elif)", commit, "--"}), {}, true).out;
     std::vector<FileLines> files;
     std::string last;
     bool source = false;
@@ -308,7 +331,7 @@ std::optional<std::vector<FileLines>> directivesOf(const std::string& repo, cons
         if (std::string written = templateOf(path); !written.empty()) path = std::move(written);  // the build writes it, and others include it
         if (isSourcePath(path) && known.insert(path).second) files.push_back({std::move(path), {}, {}});
     }
-    return files;
+    return it->second = std::move(files);
 }
 
 std::vector<Definition> definitionsIn(const std::string& repo, const std::string& commit, const std::vector<std::string>& names) {
@@ -320,7 +343,9 @@ std::vector<Definition> definitionsIn(const std::string& repo, const std::string
         std::string any;
         for (size_t i = from; i < std::min(names.size(), from + kAtOnce); ++i) any += (any.empty() ? "" : "|") + names[i];
         const std::string line = "^[ \t]*#[ \t]*(define|undef|cmakedefine|cmakedefine01|mesondefine)[ \t]+(" + any + ")([^A-Za-z0-9_]|$)";
-        const std::string out = runProcess({"git", "-C", repo, "grep", "-a", "-n", "-E", "-z", "--full-name", "-e", line, commit, "--", ":/"}, {}, true).out;
+        std::vector<std::string> ask = onlySources({"git", "-C", repo, "grep", "-a", "-n", "-E", "-z", "--full-name", "-e", line, commit, "--"});
+        for (const std::string end : kTemplates) ask.push_back(":(top)*" + end);
+        const std::string out = runProcess(ask, {}, true).out;
         for (size_t at = 0; at < out.size();) {  // COMMIT:PATH, a zero, the number, a zero, the line
             const size_t zero = std::min(out.find('\0', at), out.size()), second = std::min(out.find('\0', zero + 1), out.size()), end = std::min(out.find('\n', second), out.size());
             const std::string name = out.substr(at, zero - at);
@@ -361,7 +386,7 @@ void Includes::sortFiles() {
         return it->second;
     };
     std::vector<std::pair<size_t, std::string>> order;
-    const std::string listed = runProcess({"git", "-C", repo_, "ls-tree", "-r", "-z", "--full-tree", commit_}, {}, true).out;
+    const std::string& listed = treeOf(repo_, commit_);
     for (size_t at = 0; at < listed.size();) {  // 100644 blob ID<tab>PATH
         const size_t end = std::min(listed.find('\0', at), listed.size());
         const std::string row = listed.substr(at, end - at);
@@ -400,7 +425,7 @@ bool Includes::readMore(size_t most) {
 void Includes::readAll() {
     if (all_) return;
     all_.emplace();
-    const std::string out = runProcess({"git", "-C", repo_, "grep", "-a", "-E", "-z", "--full-name", "-e", "^[ \t]*(#[ \t]*(include|import)[ \t]*[<\"]|@import[ \t])", commit_, "--", ":/"}, {}, true).out;
+    const std::string out = runProcess(onlySources({"git", "-C", repo_, "grep", "-a", "-E", "-z", "--full-name", "-e", "^[ \t]*(#[ \t]*(include|import)[ \t]*[<\"]|@import[ \t])", commit_, "--"}), {}, true).out;
     for (size_t at = 0; at < out.size();) {  // COMMIT:PATH, a zero, the line
         const size_t zero = std::min(out.find('\0', at), out.size()), end = std::min(out.find('\n', zero), out.size());
         const std::string path = out.substr(at, zero - at), line = out.substr(std::min(zero + 1, end), end - std::min(zero + 1, end));
