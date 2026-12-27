@@ -277,7 +277,7 @@ bool pathEndsWith(std::string_view path, std::string_view tail) {
 
 // x.pb.h is written by a tool from x.proto. Nothing for a name that does not say so.
 std::string writtenFrom(const std::string& name) {
-    static const std::pair<std::string, std::string> kinds[] = {{".grpc.pb.h", ".proto"}, {".pb.h", ".proto"}, {"_generated.h", ".fbs"}, {".capnp.h", ".capnp"},
+    static const std::pair<std::string, std::string> kinds[] = {{".grpc.pb.h", ".proto"}, {".pb.h", ".proto"}, {"_generated.h", ".fbs"}, {"_ispc.h", ".ispc"}, {".capnp.h", ".capnp"},
                                                                 {".mojom.h", ".mojom"},     {".mojom-forward.h", ".mojom"}, {".mojom-shared.h", ".mojom"}, {".mojom-blink.h", ".mojom"},
                                                                 {".mojom-blink-forward.h", ".mojom"}, {".mojom-test-utils.h", ".mojom"}};
     // qapi/qapi-commands-dump.h is written from qapi/dump.json
@@ -2090,6 +2090,12 @@ private:
                     if (known && !*known && newCrowd.at(crowdKey(p)) == 1) {
                         const std::string library = libraryOf(includeName(p.name));
                         const bool system = isPosixHeader(includeName(p.name));
+                        if (!system && inOwnDirectory(p)) {
+                            r.partner = kExplained;
+                            const std::string name = includeName(p.name);
+                            out_.differences.push_back({label(p) + " was in none of the old files. The repository has the other headers of " + directory(name) + " and not this one", {}, placeOf(r), {}});
+                            continue;
+                        }
                         if (!system && (library.empty() || !repository_.libraryBefore || !repository_.libraryBefore(library))) continue;
                         r.partner = kExplained;
                         out_.notes.push_back({label(p) + " was in none of the old files, " + (system ? "it is a header of the system" : "but other headers of " + (library == "Q" ? "Qt" : library) + " were. What it brings is not checked"), {}, placeOf(r), {}});
@@ -2128,6 +2134,10 @@ private:
             }
             if (p.kind == Kind::Directive && p.name.rfind("#undef ", 0) == 0 && !find(before_, p.file) && newCrowd.at(crowdKey(p)) == 1 && endsDefine(p)) accept(r, true);
             if (gotCode.count(p.file) && framing(p) && oldSoft.count(tokenKey(p))) accept(r, true);
+            if (r.partner == -1 && saysExternC(p) && !find(before_, p.file) && (gotCode.count(p.file) || gotLine.count(p.file)) && onlyDeclaresForC(p.file)) {
+                r.partner = kExplained;
+                out_.adjusted.push_back({label(p) + " means extern \"C\", and the functions in this header are in .c files", {}, placeOf(r), {}});
+            }
             if (declares(p) && newCrowd.at(crowdKey(p)) == 1) {
                 r.partner = kExplained;
                 out_.notes.push_back({label(p) + " is new, and the line that defines it is on both sides", {}, placeOf(r), {}});
@@ -2192,6 +2202,31 @@ private:
     static bool framing(const Piece& p) {
         const std::string& word = textOf(p.ids[0]);
         return p.alone && word != "Q_OBJECT" && word != "Q_GADGET" && word != "Q_NAMESPACE";
+    }
+
+    // The C library and GLib have these macros. Others with such a name can mean more.
+    static bool saysExternC(const Piece& p) {
+        static const std::unordered_set<std::string> known = {"__BEGIN_DECLS", "__END_DECLS", "G_BEGIN_DECLS", "G_END_DECLS"};
+        return p.kind == Kind::MacroLine && p.ids.size() == 1 && known.count(textOf(p.ids[0])) > 0;
+    }
+
+    // A header where extern "C" changes nothing: each function that it declares is in a .c file, and it has as many beginnings as ends.
+    bool onlyDeclaresForC(const std::string& path) const {
+        const SourceFile* header = find(after_, path);
+        if (!header || isMainFile(path)) return false;
+        std::set<std::string> inC;
+        for (const Ref& r : new_.refs)
+            if (r.piece->kind == Kind::Function && r.piece->file.ends_with(".c")) inC.insert(r.piece->name);
+        int open = 0;
+        for (const Piece& p : header->pieces) {
+            if (saysExternC(p)) {
+                open += textOf(p.ids[0]).find("BEGIN") != std::string::npos ? 1 : -1;
+                if (open < 0 || open > 1 || !p.condition.empty()) return false;
+            }
+            const bool code = p.kind == Kind::Function || p.kind == Kind::Variable || p.kind == Kind::Other || p.kind == Kind::Declaration;
+            if (code && !p.inClass() && (p.kind != Kind::Declaration || !inC.count(p.name))) return false;
+        }
+        return open == 0;
     }
 
     // The other side has the same using line, under no #if that this one does not have. In a class such a line is a member.
@@ -2418,6 +2453,12 @@ private:
     bool onlyIncluded(const std::string& path) const {
         const SourceFile* was = isMainFile(path) || find(after_, path) ? nullptr : find(before_, path);
         return was && was->error.empty() && std::all_of(was->pieces.begin(), was->pieces.end(), [](const Piece& p) { return p.kind == Kind::Include || p.name == "#pragma once"; });
+    }
+
+    // "lib/new.h", when lib/ is a directory of the repository and all other headers that anybody includes from it are there.
+    bool inOwnDirectory(const Piece& p) const {
+        const std::string name = includeName(p.name), directory = name.substr(0, name.rfind('/') + 1);
+        return !directory.empty() && directory[0] != '/' && directory[0] != '.' && repository_.ownDirectory && repository_.ownDirectory(directory);
     }
 
     // <boost/a.hpp> is of   boost/,   <QString> of   Q   and "x.h" of nothing.
