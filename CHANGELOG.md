@@ -20,6 +20,7 @@ Fixed, these were a no:
 - Two equal macro lines in two files that both have a new path, like `FORWARD(a, B)`. The tool could take one for the other.
 - `"../lib/conf.h"` for `"../src/conf.h"`, when the change renames the directory and a build step writes the header.
 - `"common\/x.h"`, with a backslash and a slash.
+- An `#include` that stands under another pragma now, when the header has its own lines for the same state.
 
 The report cuts a state of a pragma that comes with a long list of conditions, and shows the place where both sides part. Before, one line could have 39,000 characters.
 
