@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(rsMovedOnly VERSION 0.16.0 LANGUAGES CXX)
+project(rsMovedOnly VERSION 0.17.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,7 +19,8 @@ add_library(rsmo STATIC
   src/pieces.cpp
   src/process.cpp
   src/reach.cpp
-  src/stdheaders.cpp)
+  src/stdheaders.cpp
+  src/surroundings.cpp)
 target_include_directories(rsmo PUBLIC src)
 target_link_libraries(rsmo PUBLIC Threads::Threads)
 if(MSVC)

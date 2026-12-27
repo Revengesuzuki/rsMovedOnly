@@ -60,9 +60,9 @@ std::optional<std::vector<TextFile>> filesWithWords(const std::string& repo, con
 // The headers of a commit with _Pragma or __pragma in them. Nothing in a partial clone.
 std::vector<TextFile> headersWithPragmas(const std::string& repo, const std::string& commit);
 
-// The headers of a commit that have a #pragma with a state in them, like pack, and other files with one of these names.
-// Not the ones to skip. Nothing in a partial clone.
-std::vector<TextFile> withStatePragmas(const std::string& repo, const std::string& commit, const std::unordered_set<std::string>& names, const std::set<std::string>& skip);
+// The C and C++ files of a commit that have a #pragma with a state in them, like pack, and other files with one of these names
+// that do. Nothing in a partial clone.
+std::vector<std::string> withStatePragmas(const std::string& repo, const std::string& commit, const std::unordered_set<std::string>& names);
 
 // These files of a commit, read in one go.
 std::vector<TextFile> readFiles(const std::string& repo, const std::string& commit, const std::vector<std::string>& paths);

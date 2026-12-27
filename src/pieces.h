@@ -61,6 +61,16 @@ struct Left {
 };
 using Leaves = std::map<std::string, Left>;
 
+// What pragmas ask for at one place: the name of a pragma -> its state.
+using States = std::map<std::string, std::string>;
+
+// What pragmas ask for at the start of a header, because of the files that include it.
+struct Entered {
+    States all;   // each of these files has it before its #include line
+    States from;  // for the same pragmas, one of the files with such a line
+    std::map<std::string, std::set<std::string>> some;  // the files do not agree: what they have, and an empty string for nothing
+};
+
 struct Piece {
     Kind kind = Kind::Other;
     std::string name;
@@ -79,7 +89,8 @@ struct Piece {
     std::string packing;      // Class, or a function with a class in it: what #pragma pack asks for at its end
     std::vector<std::string> pragmas;  // the #pragma lines that macros in it stand for. They hold for what comes after it
     Leaves leaves;            // what the headers of #include lines in it do to the code after it
-    std::map<std::string, std::string> settings;  // what other pragmas with a state ask for here, see findSettings in pieces.cpp
+    States around;            // Include: what holds at this line, for the header
+    States settings;          // what other pragmas with a state ask for here, see findSettings in pieces.cpp
 
     std::string spaces() const;   // namespaces around it: a::b, without unnamed ones
     bool unnamedSpace() const;    // inside namespace { }
@@ -101,6 +112,7 @@ struct SourceFile {
     std::string error;     // empty when every piece could be separated
     int errorLine = 0;
     Leaves leaves;         // what it does to the file that includes it
+    Entered entered;
     std::vector<size_t> lines;  // where each line starts in the text
 
     size_t startOf(int line) const;  // or npos
@@ -113,7 +125,7 @@ using PragmaMacros = std::map<std::string, std::vector<std::string>>;
 // The #include lines of a file whose headers leave something behind.
 using LeavingIncludes = std::map<std::string, Leaves>;
 
-SourceFile readSource(std::string path, std::string text, const PragmaMacros& macros = {}, const LeavingIncludes& includes = {});
+SourceFile readSource(std::string path, std::string text, const PragmaMacros& macros = {}, const LeavingIncludes& includes = {}, Entered entered = {});
 
 // Words outside of functions that can be such macros by their name, and the ones that a text defines.
 void maybePragmas(const SourceFile& file, std::set<std::string>& words);
@@ -121,6 +133,7 @@ void readPragmaMacros(const std::string& text, const std::set<std::string>& word
 
 // Each different #include line of a file.
 std::vector<std::string> includeLines(const SourceFile& file);
+std::vector<std::string> includeLines(const std::string& text);
 
 // A .c or .cpp file: a compiler starts here, so nothing comes after its last line.
 bool isMainFile(const std::string& path);
