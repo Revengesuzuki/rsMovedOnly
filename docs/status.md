@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 27 December 2026. The version in `CMakeLists.txt` is 0.20.0. All versions so far were released in this private repository, 0.1.0 on 25 December. The README has pictures since 27 December, they are in `docs/images/art`.
+Last change to this page: 27 December 2026. The version in `CMakeLists.txt` is 0.20.0. 0.1.0 to 0.19.0 were released in this private repository, the first on 25 December. 0.20.0 is not released yet: its tests passed on Linux with GCC and Clang, and `systems` has not run for it on Windows and macOS. The README has pictures since 27 December, they are in `docs/images/art`.
 
 ## Where things are
 
@@ -25,6 +25,7 @@ What counts as a move is in [decisions.md](decisions.md). Each rule has a commen
 
 ## Next, in this order
 
+0. Run `systems` for 0.20.0 and release it.
 1. A macro in front of a method that means `inline` or nothing, `LIB_INLINE void C::f()` for `void f()`. One project of 329 has it in 11 commits of 24,753, and in one of them it is all the difference. Look for other projects that are a header alone and a library as well, before writing a rule. It has to read each `#define` of the macro.
 2. A part of a list like `row(a, 1)` that goes to another file when the macro is `{#a, b},`. It is a no now, because the order can mean something. When the new file is included where the lines stood, nothing changed. Count it first.
 3. A round with projects that no round had: smaller than 1 MB, or with fewer than 30 stars. Nobody who uses the tool has to have a big project.
