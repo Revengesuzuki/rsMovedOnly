@@ -73,6 +73,8 @@ struct UnchangedFile {
 
 // What the comparison may ask about the files that did not change. All questions can cost time, so they are asked late.
 struct Repository {
+    // How much work the search for functions that were cut out of others may be, in cells of the tables in align.cpp. This many take about ten seconds.
+    size_t patience = 3'000'000'000;
     // The files of the new side that an #include with this name could mean.
     std::function<std::vector<std::string>(const std::string& name)> files;
     // The templates like config.h.in that the change touches, with their old text. Nothing for a new one.

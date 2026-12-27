@@ -18,7 +18,8 @@ struct Run {
     size_t a0 = 0, a1 = 0, b0 = 0, b1 = 0;
 };
 
-std::vector<Run> differences(const Ids& a, const Ids& b);
+// Adds to work how long it took, in cells of its table.
+std::vector<Run> differences(const Ids& a, const Ids& b, size_t* work = nullptr);
 
 // For reading: joins runs that have only one or two equal tokens between them.
 std::vector<Run> tidy(std::vector<Run> runs);
@@ -32,7 +33,7 @@ struct Part {
     std::vector<Run> runs;    // what differs between that range and the small list
 };
 
-Part findPart(const Ids& big, const Ids& small);
+Part findPart(const Ids& big, const Ids& small, size_t* work = nullptr);
 
 // Says for which of many small pieces findPart has a chance, in one go over the big one.
 class PartIndex {

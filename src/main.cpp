@@ -54,11 +54,7 @@ void print(const char* heading, const std::vector<rsmo::Finding>& list, bool all
         const rsmo::Finding& x = list[i];
         std::cout << "  " << x.title << "\n";
         const bool oldSide = x.oldAt.line > 0, newSide = x.newAt.line > 0;
-        std::cout << "    ";
-        if (oldSide) std::cout << show(x.oldAt);
-        if (oldSide && newSide) std::cout << " -> ";
-        if (newSide) std::cout << show(x.newAt);
-        std::cout << "\n";
+        if (oldSide || newSide) std::cout << "    " << (oldSide ? show(x.oldAt) : "") << (oldSide && newSide ? " -> " : "") << (newSide ? show(x.newAt) : "") << "\n";
         const size_t edits = all ? x.edits.size() : 5;
         for (size_t k = 0; k < x.edits.size() && k < edits; ++k) {
             const rsmo::Edit& e = x.edits[k];
