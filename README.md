@@ -104,7 +104,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v0.16.0
+      - uses: Revengesuzuki/rsMovedOnly@v0.17.0
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
@@ -113,7 +113,7 @@ jobs:
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/limits-light.webp"><img align="right" width="110" src="docs/images/art/limits-dark.webp" alt=""></picture>
 
-Names can mean something else in another file, and global variables may be initialized in another order. The tool does not compile anything. It follows `#include` lines only to see which files get a macro or an open `#pragma`.
+Names can mean something else in another file, and global variables may be initialized in another order. The tool does not compile anything. It follows `#include` lines only to see which files get a macro or a `#pragma` from others.
 
 Files in other languages are listed, not checked. A yes says nothing about your `CMakeLists.txt`. MATLAB and others use `.m` too, so such a file counts as Objective-C only when it has a line like `#import` or `@implementation`. An `.inc` file that looks like assembler is listed too.
 
@@ -142,6 +142,7 @@ Since then each version looks for more ways to a wrong yes. Most were found by t
 - 0.12.0 and 0.13.0: a macro goes to another header, or code with `#ifdef X` goes to a file that does not get `X`. No compiler says a word about it. The tool follows the `#include` lines of the whole repository and names such files under "Look at these yourself". In one commit that 0.11.0 gave a yes, the code under an `#ifndef` in an unchanged file was no longer compiled.
 - 0.14.0 and 0.15.0: a function leaves a `#pragma` line about it behind, or a header with `#pragma pack(push, 1)` in it. We looked at the newest commit of 607 projects, and in 34 of them a class or a function depends on a header like that. On 743 commits that touch such files no answer changed.
 - 0.16.0: the same when the header only includes another one that has the `#pragma`. In 430 projects, 35 have such headers. On 7,287 commits the report names one in 16, all with a no for other reasons.
+- 0.17.0: a file has `#pragma pack(push, 1)`, then `#include "types.h"`, then `#pragma pack(pop)`, and a class leaves `types.h`. Of 430 projects, 12 have a header between such lines that needs them. On 4,524 commits no yes became a no, and seven no answers that were wrong became a yes.
 
 Many no answers are right, because "no functional change" is often more than a move. To see how many are not, we read 100 random ones in each round. Up to 16 of them were false alarms: the code had only changed its place, and the tool did not accept something around it. The rules changed after each round, and what was found is fixed. New projects brought new kinds each time, so expect some in yours. [docs/status.md](docs/status.md) has the numbers of each round.
 

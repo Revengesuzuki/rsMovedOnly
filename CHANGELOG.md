@@ -1,5 +1,23 @@
 # Changes
 
+## 0.17.0
+
+New:
+
+- Code that goes to or comes from a header that others include between two pragma lines, like `#pragma pack(push, 1)`, `#include "types.h"`, `#pragma pack(pop)`. The classes in it are packed, and the tool knows that now. This was a yes.
+- An `#include` that leaves such a place, or goes to one, when the header has code that the pragma is about. This was a yes too.
+
+Fixed, these were a no:
+
+- A class that goes from between two pragma lines to a new header that is included there.
+- A file with a new name whose `#include` stands several times in another file, or inside a function or an enum.
+- `<b/x.h>` for `<a/x.h>` when one of them only includes the other.
+- `<lib/new.h>` for `<lib/old.h>`, when the build copies the headers to `lib/`, and a new `#include` of such a header in a file without other changes.
+- A new `#include` of a header that a build step writes, in a file without other changes.
+- `"x_moc.cpp"`, which a makefile lets Qt write from `x.h`.
+- An include guard behind an `#if ... #error ... #endif`, when the header gets another name.
+- `#include "a.h" for X`. Compilers skip the words behind the name.
+
 ## 0.16.0
 
 New:
