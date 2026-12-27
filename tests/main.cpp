@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "surroundings.h"
 #include "test.h"
 
 namespace {
@@ -50,16 +51,30 @@ rsmo::Report check(const Files& before, const Files& after, bool onlyC, const Fi
         for (auto* files : {&a, &b})
             for (rsmo::SourceFile& f : *files) f = rsmo::readSource(f.path, f.text, macros);
     for (auto* files : {&a, &b}) {
-        std::vector<std::string> paths;
-        std::map<std::string, std::string> texts;
-        for (const Files* some : {&unchanged, files == &a ? &before : &after})
-            for (const auto& [path, text] : *some) {
-                paths.push_back(path);
-                texts[path] = text;
-            }
-        rsmo::OpenPragmas open(paths, texts, macros);
-        for (rsmo::SourceFile& f : *files)
-            if (const auto includes = open.of(f); !includes.empty()) f = rsmo::readSource(f.path, f.text, macros, includes);
+        rsmo::UnchangedFiles others;
+        others.partial = unchanged.count("partial clone") > 0;
+        others.paths = [&] {
+            std::vector<std::string> paths;
+            for (const auto& [path, text] : unchanged) paths.push_back(path);
+            return paths;
+        };
+        others.lines = [&] {
+            std::vector<rsmo::FileLines> lines;
+            for (const auto& [path, text] : unchanged) lines.push_back(rsmo::linesOf(path, text));
+            return lines;
+        };
+        others.withPragmas = [&](const std::unordered_set<std::string>&) {
+            std::vector<std::string> paths;
+            for (const auto& [path, text] : unchanged)
+                if (text.find("ragma") != std::string::npos || text.find("pshpack") != std::string::npos) paths.push_back(path);
+            return paths;
+        };
+        others.texts = [&](const std::vector<std::string>& paths) {
+            std::map<std::string, std::string> texts;
+            for (const std::string& path : paths) texts[path] = unchanged.at(path);
+            return texts;
+        };
+        rsmo::HeaderPragmas(others, a, b, macros).apply(*files);
     }
     // Some unchanged files stand in the repository besides the files of the test, and one line is known from an unchanged file.
     rsmo::Repository repository;
