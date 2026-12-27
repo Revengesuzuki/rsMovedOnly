@@ -1,5 +1,28 @@
 # Changes
 
+## 0.18.0
+
+New:
+
+- A header that did not change, but stands between two pragma lines on one side only. `a.c` has `#include "types.h"` between `#pragma pack(push, 1)` and `#pragma pack(pop)`, `types.h` includes `more.h`, and that line goes to `b.c`. The classes in `more.h` are not packed any more. This was a yes.
+- `PACK_BEGIN`, `#include "types.h"`, `PACK_END` in a file that did not change. Before, only macros in the changed files counted.
+- A new `#include "x.c"` of a source file that did not change is a no, because it brings the code of that file. This was a yes with a note.
+- `import x;` of C++20 counts like an `#include`.
+
+Faster:
+
+- The programs that the tool starts run without a UTF-8 locale. With one, `git grep` needed minutes for some repositories with a big PDF file in them.
+- `git grep` reads only C, C++ and Objective-C files, and no question goes to git twice.
+- Files with a list of thousands of `{1, "a"},` lines, and changes with thousands of new functions or declarations.
+
+Fixed, these were a no:
+
+- Two equal macro lines in two files that both have a new path, like `FORWARD(a, B)`. The tool could take one for the other.
+- `"../lib/conf.h"` for `"../src/conf.h"`, when the change renames the directory and a build step writes the header.
+- `"common\/x.h"`, with a backslash and a slash.
+
+The report cuts a state of a pragma that comes with a long list of conditions, and shows the place where both sides part. Before, one line could have 39,000 characters.
+
 ## 0.17.0
 
 New:
