@@ -140,6 +140,29 @@ size_t runTokens(const std::vector<Run>& runs) {
     return all;
 }
 
+// How many places in the big list have to start like some place in the small one.
+static size_t wantedHits(const Ids& small) { return std::max<size_t>(4, (small.size() - kGram + 1) * 3 / 10); }
+
+void PartIndex::add(int name, const Ids& small) {
+    if (small.size() < kSmallestPart) return;
+    for (size_t j = 0; j + kGram <= small.size(); ++j) {
+        std::vector<size_t>& some = grams_[gramAt(small, j)];
+        if (some.empty() || some.back() != smalls_.size()) some.push_back(smalls_.size());
+    }
+    smalls_.push_back({name, wantedHits(small)});
+}
+
+std::vector<int> PartIndex::candidates(const Ids& big) const {
+    std::vector<size_t> hits(smalls_.size(), 0);
+    for (size_t i = 0; !smalls_.empty() && i + kGram <= big.size(); ++i)
+        if (const auto some = grams_.find(gramAt(big, i)); some != grams_.end())
+            for (const size_t k : some->second) ++hits[k];
+    std::vector<int> found;
+    for (size_t k = 0; k < smalls_.size(); ++k)
+        if (hits[k] >= smalls_[k].wanted) found.push_back(smalls_[k].name);
+    return found;
+}
+
 Part findPart(const Ids& big, const Ids& small) {
     Part part;
     if (small.size() < kSmallestPart || big.size() < kGram) return part;
@@ -149,7 +172,7 @@ Part findPart(const Ids& big, const Ids& small) {
     std::vector<size_t> hits;
     for (size_t i = 0; i + kGram <= big.size(); ++i)
         if (grams.count(gramAt(big, i))) hits.push_back(i);
-    const size_t wanted = std::max<size_t>(4, (small.size() - kGram + 1) * 3 / 10);
+    const size_t wanted = wantedHits(small);
     if (hits.size() < wanted) return part;
 
     // the stretch of the big list, not much longer than the small one, with the most hits

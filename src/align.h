@@ -5,6 +5,10 @@
 
 #include <vector>
 
+#include <cstdint>
+#include <unordered_map>
+#include <vector>
+
 #include "pieces.h"
 
 namespace rsmo {
@@ -29,5 +33,20 @@ struct Part {
 };
 
 Part findPart(const Ids& big, const Ids& small);
+
+// Says for which of many small pieces findPart has a chance, in one go over the big one.
+class PartIndex {
+public:
+    void add(int name, const Ids& small);
+    std::vector<int> candidates(const Ids& big) const;  // in the order they came in
+
+private:
+    struct Small {
+        int name;
+        size_t wanted;
+    };
+    std::vector<Small> smalls_;
+    std::unordered_map<std::uint64_t, std::vector<size_t>> grams_;  // -> smalls_, each once
+};
 
 }  // namespace rsmo

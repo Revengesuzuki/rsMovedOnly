@@ -25,6 +25,8 @@ struct UnchangedFiles {
     // The C and C++ files that have a #pragma with a state in them, and other files with one of these names that have one.
     std::function<std::vector<std::string>(const std::unordered_set<std::string>& names)> withPragmas;
     std::function<std::map<std::string, std::string>(const std::vector<std::string>& paths)> texts;
+    // The C and C++ files that have one of these words.
+    std::function<std::vector<std::string>(const std::vector<std::string>& words)> withWords;
 };
 
 // Reads the changed files again when a #pragma pack or something like it in another file holds for them: when a header leaves it
@@ -34,10 +36,14 @@ public:
     using Files = std::vector<SourceFile>;
 
     HeaderPragmas(UnchangedFiles unchanged, const Files& before, const Files& after, PragmaMacros macros);
-    void apply(Files& files);
+    // The headers that did not change and that only changed files include, directly or through others like them, with what holds at their start.
+    std::map<std::string, Entered> apply(Files& files);
 
 private:
     void load(const std::vector<std::string>& paths);
+    void learnMacros(const Files& before, const Files& after);
+    // Whether an unchanged file has an #include line with such a #pragma in force.
+    bool wraps(const std::string& path);
 
     UnchangedFiles unchanged_;
     PragmaMacros macros_;
@@ -45,6 +51,8 @@ private:
     std::set<std::string> moving_;              // changed headers that code went to or came from, by its names
     std::map<std::string, std::string> texts_;  // of unchanged files
     std::map<std::string, bool> open_;          // whether an unchanged header leaves something itself
+    std::map<std::string, bool> wraps_;
+    bool rearranged_ = false;                   // an #include or a #pragma came, went or changed its place
     std::optional<std::vector<FileLines>> lines_;
     std::vector<std::string> paths_;
 };

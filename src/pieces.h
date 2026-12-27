@@ -69,6 +69,7 @@ struct Entered {
     States all;   // each of these files has it before its #include line
     States from;  // for the same pragmas, one of the files with such a line
     std::map<std::string, std::set<std::string>> some;  // the files do not agree: what they have, and an empty string for nothing
+    bool sure = false;  // a file includes it, and its line can mean no other file
 };
 
 struct Piece {
@@ -128,6 +129,7 @@ using LeavingIncludes = std::map<std::string, Leaves>;
 SourceFile readSource(std::string path, std::string text, const PragmaMacros& macros = {}, const LeavingIncludes& includes = {}, Entered entered = {});
 
 // Words outside of functions that can be such macros by their name, and the ones that a text defines.
+bool maybePragma(const std::string& word);
 void maybePragmas(const SourceFile& file, std::set<std::string>& words);
 void readPragmaMacros(const std::string& text, const std::set<std::string>& words, PragmaMacros& macros);
 

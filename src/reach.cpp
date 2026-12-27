@@ -125,6 +125,7 @@ std::string includeName(const std::string& directive) {
     if (b == std::string::npos || (b != directive.size() - 1 && directive[b + 1] != ' ')) return {};  // compilers skip what comes after it
     std::string name = directive.substr(a + 1, b - a - 1);
     std::replace(name.begin(), name.end(), '\\', '/');  // Visual C++ takes both
+    name.erase(std::unique(name.begin(), name.end(), [](char x, char y) { return x == '/' && y == '/'; }), name.end());
     return name;
 }
 
@@ -275,6 +276,11 @@ Entered EnteredPragmas::look(size_t file, bool every) {
         }
         for (auto& [name, some] : result.some)
             if (!states.count(name)) some.insert("");
+        for (const auto& [name, some] : outer.some) {  // the files that include the outer one do not agree
+            if (states.count(name)) continue;
+            result.some[name].insert("");
+            result.some[name].insert(some.begin(), some.end());
+        }
         any = true;
         std::erase_if(result.all, [&](const auto& state) { return result.some[state.first].size() > 1; });
     };
@@ -295,6 +301,7 @@ Entered EnteredPragmas::look(size_t file, bool every) {
         else if (!found) add({}, outer, path);  // the line stands inside of a class, or in code that nobody can read
     }
     if (!sure) result.all.clear();
+    result.sure = sure;
     std::erase_if(result.some, [](const auto& states) { return states.second.size() < 2; });
     return result;
 }
