@@ -50,43 +50,47 @@ rsmo::Report check(const Files& before, const Files& after, bool onlyC, const Fi
     if (!macros.empty())
         for (auto* files : {&a, &b})
             for (rsmo::SourceFile& f : *files) f = rsmo::readSource(f.path, f.text, macros);
-    std::map<std::string, rsmo::Entered> entered, enteredNow;
-    for (auto* files : {&a, &b}) {
-        rsmo::UnchangedFiles others;
-        others.partial = unchanged.count("partial clone") > 0;
-        others.paths = [&] {
-            std::vector<std::string> paths;
-            for (const auto& [path, text] : unchanged) paths.push_back(path);
-            return paths;
-        };
-        others.lines = [&] {
-            std::vector<rsmo::FileLines> lines;
-            for (const auto& [path, text] : unchanged) lines.push_back(rsmo::linesOf(path, text));
-            return lines;
-        };
-        others.withPragmas = [&](const std::unordered_set<std::string>&) {
-            std::vector<std::string> paths;
-            for (const auto& [path, text] : unchanged)
-                if (text.find("ragma") != std::string::npos || text.find("pshpack") != std::string::npos) paths.push_back(path);
-            return paths;
-        };
-        others.texts = [&](const std::vector<std::string>& paths) {
-            std::map<std::string, std::string> texts;
-            for (const std::string& path : paths) texts[path] = unchanged.at(path);
-            return texts;
-        };
-        others.withWords = [&](const std::vector<std::string>& asked) {
-            std::vector<std::string> paths;
-            for (const auto& [path, text] : unchanged)
-                if (std::any_of(asked.begin(), asked.end(), [&](const std::string& word) { return text.find(word) != std::string::npos; })) paths.push_back(path);
-            return paths;
-        };
-        (files == &a ? entered : enteredNow) = rsmo::HeaderPragmas(others, a, b, macros).apply(*files);
-    }
+    rsmo::UnchangedFiles others;
+    others.partial = unchanged.count("partial clone") > 0;
+    others.paths = [&] {
+        std::vector<std::string> paths;
+        for (const auto& [path, text] : unchanged) paths.push_back(path);
+        return paths;
+    };
+    others.lines = [&] {
+        std::vector<rsmo::FileLines> lines;
+        for (const auto& [path, text] : unchanged) {
+            const std::string written = rsmo::templateOf(path);
+            lines.push_back(written.empty() ? rsmo::linesOf(path, text) : rsmo::FileLines{written, {}, {}});
+        }
+        return lines;
+    };
+    others.withPragmas = [&](const std::unordered_set<std::string>&) {
+        std::vector<std::string> paths;
+        for (const auto& [path, text] : unchanged)
+            for (size_t at = text.find("ragma"); at != std::string::npos; at = text.find("ragma", at + 1))
+                if (text.compare(at, 10, "ragma once") != 0 && (paths.empty() || paths.back() != path)) paths.push_back(path);  // git grep does not find it either
+        for (const auto& [path, text] : unchanged)
+            if (text.find("pshpack") != std::string::npos) paths.push_back(path);
+        return paths;
+    };
+    others.texts = [&](const std::vector<std::string>& paths) {
+        std::map<std::string, std::string> texts;
+        for (const std::string& path : paths) texts[path] = unchanged.at(path);
+        return texts;
+    };
+    others.withWords = [&](const std::vector<std::string>& asked) {
+        std::vector<std::string> paths;
+        for (const auto& [path, text] : unchanged)
+            if (std::any_of(asked.begin(), asked.end(), [&](const std::string& word) { return text.find(word) != std::string::npos; })) paths.push_back(path);
+        return paths;
+    };
+    rsmo::HeaderPragmas headers(others, a, b, macros);
     // Some unchanged files stand in the repository besides the files of the test, and one line is known from an unchanged file.
     rsmo::Repository repository;
-    repository.enteredBefore = entered;
-    repository.enteredAfter = enteredNow;
+    repository.enteredBefore = headers.apply(a);
+    repository.enteredAfter = headers.apply(b);
+    repository.readUnder = [&](const std::string& path, const std::string& text, rsmo::Entered from) { return headers.read(path, text, std::move(from)); };
     repository.files = [&](const std::string& name) {
         std::vector<std::string> found;
         std::vector<std::string> all = {"present.h", "other.h", "one/twin.h", "two/twin.h", "proto/new/x.proto", "proto/new/y.mojom", "qapi/dump.json", "forms/window.ui"};

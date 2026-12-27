@@ -1679,6 +1679,19 @@ TEST(a_header_that_did_not_change_leaves_the_lines) {
     const Files outer = {{"types.h", once + more}, {"more.h", around.at("more.h")}};
     EXPECT(no(check({{"a.c", push + types + pop + f + g}}, {{"a.c", types + f}, {"b.c", g}}, false, outer)));
     EXPECT(yes(check({{"a.c", push + types + pop + f + g}}, {{"a.c", push + types + pop + f}, {"b.c", g}}, false, outer)));
+    // the lines themselves come or go, and nothing else in the repository has one
+    const Report off = check({{"a.c", push + types + pop + f + g}}, {{"a.c", types + f}, {"b.c", g}}, false, outer);
+    EXPECT(mentions(off.differences, "types.h did not change") || mentions(off.differences, "more.h did not change, but it stands under no #pragma pack, was under #pragma pack 1"));
+    EXPECT(mentions(check({{"a.c", types + f + g}}, {{"a.c", push + types + pop + f}, {"b.c", g}}, false, outer).differences, "more.h did not change, but it stands under #pragma pack 1 from a.c, was under no #pragma pack"));
+    // more.h has such lines itself
+    const std::string own = "struct T { char a; int b; };\n", pack = "#define PACK_BEGIN _Pragma(\"pack(push, 1)\")\n#define PACK_END _Pragma(\"pack(pop)\")\n";
+    EXPECT(yes(check(before, after, false, {{"a.c", push + types + pop}, {"more.h", once + push + own + pop}})));
+    EXPECT(yes(check(before, after, false, {{"a.c", push + types + pop}, {"pack.h", pack}, {"more.h", once + "#include \"pack.h\"\nPACK_BEGIN\n" + own + "PACK_END\n"}})));
+    EXPECT(yes(check(before, after, false, {{"a.c", push + types + pop}, {"on.h", push}, {"off.h", pop}, {"more.h", once + "#include \"on.h\"\n" + own + "#include \"off.h\"\n"}})));
+    EXPECT(yes(check(before, after, false, {{"a.c", push + types + pop}, {"more.h", once + "#ifdef A\n" + push + own + pop + "#endif\n"}})));
+    EXPECT(no(check(before, after, false, {{"a.c", push + types + pop}, {"more.h", once + "#ifdef A\n#pragma pack(push, 2)\n#endif\n" + own + "#ifdef A\n" + pop + "#endif\n"}})));
+    // a build step writes more.h
+    EXPECT(yes(check(before, after, false, {{"a.c", push + types + pop}, {"more.h.in", once + "int t();\n"}})));
     // b.c has the same line, nothing in the header cares, or others include it too
     EXPECT(yes(check(before, after, false, {{"a.c", push + types + pop}, {"more.h", once + "int t();\n"}})));
     EXPECT(yes(check(before, {{"types.h", once + s}, {"b.c", more + f}}, false, {{"a.c", push + types + pop}, {"more.h", around.at("more.h")}, {"c.c", more}})));
