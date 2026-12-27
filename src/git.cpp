@@ -59,9 +59,14 @@ std::map<std::string, std::string> readBlobs(const std::string& repo, const std:
 
 }  // namespace
 
+// The ends of names of C, C++ and Objective-C files.
+const std::unordered_set<std::string>& sourceEnds() {
+    static const std::unordered_set<std::string> all = {"c",  "cc",  "cpp", "cxx", "c++", "h",   "hh",  "hpp",  "hxx", "h++",
+                                                        "inl", "ipp", "tpp", "tcc", "txx", "inc", "ixx", "cppm", "cu", "cuh", "m",   "mm",  "ino"};
+    return all;
+}
+
 bool isSourcePath(const std::string& path) {
-    static const std::unordered_set<std::string> known = {"c",  "cc",  "cpp", "cxx", "c++", "h",   "hh",  "hpp",  "hxx", "h++",
-                                                          "inl", "ipp", "tpp", "tcc", "txx", "inc", "ixx", "cppm", "cu", "cuh", "m",   "mm",  "ino"};
     const size_t slash = path.rfind('/');
     const size_t dot = path.rfind('.');
     if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) return false;
@@ -69,7 +74,7 @@ bool isSourcePath(const std::string& path) {
     std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c); });
     if (name.starts_with("doxyfile")) return false;  // Doxyfile.c++ has settings of Doxygen
     if (name == "makefile.inc" || name.ends_with(".mk.inc") || name.ends_with(".dsc.inc") || name.ends_with(".fdf.inc")) return false;  // files of make and of firmware builds
-    return known.count(name.substr(name.rfind('.') + 1)) > 0;
+    return sourceEnds().count(name.substr(name.rfind('.') + 1)) > 0;
 }
 
 // MATLAB and others use .m too. Objective-C code has at least one of these lines.
@@ -215,20 +220,22 @@ bool hasLine(const std::string& text, const std::string& wanted) {
 
 namespace {
 
-// What git grep -l -z found, with the texts.
-std::optional<std::vector<TextFile>> filesOf(const std::string& repo, const std::string& commit, const std::vector<std::string>& grep, const std::function<bool(const std::string&)>& wanted = {}) {
-    const ProcessResult r = runProcess(grep, {}, true);
+// What git grep -l -z found.
+std::optional<std::vector<std::string>> pathsOf(const std::string& commit, const ProcessResult& r) {
     if (r.status != 0 && r.status != 1) return std::nullopt;  // 1: no file has them
     std::vector<std::string> paths;
     for (size_t at = 0; at < r.out.size();) {  // COMMIT:PATH
         const size_t end = std::min(r.out.find('\0', at), r.out.size());
         const std::string name = r.out.substr(at, end - at);
         at = end + 1;
-        if (name.size() <= commit.size()) continue;
-        std::string path = name.substr(commit.size() + 1);
-        if (!wanted || wanted(path)) paths.push_back(std::move(path));
+        if (name.size() > commit.size()) paths.push_back(name.substr(commit.size() + 1));
     }
-    return readFiles(repo, commit, paths);
+    return paths;
+}
+
+std::optional<std::vector<TextFile>> filesOf(const std::string& repo, const std::string& commit, const std::vector<std::string>& grep) {
+    const auto paths = pathsOf(commit, runProcess(grep, {}, true));
+    return paths ? std::optional(readFiles(repo, commit, *paths)) : std::nullopt;
 }
 
 }  // namespace
@@ -261,23 +268,17 @@ std::vector<TextFile> headersWithPragmas(const std::string& repo, const std::str
     return filesOf(repo, commit, {"git", "-C", repo, "grep", "-I", "-F", "-l", "-z", "--full-name", "-e", "_Pragma", "-e", "__pragma", commit, "--", ":/*.h", ":/*.hh", ":/*.hpp", ":/*.hxx", ":/*.inc", ":/*.inl"}).value_or(std::vector<TextFile>());
 }
 
-std::vector<TextFile> withStatePragmas(const std::string& repo, const std::string& commit, const std::unordered_set<std::string>& names, const std::set<std::string>& skip) {
+std::vector<std::string> withStatePragmas(const std::string& repo, const std::string& commit, const std::unordered_set<std::string>& names) {
     if (isPartial(repo)) return {};
     const std::string words =
         "(ragma[ \t(]+\"?(pack|optimize|float_control|runtime_checks|managed|unmanaged|fenv_access|fp_contract|data_seg|bss_seg|const_seg|code_seg|init_seg|execution_character_set|options[ \t]+align|STDC|"
         "clang[ \t]+(attribute|fp|optimize|section)|GCC[ \t]+(visibility|optimize|target|p[a-z]+_options|reset_options)|omp[ \t]+[a-z \t]*declare[ \t]+target)|pshpack|poppack)";
     std::vector<std::string> ask = {"git", "-C", repo, "grep", "-a", "-E", "-l", "-z", "--full-name", "-e", words, commit, "--"};
-    std::unordered_set<std::string> ends;
-    for (const std::string end : {"h", "hh", "hpp", "hxx", "h++", "inl", "ipp", "tpp", "tcc", "txx", "inc", "cuh"}) {
-        ends.insert(end);
-        ask.push_back(":(top,icase)*." + end);
-    }
+    for (const std::string& end : sourceEnds()) ask.push_back(":(top,icase)*." + end);
     size_t others = 0;
-    for (const std::string& name : names)  // pack.def, or x.c that somebody includes. A command line has a limit
-        if (!name.empty() && !ends.count(name.substr(name.rfind('.') + 1)) && name.find_first_of("*?[\\\n") == std::string::npos && ++others <= 200) ask.insert(ask.end(), {":(top,glob)**/" + name});
-    return filesOf(repo, commit, ask, [&](const std::string& path) {
-               return !skip.count(path) && (names.count(path.substr(path.rfind('/') + 1)) || (isSourcePath(path) && !isMainFile(path)));
-           }).value_or(std::vector<TextFile>());
+    for (const std::string& name : names)  // pack.def, which somebody includes. A command line has a limit
+        if (!name.empty() && !isSourcePath(name) && name.find_first_of("*?[\\\n") == std::string::npos && ++others <= 200) ask.insert(ask.end(), {":(top,glob)**/" + name});
+    return pathsOf(commit, runProcess(ask, {}, true)).value_or(std::vector<std::string>());
 }
 
 // -a below: .gitattributes can call a header binary to keep it out of diffs.

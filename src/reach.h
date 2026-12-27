@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <set>
 #include <string>
@@ -54,7 +55,8 @@ public:
     // paths: all files that an #include can mean. texts: the ones that may leave something, the others leave nothing.
     OpenPragmas(const std::vector<std::string>& paths, std::map<std::string, std::string> texts, PragmaMacros macros);
     // A line that can mean two files which do not leave the same is left out.
-    LeavingIncludes of(const SourceFile& file);
+    LeavingIncludes of(const std::string& path, const std::vector<std::string>& includeLines);
+    LeavingIncludes of(const SourceFile& file) { return of(file.path, includeLines(file)); }
 
 private:
     const Leaves& leftBy(const std::string& path);
@@ -74,7 +76,13 @@ public:
     // counts only when sure is false.
     std::vector<char> reading(const std::set<std::string>& paths, bool sure) const;
     std::vector<char> readBy(const std::set<std::string>& paths) const;  // the other way round: all that these can read, and they themselves
+    struct Reader {
+        size_t file;
+        bool sure;
+    };
+    const std::vector<Reader>& readers(size_t file) const { return readers_[file]; }  // the files with an #include of it
     bool isRoot(size_t file) const;  // a compiler starts with it, or nobody includes it
+    bool means(size_t file, const std::string& name, size_t other) const;  // whether an #include with this name in file can be the other one
     std::optional<size_t> find(const std::string& path) const;
     const FileLines& file(size_t i) const { return *files_[i]; }
     size_t size() const { return files_.size(); }
@@ -82,11 +90,26 @@ public:
 private:
     std::vector<const FileLines*> files_;
     std::unordered_map<std::string, size_t> index_;  // path -> file
-    struct Reader {
-        size_t file;
-        bool sure;
-    };
-    std::vector<std::vector<Reader>> readers_;       // file -> the files with an #include of it
+    std::vector<std::vector<Reader>> readers_;
+};
+
+// What pragmas with a state ask for at the start of a header, because of the files that include it.
+class EnteredPragmas {
+public:
+    // speaking: the files that have such a pragma or include a header that leaves one open. read gives one of them with its pieces.
+    using Read = std::function<const SourceFile&(const std::string& path, const Entered& entered)>;
+    EnteredPragmas(const IncludeGraph& graph, const std::set<std::string>& speaking, Read read);
+    Entered of(const std::string& path);
+
+private:
+    // every: ask all files that include it, also when it is clear that they do not agree.
+    Entered look(size_t file, bool every);
+    Entered at(size_t file);
+
+    const IncludeGraph& graph_;
+    Read read_;
+    std::vector<char> speaks_, possible_;  // possible_: one of the speaking files reads it
+    std::unordered_map<size_t, std::optional<Entered>> known_;  // nothing while it is being looked up
 };
 
 }  // namespace rsmo

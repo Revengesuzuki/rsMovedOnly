@@ -287,10 +287,11 @@ std::string writtenFrom(const std::string& name) {
             const size_t from = file + std::char_traits<char>::length(start);
             return name.substr(0, file) + name.substr(from, name.size() - from - 2) + ".json";
         }
-    // Qt writes ui_x.h from x.ui, moc_x.cpp from x.h, and x.moc from x.cpp.
+    // Qt writes ui_x.h from x.ui, moc_x.cpp from x.h, and x.moc from x.cpp. Some makefiles say x_moc.cpp.
     const std::string last = name.substr(file);
     if (last.size() > 5 && last.starts_with("ui_") && last.ends_with(".h")) return name.substr(0, file) + last.substr(3, last.size() - 5) + ".ui";
     if (last.size() > 8 && last.starts_with("moc_") && last.ends_with(".cpp")) return name.substr(0, file) + last.substr(4, last.size() - 8) + ".h";
+    if (last.size() > 8 && last.ends_with("_moc.cpp")) return name.substr(0, name.size() - 8) + ".h";
     if (last.size() > 4 && last.ends_with(".moc")) return name.substr(0, name.size() - 4) + ".cpp";
     for (const auto& [end, source] : kinds)
         if (name.size() > end.size() && name.ends_with(end)) return name.substr(0, name.size() - end.size()) + source;
@@ -350,11 +351,13 @@ public:
         matchVersionIds();
         matchErrorLines();
         matchNestedClasses();
+        findRenamed();
         matchInnerIncludes();
         matchMisplaced();
         matchOtherConditions();
         comparePacking();
         compareSettings();
+        compareIncluded();
         namespaceWords();
         staticVariables();
         oldGuards();
@@ -912,6 +915,30 @@ private:
         return last;
     }
 
+    // The file with the line that a state comes from, when no line between the start of the piece's file and the piece says anything about it.
+    // The file includes this one, or includes one that does.
+    static std::string enteredFrom(const std::vector<SourceFile>& files, const Piece& piece, const std::string& pragma) {
+        const auto file = std::find_if(files.begin(), files.end(), [&](const SourceFile& f) { return f.path == piece.file; });
+        if (file == files.end()) return {};
+        const auto from = file->entered.from.find(pragma);
+        if (from == file->entered.from.end()) return {};
+        for (const Piece& p : file->pieces) {
+            if (p.line >= piece.line) break;
+            if (p.leaves.count(pragma) || (p.kind == Kind::Directive && p.name.rfind("#pragma " + pragma, 0) == 0)) return {};
+            for (const std::string& line : p.pragmas)
+                if (line.rfind("#pragma " + pragma, 0) == 0) return {};
+        }
+        return from->second;
+    }
+
+    // Some of the files that include this one have the state in front of the line, and others do not.
+    static bool sometimes(const std::vector<SourceFile>& files, const Piece& piece, const std::string& pragma, const std::optional<std::string>& state) {
+        const auto file = std::find_if(files.begin(), files.end(), [&](const SourceFile& f) { return f.path == piece.file; });
+        if (file == files.end()) return false;
+        const auto some = file->entered.some.find(pragma);
+        return some != file->entered.some.end() && some->second.count(state.value_or("")) > 0;
+    }
+
     // Whether the file without the state can get the same header through another one. OpenPragmas is silent when a name can mean two files.
     bool throughOthers(const Piece& a, const Piece& b, const std::string& pragma, bool stateBefore) {
         const Piece* from = leftBy(stateBefore ? before_ : after_, stateBefore ? a : b, pragma);
@@ -941,7 +968,9 @@ private:
 
     // The header that the state comes from, when the file does not name it itself and the state holds only under an #if. Or nothing.
     static std::string maybeFarAway(const std::vector<SourceFile>& files, const Piece& p, const std::string& pragma, const std::optional<std::string>& value) {
-        const Piece* from = value && value->find(" under '") != std::string::npos ? leftBy(files, p, pragma) : nullptr;
+        const bool conditional = value && value->find(" under '") != std::string::npos;
+        if (std::string file = conditional ? enteredFrom(files, p, pragma) : std::string(); !file.empty()) return file;
+        const Piece* from = conditional ? leftBy(files, p, pragma) : nullptr;
         const std::vector<std::string> names = from ? includeNames(*from) : std::vector<std::string>();
         return names.empty() || canMean(names.back(), from->leaves.at(pragma).from) ? std::string() : from->leaves.at(pragma).from;
     }
@@ -949,6 +978,7 @@ private:
     // State of a pragma at a piece, for people.
     static std::string stateAt(const std::vector<SourceFile>& files, const Piece& p, const std::string& pragma, const std::optional<std::string>& value) {
         if (!value) return "no #pragma " + pragma;
+        if (const std::string file = enteredFrom(files, p, pragma); !file.empty()) return "#pragma " + pragma + " " + *value + " from " + file + ", which includes " + p.file;
         const Piece* from = leftBy(files, p, pragma);
         const std::vector<std::string> names = from ? includeNames(*from) : std::vector<std::string>();
         if (names.empty()) return "#pragma " + pragma + " " + *value;
@@ -970,7 +1000,9 @@ private:
         const bool far = !header.empty();
         if (!maybeSame && far && !saidFar_.insert(pragma + "\n" + header).second) return;  // half of the files may have it
         if (maybeSame) what += ". " + (now ? a.piece->file : b.piece->file) + " can get that header through another one, and then it is the same";
-        (maybeSame || far ? out_.notes : out_.differences).push_back({label(*b.piece) + what, placeOf(a), placeOf(b), {}});
+        const bool someBefore = sometimes(before_, *a.piece, pragma, now), someAfter = sometimes(after_, *b.piece, pragma, was);
+        if (!maybeSame && (someBefore || someAfter)) what += ". Some of the files that include " + (someAfter ? b.piece->file : a.piece->file) + " have such a line, and others do not";
+        (maybeSame || someBefore || someAfter || far ? out_.notes : out_.differences).push_back({label(*b.piece) + what, placeOf(a), placeOf(b), {}});
     }
 
     // #pragma pack around a class is part of its layout.
@@ -997,6 +1029,46 @@ private:
             for (const std::string& name : names) {
                 const auto of = [&](const Piece& p) { return p.settings.count(name) ? std::optional(p.settings.at(name)) : std::nullopt; };
                 if (of(*a.piece) != of(*b.piece)) otherState(a, b, name, of(*a.piece), of(*b.piece), &said);
+            }
+        }
+    }
+
+    // Whether a pragma in front of the #include of this header says something about a class or a function in it.
+    bool concerns(const std::string& path, const std::string& pragma, const std::optional<std::string>& was, const std::optional<std::string>& now) const {
+        const SourceFile* changed = find(after_, path);
+        const std::string text = changed ? changed->text : repository_.text ? repository_.text(path) : std::string();
+        const auto with = [&](const std::optional<std::string>& state) {
+            Entered entered;
+            if (state) entered.all[pragma] = *state;
+            return readSource(path, text, {}, {}, std::move(entered));
+        };
+        const SourceFile a = with(was), b = with(now);
+        for (size_t i = 0; i < a.pieces.size() && i < b.pieces.size(); ++i)
+            if (a.pieces[i].packing != b.pieces[i].packing || a.pieces[i].settings != b.pieces[i].settings) return true;
+        return false;
+    }
+
+    // #pragma pack(push, 1)  #include "types.h"  #pragma pack(pop)     The classes in types.h follow the lines around the #include.
+    void compareIncluded() {
+        for (const Ref& a : old_.refs) {
+            if (a.partner < 0 || a.piece->kind != Kind::Include) continue;
+            const Ref& b = new_.refs[static_cast<size_t>(a.partner)];
+            if (a.piece->around == b.piece->around || a.piece->file != b.piece->file || !a.piece->leaves.empty()) continue;
+            std::set<std::string> names;
+            for (const Piece* p : {a.piece, b.piece})
+                for (const auto& [name, value] : p->around) names.insert(name);
+            std::vector<std::string> files;
+            for (const std::string& name : names) {
+                const auto of = [&](const Piece& p) { return p.around.count(name) ? std::optional(p.around.at(name)) : std::nullopt; };
+                const auto was = of(*a.piece), now = of(*b.piece);
+                if (was == now || !enteredFrom(before_, *a.piece, name).empty() || !enteredFrom(after_, *b.piece, name).empty()) continue;
+                if (files.empty()) files = filesNamed(b.piece->file, includeName(b.piece->name));
+                if (files.size() != 1 || !concerns(files[0], name, was, now)) continue;
+                std::string header = maybeFarAway(before_, *a.piece, name, was);
+                if (header.empty()) header = maybeFarAway(after_, *b.piece, name, now);
+                if (!header.empty() && !saidFar_.insert(name + "\n" + header).second) continue;
+                (header.empty() ? out_.differences : out_.notes)
+                    .push_back({label(*b.piece) + " stands under " + stateAt(after_, *b.piece, name, now) + ", was under " + stateAt(before_, *a.piece, name, was), placeOf(a), placeOf(b), {}});
             }
         }
     }
@@ -1895,6 +1967,20 @@ private:
             (isNew ? x.newAt : x.oldAt) = placeOf(ref);
             out_.adjusted.push_back(std::move(x));
         };
+        std::unordered_set<std::string> copies;  // lib/   when an old line has <lib/x.h> for src/deep/x.h
+        const auto directory = [](const std::string& name) { return name.substr(0, name.rfind('/') + 1); };
+        for (const Ref& r : old_.refs) {
+            if (r.piece->kind != Kind::Include) continue;
+            const std::string name = includeName(r.piece->name);
+            if (name.find('/') == std::string::npos || copies.count(directory(name))) continue;
+            const std::string from = copiedFrom(r.piece->file, name);
+            const auto another = [&](const SourceFile& f) { return f.path != from && lastPartOf(f.path) == lastPartOf(from); };
+            if (!from.empty() && std::none_of(before_.begin(), before_.end(), another)) copies.insert(directory(name));
+        }
+        const auto isThere = [&](const Piece& p) {
+            const std::string name = includeName(p.name);
+            return !filesNamed(p.file, name).empty() || writtenByBuild(name) || (copies.count(directory(name)) && !copiedFrom(p.file, name).empty());
+        };
         std::string why;
         for (Ref& r : new_.refs) {
             if (r.partner != -1) continue;
@@ -1925,7 +2011,7 @@ private:
                     r.partner = kExplained;
                     out_.notes.push_back({label(p) + " was " + label(*was) + ". Neither is in the repository, so a tool may write it", {was->file, was->line}, placeOf(r), {}});
                 } else if (concerned(p.file)) {
-                    std::optional<bool> known = !filesNamed(p.file, includeName(p.name)).empty() || namesNewFile(includeName(p.name)) || writtenByBuild(includeName(p.name));
+                    std::optional<bool> known = isThere(p) || namesNewFile(includeName(p.name));
                     if (!*known && repository_.includedBefore) known = repository_.includedBefore(p.name);
                     if (known && !*known && newCrowd.at(crowdKey(p)) == 1) {
                         const std::string library = libraryOf(includeName(p.name));
@@ -1943,7 +2029,7 @@ private:
                         ++out_.notLookedUp;
                         out_.differences.push_back({label(p) + " was in none of the old files, and a partial clone cannot tell whether unchanged files use it", {}, placeOf(r), {}});
                     }
-                } else if (!gaveCode.empty() && newCrowd.at(crowdKey(p)) == 1 && !filesNamed(p.file, includeName(p.name)).empty()) {
+                } else if (!gaveCode.empty() && newCrowd.at(crowdKey(p)) == 1 && isThere(p)) {
                     r.partner = kExplained;
                     out_.notes.push_back({label(p) + " is new in " + p.file + ", where no code came or went. What it brings is not checked", {}, placeOf(r), {}});
                 }
@@ -2312,8 +2398,77 @@ private:
         return found;
     }
 
+    // Files that have a new name, with all of their code in it.
+    void findRenamed() {
+        std::unordered_map<const SourceFile*, std::unordered_set<const SourceFile*>> went;
+        for (const Ref& r : old_.refs)
+            if (counts(*r.piece)) went[r.file].insert(r.partner < 0 ? nullptr : new_.refs[static_cast<size_t>(r.partner)].file);
+        std::unordered_set<std::string> stayed;
+        for (const SourceFile& f : after_) stayed.insert(f.path);
+        for (const SourceFile& was : before_) {
+            if (stayed.count(was.path)) continue;
+            const auto& files = went[&was];
+            const SourceFile* to = files.size() == 1 ? *files.begin() : nullptr;
+            bool whole = to != nullptr;
+            if (!was.error.empty() || files.empty()) {
+                const auto same = std::find_if(after_.begin(), after_.end(), [&](const SourceFile& f) { return !find(before_, f.path) && sameContent(was, f); });
+                to = same == after_.end() ? nullptr : &*same;
+                whole = to != nullptr;
+            }
+            if (whole && !find(before_, to->path)) renamed_[was.path] = to->path;
+        }
+    }
+
+    // The new path of the header that an old #include names, when it has a new name now.
+    std::string renamedTo(const Piece& oldPiece, const std::string& oldName) const {
+        if (renamed_.empty() || oldName.empty() || !filesNamed(oldPiece.file, oldName).empty()) return {};
+        std::string found;
+        for (const auto& [was, now] : renamed_) {
+            if (plainPath(oldPiece.file.substr(0, oldPiece.file.rfind('/') + 1) + oldName) == was) return now;
+            if (!canMean(oldName, was)) continue;
+            if (!found.empty()) return {};
+            found = now;
+        }
+        if (!found.empty() || oldName.find('/') == std::string::npos) return found;
+        // <lib/x.h>   when a build step copies the headers there, see copiedFrom
+        for (const auto& [was, now] : renamed_) {
+            if (lastPartOf(was) != lastPartOf(oldName)) continue;
+            if (!found.empty() || !filesNamed({}, lastPartOf(oldName)).empty()) return {};
+            found = now;
+        }
+        return found;
+    }
+
+    // The last part of an old #include, or the one that it has now.
+    std::string lastPartNow(const Piece& p, const std::string& name, bool isOld) const {
+        const std::string now = isOld ? renamedTo(p, name) : std::string();
+        return lastPartOf(now.empty() ? name : now);
+    }
+
+    // Both names have one file each, and one of the two has nothing but an #include of the other. Returns that one.
+    std::string forwards(const Piece& oldPiece, const std::string& oldName, const Piece& newPiece, const std::string& newName) const {
+        const std::vector<std::string> was = filesNamed(oldPiece.file, oldName), now = filesNamed(newPiece.file, newName);
+        if (was.size() != 1 || now.size() != 1 || !repository_.text || find(before_, was[0]) || find(before_, now[0]) || find(after_, now[0])) return {};
+        const auto onlyIncludes = [&](const std::string& path, const std::string& other) {
+            const SourceFile file = readSource(path, repository_.text(path));
+            const Piece* line = nullptr;
+            for (const Piece& p : file.pieces) {
+                if (p.name == "#pragma once") continue;
+                if (p.kind != Kind::Include || line || !p.condition.empty()) return false;
+                line = &p;
+            }
+            return file.error.empty() && line && filesNamed(path, includeName(line->name)) == std::vector<std::string>{other};
+        };
+        return onlyIncludes(was[0], now[0]) ? was[0] : onlyIncludes(now[0], was[0]) ? now[0] : std::string();
+    }
+
     // Two spellings of one header, or a header that went from the first path to the second.
     bool sameHeader(const Piece& oldPiece, const std::string& oldName, const Piece& newPiece, const std::string& newName) const {
+        if (const std::string path = renamedTo(oldPiece, oldName); !path.empty()) {
+            if (filesNamed(newPiece.file, newName) == std::vector<std::string>{path}) return true;
+            const auto directory = [](const std::string& name) { return name.substr(0, name.rfind('/') + 1); };
+            if (directory(oldName) == directory(newName) && copiedFrom(newPiece.file, newName) == path) return true;
+        }
         if (oldName.empty() || newName.empty() || oldName.substr(oldName.rfind('/') + 1) != newName.substr(newName.rfind('/') + 1)) return false;
         if (oldName == newName) return !otherQuotes(oldPiece, newPiece, newName);
         if (isStandardHeader(oldName) != isStandardHeader(newName)) return false;
@@ -2498,12 +2653,14 @@ private:
     // #include "values.def" inside an enum or a function, after values.def went to another directory.
     void matchInnerIncludes() {
         auto isInclude = [](int id) { return textOf(id).rfind("#include ", 0) == 0; };
-        auto plain = [&](const Ids& ids) {
+        std::unordered_set<const Piece*> old;
+        for (const Ref& r : old_.refs) old.insert(r.piece);
+        auto plain = [&](const Piece& p, const Ids& ids) {
             Ids out = ids;
             for (int& id : out) {
                 if (!isInclude(id)) continue;
                 const std::string name = includeName(textOf(id));
-                if (!name.empty()) id = intern("#include " + name.substr(name.rfind('/') + 1));
+                if (!name.empty()) id = intern("#include " + lastPartNow(p, name, old.count(&p) > 0));
             }
             return out;
         };
@@ -2513,11 +2670,11 @@ private:
                 Key key = p.condition + "\n" + languages(p) + "\n";
                 if (p.kind == Kind::Function && p.head.ok) {
                     key += functionKey(p, home(p));
-                    append(key, plain(p.head.rest));
+                    append(key, plain(p, p.head.rest));
                     return key;
                 }
                 key += p.spaces() + "\n" + p.classes() + "\n" + p.access() + "\n" + static_cast<char>('a' + static_cast<int>(p.kind));
-                append(key, plain(p.ids));
+                append(key, plain(p, p.ids));
                 return key;
             },
             [&](Ref& a, Ref& b) {
@@ -2541,10 +2698,9 @@ private:
 
     // "dir/x.h" became "other/x.h" in the same file: the header itself moved.
     void includePaths() {
-        auto base = [](const Piece& p) {
-            const std::string name = includeName(p.name);
-            return p.file + "\n" + name.substr(name.rfind('/') + 1);
-        };
+        std::unordered_set<const Piece*> old;
+        for (const Ref& r : old_.refs) old.insert(r.piece);
+        auto base = [&](const Piece& p) { return p.file + "\n" + lastPartNow(p, includeName(p.name), old.count(&p) > 0); };
         match([&](const Piece& p) { return p.kind == Kind::Include && !includeName(p.name).empty() ? base(p) : Key(); },
               [&](Ref& a, Ref& b) {
                   if (sameHeader(*a.piece, includeName(a.piece->name), *b.piece, includeName(b.piece->name))) {
@@ -2552,6 +2708,10 @@ private:
                           out_.notes.push_back({label(*a.piece) + " is now " + label(*b.piece) + ". #import reads a file once, #include each time", placeOf(a), placeOf(b), {}});
                       else
                           out_.adjusted.push_back({label(*a.piece) + " is now " + label(*b.piece), placeOf(a), placeOf(b), {}});
+                      return;
+                  }
+                  if (const std::string file = forwards(*a.piece, includeName(a.piece->name), *b.piece, includeName(b.piece->name)); !file.empty()) {
+                      out_.notes.push_back({label(*a.piece) + " is now " + label(*b.piece) + ". " + file + " has nothing but an #include of the other one", placeOf(a), placeOf(b), {}});
                       return;
                   }
                   a.partner = b.partner = -1;
@@ -3121,7 +3281,7 @@ private:
             for (const auto& [a, b] : it->second) {
                 if (a->piece->kind != Kind::Define || a->piece->ids != b->piece->ids) continue;
                 for (const auto& [x, y] : it->second) {
-                    if (x->piece->kind != Kind::Include || x->piece->ids != y->piece->ids || (x < a) == (y < b)) continue;
+                    if (x->piece->kind != Kind::Include || (x < a) == (y < b)) continue;
                     out_.notes.push_back({label(*b->piece) + " stands " + (y < b ? "after " : "before ") + label(*y->piece) + " now", placeOf(*a), placeOf(*b), {}});
                     break;
                 }
@@ -3179,7 +3339,8 @@ private:
 
     const std::vector<SourceFile>& before_;
     const std::vector<SourceFile>& after_;
-    std::set<std::string> saidFar_;  // headers of headers that have a note about a state
+    std::set<std::string> saidFar_;
+    std::map<std::string, std::string> renamed_;  // see findRenamed  // headers of headers that have a note about a state
     std::map<std::pair<std::string, bool>, std::vector<char>> readersOf_;  // #include line that leaves a pragma open, and whether it is an old one -> files
     const Repository& repository_;
     Side old_, new_;
