@@ -11,6 +11,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "build.h"
@@ -258,6 +259,7 @@ int run(int argc, char** argv) {
     rsmo::Repository repository;
     repository.enteredBefore = headers.apply(before);
     repository.enteredAfter = headers.apply(after);
+    repository.readUnder = [&](const std::string& path, const std::string& text, rsmo::Entered entered) { return headers.read(path, text, std::move(entered)); };
 
     const std::string range = change.base.substr(0, 12) + " -> " + change.head.substr(0, 12);
     int code = kCannotTell;

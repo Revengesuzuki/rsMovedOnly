@@ -1044,11 +1044,18 @@ private:
         const auto with = [&](const std::optional<std::string>& state) {
             Entered entered;
             if (state) entered.all[pragma] = *state;
-            return readSource(path, text, {}, {}, std::move(entered));
+            return repository_.readUnder ? repository_.readUnder(path, text, std::move(entered)) : readSource(path, text, {}, {}, std::move(entered));
         };
         const SourceFile a = with(was), b = with(now);
         for (size_t i = 0; i < a.pieces.size() && i < b.pieces.size(); ++i)
-            if (a.pieces[i].packing != b.pieces[i].packing || a.pieces[i].settings != b.pieces[i].settings) return true;
+            for (const std::string& name : {std::string("pack"), pragma}) {
+                const auto of = [&](const Piece& p) {
+                    if (name == "pack") return p.packing.empty() ? std::nullopt : std::optional(p.packing);
+                    return p.settings.count(name) ? std::optional(p.settings.at(name)) : std::nullopt;
+                };
+                // Own lines under an #if, with the code under the same one, ask for the same again.
+                if (of(a.pieces[i]) != of(b.pieces[i]) && !onlyConditions(of(a.pieces[i]), of(b.pieces[i]))) return true;
+            }
         return false;
     }
 

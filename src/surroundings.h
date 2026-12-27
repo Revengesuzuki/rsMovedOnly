@@ -38,6 +38,8 @@ public:
     HeaderPragmas(UnchangedFiles unchanged, const Files& before, const Files& after, PragmaMacros macros);
     // The headers that did not change and that only changed files include, directly or through others like them, with what holds at their start.
     std::map<std::string, Entered> apply(Files& files);
+    // A header with its pieces, when this holds at its start. Its own lines, macros and headers count too.
+    SourceFile read(const std::string& path, const std::string& text, Entered entered) const;
 
 private:
     void load(const std::vector<std::string>& paths);
@@ -52,9 +54,12 @@ private:
     std::map<std::string, std::string> texts_;  // of unchanged files
     std::map<std::string, bool> open_;          // whether an unchanged header leaves something itself
     std::map<std::string, bool> wraps_;
+    std::map<std::string, LeavingIncludes> leaving_;  // of the headers that apply gave an answer for
     bool rearranged_ = false;                   // an #include or a #pragma came, went or changed its place
+    bool either_ = false;                       // on one side at least such a #pragma holds somewhere, so both sides have to answer
     std::optional<std::vector<FileLines>> lines_;
     std::vector<std::string> paths_;
+    std::unordered_set<std::string> there_;  // the same
 };
 
 }  // namespace rsmo

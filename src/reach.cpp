@@ -258,7 +258,12 @@ Entered EnteredPragmas::at(size_t file) {
 }
 
 Entered EnteredPragmas::look(size_t file, bool every) {
-    if (!possible_[file] || isMainFile(graph_.file(file).path)) return {};  // a compiler starts with x.cpp
+    if (isMainFile(graph_.file(file).path)) return {};  // a compiler starts with x.cpp
+    if (!possible_[file]) {
+        Entered nothing;
+        nothing.sure = std::any_of(graph_.readers(file).begin(), graph_.readers(file).end(), [](const IncludeGraph::Reader& reader) { return reader.sure; });
+        return nothing;
+    }
     std::map<size_t, bool> readers;
     for (const IncludeGraph::Reader& reader : graph_.readers(file)) readers[reader.file] = readers[reader.file] || reader.sure;
     Entered result;
