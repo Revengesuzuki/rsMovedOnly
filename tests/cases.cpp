@@ -824,6 +824,7 @@ TEST(conditions_that_are_always_true) {
 TEST(lines_for_an_editor) {
     EXPECT(yes(check({{"a.c", "#pragma mark - One\nint f() { return 1; }"}}, {{"a.c", "int f() { return 1; }\n#pragma mark Two\n#pragma region x\n#pragma endregion"}})));
     EXPECT(no(check({{"a.c", "int f() { return 1; }"}}, {{"a.c", "int f() { return 1; }\n#pragma marker"}})));
+    EXPECT(yes(check({{"a.c", "#pragma - Two\nint f() { return 1; }"}}, {{"a.c", "int f() { return 1; }"}})));
 }
 
 TEST(two_slashes_in_an_include) {
@@ -1832,6 +1833,7 @@ TEST(a_check_in_front_of_an_include_guard) {
 
 TEST(words_behind_an_include) {
     const std::string f = "int f(void) { return 1; }\n", g = "int g(void) { return 2; }\n";
+    EXPECT(yes(check({{"a.c", "#include \"x.h\"\n" + f + g}}, {{"a.c", "#include \"x.h\"\n" + f}, {"b.c", "#include \"d/x.h\"\"\n" + g}}, false, {{"d/x.h", "int x;\n"}})));
     EXPECT(yes(check({{"a.c", "#include \"x.h\" for S\n" + f + g}}, {{"a.c", "#include \"x.h\" for S\n" + f}, {"b.c", "#include \"x.h\" for T\n" + g}}, false, {{"x.h", "struct S; struct T;\n"}})));
     EXPECT(yes(check({{"q/a.h", "class A { Q_OBJECT };\n"}, {"q/a.cpp", "#include \"a_moc.cpp\"\n" + f}}, {{"q/b.h", "class A { Q_OBJECT };\n"}, {"q/b.cpp", "#include \"b_moc.cpp\"\n" + f}})));
     EXPECT(no(check({{"q/a.h", "class A { Q_OBJECT };\n"}, {"q/a.cpp", "#include \"a_moc.cpp\"\n" + f}}, {{"q/b.h", "class A { Q_OBJECT };\n"}, {"q/b.cpp", "#include \"c_moc.cpp\"\n" + f}})));
@@ -1936,6 +1938,28 @@ TEST(an_if_with_an_else_is_the_other_way_round) {
     EXPECT(!same("#if A\n#else\n", "#ifndef A\n"));
     EXPECT(!same("#if !A || B\n#else\n", "#if A || B\n"));
     EXPECT(!same("#if A\n#elif B\n#else\n", "#if !A\n"));
+}
+
+TEST(a_new_header_with_a_macro_for_extern_c) {
+    const std::string f = "int f(int a) { return a; }\n", g = "int g() { return f(2); }\n";
+    const auto split = [&](const std::string& end, const std::string& header) { return check({{"a" + end, "static " + f + g}}, {{"a" + end, "#include \"b.h\"\n" + g}, {"b.h", "#pragma once\n" + header}, {"b" + end, "#include \"b.h\"\n" + f}}); };
+    const std::string line = "int f(int a);\n";
+    EXPECT(yes(split(".c", line)));
+    EXPECT(yes(split(".c", "__BEGIN_DECLS\n" + line + "__END_DECLS\n")));
+    EXPECT(yes(split(".c", "G_BEGIN_DECLS\n" + line + "G_END_DECLS\n")));
+    EXPECT(no(split(".cpp", "__BEGIN_DECLS\n" + line + "__END_DECLS\n")));
+    EXPECT(no(split(".c", "__BEGIN_DECLS\n" + line)));
+    EXPECT(no(split(".c", "__BEGIN_DECLS\n" + line + "int h();\n__END_DECLS\n")));
+    EXPECT(no(split(".c", "MY_BEGIN_DECLS\n" + line + "MY_END_DECLS\n")));
+}
+
+TEST(a_missing_header_of_the_repository) {
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n";
+    const auto add = [&](const std::string& line) { return check({{"a.c", f + g}}, {{"a.c", f}, {"b.c", line + g}}); };
+    EXPECT(yes(add("#include <library/other/x.h>\n")));
+    const Report r = add("#include <library/own/upd.h>\n");
+    EXPECT(no(r));
+    EXPECT(mentions(r.differences, "'#include <library/own/upd.h>' was in none of the old files. The repository has the other headers of library/own/ and not this one"));
 }
 
 TEST(headers_that_nobody_can_look_up) {
@@ -2141,6 +2165,9 @@ TEST(headers_that_qt_writes) {
     EXPECT(yes(check({{"a.cpp", f + "int g();\n"}}, {{"a.cpp", "int g();\n"}, {"b.cpp", "#include \"ui_window.h\"\n" + f}})));  // forms/window.ui is there
     EXPECT(no(check({{"a.cpp", f + "int g();\n"}}, {{"a.cpp", "int g();\n"}, {"b.cpp", "#include \"ui_other.h\"\n" + f}})));
     EXPECT(yes(check({{"a.cpp", f + "int g();\n"}}, {{"a.cpp", "int g();\n"}, {"b.cpp", f + "#include \"b.moc\"\n"}})));
+    const auto ispc = [&](const std::string& name) { return check({{"a.cpp", f + "int g();\n"}}, {{"a.cpp", "int g();\n"}, {"b.cpp", "#include \"" + name + "\"\n" + f}}, false, {{"n.ispc", "x\n"}}); };
+    EXPECT(yes(ispc("n_ispc.h")));
+    EXPECT(no(ispc("m_ispc.h")));
     EXPECT(no(check({{"a.cpp", f + "int g();\n"}}, {{"a.cpp", "int g();\n"}, {"b.cpp", f + "#include \"c.moc\"\n"}})));
     EXPECT(yes(check({{"a.h", "BEGIN_C_DECLS\ntypedef struct { int a; } s;\nEND_C_DECLS\n"}}, {{"b.h", "BEGIN_C_DECLS\nEND_C_DECLS\ntypedef struct { int a; } s;\n"}})));
 }

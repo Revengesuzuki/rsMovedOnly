@@ -1,5 +1,18 @@
 # Changes
 
+## 0.19.0
+
+New:
+
+- `#include "lib/sub/upd.h"` is a no when the repository has all other headers of `lib/sub/` that somebody includes, and not this one. Before, it could pass as a header of an outside library. The report says it.
+
+Fixed, these were a no:
+
+- `__BEGIN_DECLS` and `__END_DECLS`, or the two of GLib, in a new header that only declares functions of `.c` files.
+- `#pragma - Name` in Objective-C, which is `#pragma mark - Name` without the word.
+- `x_ispc.h` when the repository has `x.ispc`.
+- An `#include` line with a second quote mark at its end.
+
 ## 0.18.0
 
 New:

@@ -122,7 +122,7 @@ std::string includeName(const std::string& directive) {
     const size_t a = directive.find(' ') + 1;  // after "#include " or "#import "
     if (directive.size() < a + 3 || (directive[a] != '<' && directive[a] != '"')) return {};
     const size_t b = directive.find(directive[a] == '<' ? '>' : '"', a + 1);
-    if (b == std::string::npos || (b != directive.size() - 1 && directive[b + 1] != ' ')) return {};  // compilers skip what comes after it
+    if (b == std::string::npos || (b != directive.size() - 1 && directive[b + 1] != ' ' && directive[b + 1] != '"')) return {};  // compilers skip what comes after it
     std::string name = directive.substr(a + 1, b - a - 1);
     std::replace(name.begin(), name.end(), '\\', '/');  // Visual C++ takes both
     name.erase(std::unique(name.begin(), name.end(), [](char x, char y) { return x == '/' && y == '/'; }), name.end());

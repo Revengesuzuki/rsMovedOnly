@@ -278,7 +278,7 @@ private:
     }
 
     static bool editorOnly(const std::string& directive) {
-        for (const char* start : {"#pragma mark", "#pragma region", "#pragma endregion"})
+        for (const char* start : {"#pragma mark", "#pragma -", "#pragma region", "#pragma endregion"})
             if (directive.rfind(start, 0) == 0 && (directive.size() == std::string_view(start).size() || !wordChar(directive[std::string_view(start).size()]))) return true;
         return false;
     }

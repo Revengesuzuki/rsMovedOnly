@@ -307,6 +307,11 @@ int run(int argc, char** argv) {
             const std::vector<std::string> some = includes.ofLibrary(library);
             return std::any_of(some.begin(), some.end(), [&](const std::string& name) { return repository.files(name).empty(); });
         };
+        repository.ownDirectory = [&](const std::string& directory) {
+            std::vector<std::string> some = includes.ofLibrary(directory);
+            std::erase_if(some, [&](const std::string& name) { return name.find('/', directory.size()) != std::string::npos; });
+            return !some.empty() && std::none_of(some.begin(), some.end(), [&](const std::string& name) { return repository.files(name).empty(); });
+        };
         repository.withWords = [&](const std::vector<std::string>& words) -> std::optional<std::vector<rsmo::UnchangedFile>> {
             auto files = rsmo::filesWithWords(repo, change.head, words);
             if (!files) return std::nullopt;

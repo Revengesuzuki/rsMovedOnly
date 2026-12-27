@@ -88,6 +88,8 @@ struct Repository {
     // Whether some file of the old side includes a header whose name starts with this, "boost/" for example, and the repository does
     // not have that header. "Q" stands for <QString> and the like. False when nobody can tell.
     std::function<bool(const std::string& library)> libraryBefore;
+    // Whether the old files include headers of this directory, "lib/sub/" for example, and the repository has all of them.
+    std::function<bool(const std::string& directory)> ownDirectory;
     // Whether either side has a C++ source file. Without one, extern "C" means nothing.
     std::function<bool()> hasCpp;
     // The unchanged files that have one of these words. Nothing when nobody can tell.

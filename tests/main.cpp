@@ -105,6 +105,7 @@ rsmo::Report check(const Files& before, const Files& after, bool onlyC, const Fi
         return directive == "#include <outside/known.h>" || directive == "@import Known;" || directive == "@import Known.Part;";
     };
     repository.libraryBefore = [](const std::string& library) { return library == "library/"; };
+    repository.ownDirectory = [](const std::string& directory) { return directory == "library/own/"; };
     repository.hasCpp = [&] { return !onlyC; };
     repository.withWords = [&](const std::vector<std::string>& asked) -> std::optional<std::vector<rsmo::UnchangedFile>> {
         std::vector<rsmo::UnchangedFile> found;
