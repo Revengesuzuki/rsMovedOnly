@@ -8,12 +8,14 @@ These differences are accepted, and the answer lists each of them:
 | Difference | Accepted when |
 |---|---|
 | `static`, `inline`, `extern` in front of a function or variable outside a class, `G_GNUC_INTERNAL`, `DECLSPEC_HIDDEN` or `Q_DECL_HIDDEN` at a function | everything else is equal |
+| `LIB_INLINE void f()` for `void f()` or `inline void f()`, also at a method | the macro stands first, and wherever the repository defines it, its text is empty or has only the words `inline`, `static` and `extern`. One place has to say `inline` or `static`. A macro that is empty everywhere may be a mark for some other program. In a class `static` means something else, so there it is a no. Nobody looks in a partial clone |
 | `Class::` in front of the name, or the same path spelled as a namespace block | the full path is equal |
 | `typename List<T, N>::Row List<T, N>::row()` outside of the class for `Row row();` inside of it, `Base::State C::get()` for `State get();`, `void C::f()` for `Q_INVOKABLE void f();` | the class declares the method, see [below](#methods-outside-of-their-class) |
 | A declaration added or removed | the function is on both sides, with the same types, defaults, `virtual`, `noexcept`, access label and macros. It stands under the same `#if`, or the function itself is defined under the same `#if` on both sides. A new declaration outside a class may leave parameter names out, and one that goes away may have had any names. `REGISTER(foo);` and `Registrar r(foo);` look like declarations too, but they may run code. Without the function itself on both sides, another copy of such a line, or one copy less, is a no. See [below](#objects-that-look-like-declarations) |
 | A declaration removed from a `.c` file, however its types are written | the function is in the same file and is still there. In C one name is one function, so a compiler has compared the two |
 | `class A::B { };` behind `A` for `class B { };` inside it, or the other way round | `class B;` stands in `A` under the same access label. A base class from inside `A` may get `A::` in front of it |
 | `f` in the global namespace becomes `N::f`, or the other way round | the file with the short name says `using namespace N;` |
+| Code of `namespace n` in a file without a namespace | each `#include` of that file stands in `n`, see [below](#files-that-are-included-inside-of-a-namespace) |
 | Leaving or entering an unnamed namespace | the namespaces around it are equal |
 | An `#include` or an `@import X;` added | an old file had it, it is a standard header, or it names a file of this change. A header of the repository, also one that a build step writes from an `x.h.in` or `x.h.cmake`, is fine in every file when code went from one file to another. An outside header that some unchanged file includes with the same line is fine in a file that is new, gives or receives code, gets the declaration of a function that moved, or included a file that gave code away. For both the answer asks you to look. `<lib/x.h>` counts as `src/deep/x.h` when no file has the whole name and only one is called `x.h`, because some build steps copy the headers to another directory. When an old line shows that `lib/` is such a copy, this is so in every file |
 | An `#include` of an outside header that no file of the repository had | the file is one of those that may get an outside header, and an old file already includes another header of the same library: `<boost/a.hpp>` when somebody has `<boost/b.hpp>`, `<QString>` when somebody has `<QList>`. The same for headers that every Unix has, like `<sys/stat.h>` or `<unistd.h>`. The answer asks you to look. The first header of a library that nobody used is a no. So is `lib/sub/upd.h` when old files include other headers of `lib/sub/` and the repository has all of those. It is no outside library then, and the header is missing or has another name |
@@ -113,7 +115,16 @@ A method that leaves the body of its class has to spell more than inside. Its cl
 - The class is in the change and declares a method with this name, these parameters and the same words behind them. When two declarations fit that differ in their type, the tool does not choose.
 - `template <class T, int N>` in front is the line of the class without its defaults, and `List<T, N>` has the same names in the same order. Other names, or `List<int, 3>` for one case, are a no.
 - The return type differs only in `typename`, in the class, the namespaces and classes around it, and in the bases that the class names. `Base::State` is fine when the class says `: public Base`, `Other::State` is not. `List<T, N>&` is `List&` inside.
-- A macro in capitals that stands first in the declaration, like `Q_INVOKABLE`, may be missing. One that only the definition has, like `LIB_INLINE`, is a no, because it may be more than `inline`.
+- A macro in capitals that stands first in the declaration, like `Q_INVOKABLE`, may be missing. One that only the definition has, like `LIB_INLINE`, is a no, unless it only means `inline`, see the table.
+
+## Files that are included inside of a namespace
+
+`namespace n {`, then `#include "list.ipp"`, then `}`. The code of `list.ipp` belongs to `n`, and nothing in the file says so.
+
+- For a file of the change the tool looks at each `#include` line that can mean it, also in files that did not change. When all of them stand in the same namespaces, these count for the code of the file, over any number of files. So code may go from `n` to `list.ipp` when the line stands where the code was, and it is a no when the line stands behind the `}`.
+- When the lines do not agree, or one of them stands in a class, the file counts as it is written.
+- `#include <x.h>` or a header that is not in the change may not go out of a namespace or into one. Its code would get other names. This is a no when no line of the change has it in the old namespace any more.
+- In a partial clone the tool cannot see who else includes the file, so the file counts as it is written.
 
 ## Objects that look like declarations
 
