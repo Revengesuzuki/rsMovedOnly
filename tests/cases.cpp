@@ -155,6 +155,67 @@ TEST(a_macro_that_only_the_class_has) {
     EXPECT(mentions(back.adjusted, "head of function C::f fits its new place"));
 }
 
+TEST(a_macro_that_means_inline) {
+    const std::string h = "#pragma once\nstruct C {\n  C();\n  int f();\n};\nint g(int x);\n", all = "C::C() { }\nint C::f() { return 1; }\nint g(int x) { return x; }\n";
+    const std::string with = "LIB_INLINE C::C() { }\nLIB_INLINE int C::f() { return 1; }\nLIB_INLINE int g(int x) { return x; }\n";
+    const std::string both = "#ifdef LIB_ALONE\n#define LIB_INLINE inline  // no library\n#else\n#define LIB_INLINE\n#endif\n";
+    const Files old = {{"c.h", h}, {"c.cpp", "#include \"c.h\"\n" + all}}, now = {{"c.h", h}, {"c.cpp", "#include \"c.h\"\n#include \"c.ipp\"\n"}, {"c.ipp", with}};
+    const auto to = [&](const std::string& defines) { return check(old, now, false, {{"config.h", defines}}); };
+    EXPECT(yes(to(both)));
+    EXPECT(mentions(to(both).adjusted, "head of function C::f fits its new place"));
+    EXPECT(yes(check(now, old, false, {{"config.h", both}})));
+    EXPECT(yes(to("#define LIB_INLINE static inline\n")));
+    EXPECT(no(to("")));
+    EXPECT(no(to("#define LIB_INLINE\n")));  // empty everywhere: a word for some other program
+    EXPECT(no(to("#define LIB_INLINE __declspec(dllexport)\n" + both)));
+    EXPECT(no(to("#define LIB_INLINE inline virtual\n")));
+    EXPECT(no(to("#define LIB_INLINE(x) inline\n")));
+    EXPECT(no(check(old, now, false, {{"config.h.in", "#define LIB_INLINE inline\n"}})));  // nobody knows what is written there
+    // the definition goes with the macro
+    const Files own = {{"c.h", h}, {"c.cpp", "#include \"c.h\"\n" + both + with}};
+    EXPECT(mentions(check(own, old).adjusted, "head of function C::f fits its new place"));
+    // the rest of the function counts as before
+    Files spoiled = now;
+    spoiled["c.ipp"].replace(with.find("int g"), 3, "long");
+    EXPECT(no(check(old, spoiled, false, {{"config.h", both}})));
+    // a method in a class: static is not a word for the linker there
+    const auto in = [&](const std::string& define) { return check({{"d.h", "#pragma once\nstruct D {\n  FN int f() { return 1; }\n};\n"}}, {{"d.h", "#pragma once\nstruct D {\n  int f() { return 1; }\n};\n"}}, false, {{"config.h", define}}); };
+    EXPECT(yes(in("#define FN inline\n")));
+    EXPECT(no(in("#define FN static\n")));
+    // one n for each file, or one for all
+    const std::string count = "int next() { static int n; return ++n; }\n";
+    const auto next = [&](const std::string& define) { return check({{"a.h", "#pragma once\ninline " + count}}, {{"a.h", "#pragma once\n#include \"b.h\"\n"}, {"b.h", "#pragma once\nLIB_INLINE " + count}}, false, {{"config.h", define}}); };
+    EXPECT(yes(next(both)));
+    EXPECT(no(next("#define LIB_INLINE static\n")));
+}
+
+TEST(new_file_is_included_inside_a_namespace) {
+    const std::string f = "int f() { return 1; }\n", g = "struct G {\n  int g();\n};\nint G::g() { return f(); }\n", start = "#pragma once\nnamespace n {\nnamespace m {\n", end = "}\n}\n";
+    const Files old = {{"a.h", start + f + g + end}};
+    const auto to = [&](const std::string& line, const std::string& file) { return Files{{"a.h", start + f + line + end}, {"a.ipp", file}}; };
+    const std::string line = "#include \"a.ipp\"\n";
+    const Report r = check(old, to(line, g));
+    EXPECT(yes(r));
+    EXPECT(yes(check(to(line, g), old)));
+    EXPECT(no(check(old, {{"a.h", start + f + end + line}, {"a.ipp", g}})));                                            // outside of it
+    EXPECT(no(check(old, {{"a.h", start + f + "}\n" + line + "}\n"}, {"a.ipp", g}})));                                  // only in one of the two
+    EXPECT(yes(check(old, {{"a.h", start + f + "}\n" + line + "}\n"}, {"a.ipp", "namespace m {\n" + g + "}\n"}})));    // and the other one in the file
+    EXPECT(no(check(old, to(line, start.substr(13) + g + end))));                                                       // n::m::n::m
+    // somebody else includes it somewhere else
+    EXPECT(no(check(old, to(line, g), false, {{"b.cpp", "#include \"a.ipp\"\n"}})));
+    EXPECT(yes(check(old, to(line, g), false, {{"b.cpp", "namespace n { namespace m {\n#include \"a.ipp\"\n} }\n"}})));
+    EXPECT(no(check(old, to(line, g), false, {{"partial clone", ""}})));
+    // over another file
+    EXPECT(yes(check(old, {{"a.h", start + f + line + end}, {"a.ipp", "#include \"b.ipp\"\n"}, {"b.ipp", g}})));
+    // two files that include each other
+    EXPECT(no(check(old, {{"a.h", start + f + end}, {"a.ipp", "namespace n {\n#include \"b.ipp\"\n}\n"}, {"b.ipp", "namespace m {\n#include \"a.ipp\"\n}\n" + g}})));
+    // the file did not change its place, but the line that includes it did
+    const auto stays = [&](const std::string& a, const std::string& b) { return Files{{"a.h", a + b}, {"a.ipp", g + "// " + b.substr(0, 1) + "\n"}}; };
+    EXPECT(no(check(stays(start + f, line + end), stays(start + f + end, line))));
+    EXPECT(no(check({{"a.h", start + f + line + end}}, {{"a.h", start + f + end + line}}, false, {{"a.ipp", g}})));
+    EXPECT(no(check({{"a.h", start + f + "#include <x.h>\n" + end}}, {{"a.h", start + f + end + "#include <x.h>\n"}})));
+}
+
 TEST(type_of_a_method_comes_from_a_base) {
     const auto side = [](const std::string& bases, const std::string& get) { return "#pragma once\n#include \"base.h\"\nclass C : " + bases + " {\npublic:\n  State get()" + get + "\n  State s;\n};\n"; };
     const std::string body = " { return s; }", old = "public n::Base, private Other<int>";
