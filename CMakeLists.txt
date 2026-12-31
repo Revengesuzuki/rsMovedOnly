@@ -39,7 +39,8 @@ if(BUILD_TESTING)
   add_executable(rsmo_tests tests/main.cpp tests/build.cpp tests/cases.cpp tests/reading.cpp tests/spoil.cpp)
   target_link_libraries(rsmo_tests PRIVATE rsmo)
   add_test(NAME rsmo_tests COMMAND rsmo_tests)
-  add_test(NAME command_line COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:rsmovedonly>
+  add_executable(fake_git tests/fake_git.cpp)
+  add_test(NAME command_line COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:rsmovedonly> -DFAKE_GIT=$<TARGET_FILE:fake_git>
     -DWORK=${CMAKE_CURRENT_BINARY_DIR}/command_line -DVERSION=${PROJECT_VERSION}
     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/command_line.cmake)
 endif()
