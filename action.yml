@@ -49,8 +49,12 @@ runs:
         fi
         tool="$RUNNER_TEMP/rsmovedonly/rsmovedonly"
         [ -x "$tool" ] || tool="$RUNNER_TEMP/rsmovedonly/Release/rsmovedonly"
+        # A file of the repository may be named like a command for the runner, ::error::x. Until the word comes again it reads none.
+        word=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+        echo "::stop-commands::$word"
         code=0
         "$tool" -C "$DIRECTORY" --all "$BASE" "$HEAD" || code=$?
+        echo "::$word::"
         "$tool" -C "$DIRECTORY" "$BASE" "$HEAD" > "$RUNNER_TEMP/rsmovedonly.txt" || true
         case $code in
           0) answer=yes ;;

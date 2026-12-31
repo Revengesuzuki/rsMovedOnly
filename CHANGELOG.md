@@ -1,5 +1,28 @@
 # Changes
 
+## 0.22.0
+
+Fixed, these were a yes:
+
+- A method with a body that was `private` and is `public` now, or the other way round. Declarations and data members were always a no, but a method with its body was taken for a definition outside of the class, which has no such label. All earlier versions have this.
+- `extern "C"` that came or went around a function with a body or around a variable, in a repository with C++ files. It is still fine when a header declares the name inside of `extern "C"` on both sides, or when nobody outside of the file sees the name.
+- Code that leaves a file which is included inside of a class: `struct A {`, then `#include "methods.inc"`, then `};`. All code of the file belongs to `A`, and it counted as code outside. It does not matter whether the file with the class changed.
+- Code that leaves a file which several others include in different namespaces or classes.
+
+Fixed, these were a no:
+
+- Methods of a class that go to a file which the class includes in its body, and back.
+
+Fixed, this could stop the program:
+
+- `#define A R"(` without the end of the raw string never came to an end.
+- Thousands of classes or `#if` lines inside of each other needed all memory or minutes. More than 1,000 levels are an unreadable file now.
+
+Changed:
+
+- Control characters and characters that turn the direction of text around are printed as `\x1b`. A file name or a string could move the cursor and paint over the answer.
+- The action tells the runner to read no commands while it prints the report. A file could be named `::error::x`.
+
 ## 0.21.1
 
 Security:
