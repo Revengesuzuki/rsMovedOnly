@@ -104,7 +104,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v0.22.2
+      - uses: Revengesuzuki/rsMovedOnly@v0.22.3
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
@@ -127,7 +127,7 @@ Some differences are ignored that can matter in rare code: spaces between tokens
 
 The tests take a clean move and spoil it in one spot at a time: a letter, a digit, an operator, a space in a string, a line removed or added. None of the 1,190 spoiled versions gets a yes. The tests also put a second copy of a line in another place, 1,115 times, and change something behind a character that the reader may not know, 4,968 times. None of these gets a yes either.
 
-The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were fifteen rounds with different commits, 34,324 of them with C or C++ in them, and 6,988 got a yes. Most commits of the last nine rounds split or move a file and do not claim that nothing else changed. 5,620 of these 29,022 got a yes.
+The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were seventeen rounds with different commits, 40,324 of them with C or C++ in them, and 7,183 got a yes. Most commits of the last eleven rounds split or move a file and do not claim that nothing else changed. 5,815 of these 35,022 got a yes.
 
 It ran on whole pull requests too, 1,941 in four rounds, with 2 to 30 commits each, whose title or commits speak of a move or a split. 222 got a yes.
 
