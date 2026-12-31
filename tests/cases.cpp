@@ -375,7 +375,6 @@ TEST(includes) {
     auto after = [&](const std::string& include) { return check(before, {{"a.cpp", "#include \"a.h\"\nint g() { return 2; }"}, {"b.cpp", include + "\nint f() { return 1; }"}}); };
     EXPECT(yes(after("#include <util/x.h>")));
     EXPECT(yes(after("#include <vector>")));
-    EXPECT(yes(after("#include \"b.h\"")));
     EXPECT(no(after("#include <util/xx.h>")));
     EXPECT(no(after("#include <vectors>")));
     const Report known = after("#include \"present.h\"");
@@ -642,6 +641,23 @@ TEST(a_module_that_other_files_import) {
     EXPECT(no(check({{"a.mm", "@import Old;\nint f() { return 1; }"}}, {{"a.mm", "int f() { return 1; }"}})));
     // a module is read once, however often a file asks for it
     EXPECT(yes(check({{"a.mm", "@import Old;\n@import Old;\nint f();"}}, {{"a.mm", "@import Old;\nint f();"}})));
+}
+
+// b.cpp may include its own b.h without a word, but only when there is one
+TEST(an_include_with_the_name_of_its_file) {
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n";
+    for (const std::string line : {"#include <zzz/b.h>\n", "#include <b.h>\n", "#include \"b.hpp\"\n"}) {
+        const Report r = check({{"a.cpp", f + g}}, {{"a.cpp", g}, {"b.cpp", line + f}});
+        EXPECT(no(r));
+        EXPECT(mentions(r.differences, "was in none of the old files"));
+    }
+    const Report r = check({{"a.cpp", f + g}}, {{"a.cpp", g}, {"b.cpp", "#include \"b.h\"\n" + f}}, false, {{"inc/b.h", "#pragma once\nint f();\n"}});
+    EXPECT(yes(r));
+    EXPECT(r.notes.empty());
+    // Unreal Engine writes x.generated.h from x.h
+    const std::string c = "#pragma once\nclass C { GENERATED_BODY() };\n", d = "class D { GENERATED_BODY() };\n";
+    EXPECT(yes(check({{"a.h", c + d}}, {{"a.h", c}, {"b.h", "#pragma once\n#include \"b.generated.h\"\n" + d}})));
+    EXPECT(no(check({{"a.h", c + d}}, {{"a.h", c}, {"b.h", "#pragma once\n#include \"q.generated.h\"\n" + d}})));
 }
 
 TEST(an_include_for_a_file_that_lost_its_header) {
