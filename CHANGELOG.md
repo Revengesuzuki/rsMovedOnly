@@ -1,5 +1,13 @@
 # Changes
 
+## 0.22.1
+
+Fixed, these were a yes:
+
+- An `#if` that came around the closing bracket of a namespace, a class or an `extern "C"`: `#ifdef A`, `}`, `#endif`. Without `A` the code behind it belongs to the namespace. The report calls it "the end of n under #ifdef A".
+- `extern "C" {` under `#ifndef __cplusplus` in place of `#ifdef __cplusplus`, in a repository with C++ files.
+- An `#include` whose header has another name now, when the line stands under another `#if` too.
+
 ## 0.22.0
 
 Fixed, these were a yes:

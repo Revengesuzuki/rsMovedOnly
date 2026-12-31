@@ -275,6 +275,39 @@ TEST(file_is_included_inside_a_class) {
     EXPECT(no(check({{"c.h", c(line, "")}, {"m.inc", f + g}}, {{"c.h", c(line, "")}, {"m.inc", f}, {"b.h", b}}, false, {{"partial clone", ""}})));
 }
 
+TEST(include_with_another_name_and_another_if) {
+    const auto with = [](const std::string& condition, const std::string& name) { return Files{{"a.cpp", condition + "\n#include \"" + name + "\"\n#endif\nint a;\n"}, {name, "#pragma once\nint n();\n"}}; };
+    EXPECT(yes(check(with("#ifdef W", "n.hpp"), with("#ifdef W", "n.h"))));
+    EXPECT(no(check(with("#ifdef W", "n.hpp"), with("#ifndef W", "n.h"))));
+}
+
+TEST(extern_c_under_the_wrong_if) {
+    const auto header = [](const std::string& open, const std::string& close) { return Files{{"a.h", "#pragma once\n" + open + "\nextern \"C\" {\n#endif\nint f();\n" + close + "\n}\n#endif\n"}, {"k.cpp", "int k;\n"}}; };
+    const std::string is = "#ifdef __cplusplus", other = "#if defined(__cplusplus) && defined(A)";
+    for (const std::string wrong : {"#ifndef __cplusplus", "#if !defined(__cplusplus)", "#ifdef B"}) {
+        EXPECT(no(check(header(is, is), header(wrong, wrong))));
+        EXPECT(no(check(header(is, is), header(is, wrong))));
+    }
+    EXPECT(yes(check(header(is, is), header("#if defined(__cplusplus)", is))));
+    EXPECT(!no(check(header(other, other), header(other, other))));
+}
+
+TEST(scope_ends_under_an_if) {
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n";
+    const auto cut = [](const std::string& s) { return "#ifdef X\n" + s + "#endif\n"; };
+    for (const std::string open : {"namespace n {\n", "namespace {\n", "struct S {\n"}) {
+        const std::string end = open[0] == 's' ? "};\n" : "}\n", more = "#ifndef X\n" + end + "#endif\n";
+        const Files old = {{"a.cpp", open + f + end + g}}, now = {{"a.cpp", open + f + cut(end) + g + more}};
+        EXPECT(no(check({{"a.cpp", open + f + end}}, {{"a.cpp", open + f + cut(end)}})));
+        EXPECT(no(check({{"a.cpp", open + f + cut(end)}}, {{"a.cpp", open + f + end}})));
+        EXPECT(yes(check({{"a.cpp", open + f + cut(end)}, {"b.cpp", g}}, {{"b.cpp", open + f + cut(end)}, {"a.cpp", g}})));
+        EXPECT(yes(check({{"a.cpp", cut(open + f + end) + g}}, {{"a.cpp", g + cut(open + f + end)}})));
+        EXPECT(!yes(check(old, now)));
+    }
+    const std::string guarded = "#ifndef A_H\n#define A_H\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n" + std::string("int f();\n#ifdef __cplusplus\n}\n#endif\n#endif\n");
+    EXPECT(yes(check({{"a.h", guarded}}, {{"a.h", guarded + "\n"}})));
+}
+
 TEST(files_that_are_included_in_several_namespaces) {
     const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n", line = "#include \"a.ipp\"\n", b = "#pragma once\n" + g;
     const Files old = {{"a.ipp", f + g}}, now = {{"a.ipp", f}, {"b.h", b}};

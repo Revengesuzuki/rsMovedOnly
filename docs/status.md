@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 0.22.0. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
+Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 0.22.1. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
 
 ## Where things are
 
@@ -25,7 +25,7 @@ What counts as a move is in [decisions.md](decisions.md). Each rule has a commen
 
 ## Next, in this order
 
-1. The two full checks before 3.0.0: tests on all systems, the package and the action in an empty place, strange input, the README line by line.
+1. Two full checks in a row without a find, before 3.0.0. A check has: the tests on all systems, the package in an empty place, the action in [rsMovedOnly-example](https://github.com/Revengesuzuki/rsMovedOnly-example), strange input, spoiled commits and tables of small changes, and the README line by line.
 2. A round of pull requests with small projects, when there is time. Most of them have fewer than 300 merges, so the limit has to go down.
 
 ## How to release
@@ -74,7 +74,7 @@ Commits:
 | 19 | 2,168 | any, projects under 15 MB | 2,168 | 297, now 301 | 1,849, now 1,845 | 22 | 3 |
 | 20 | 1,584 | any, projects from 15 MB | 1,584 | 190, now 191 | 1,388, now 1,387 | 6 | 1 |
 | 21 | 1,953 | any, only new projects, under 1 MB or with 5 to 29 stars | 1,953 | 260, now 261 | 1,685, now 1,684 | 8 | 0 |
-| 22 | 3,000 | any, projects from 0.3 to 12 MB | 3,000 | 112 | 2,869 | 19 | not read |
+| 22 | 6,000 | any, projects from 0.3 to 12 MB | 6,000 | 225 | 5,741 | 34 | not read |
 
 The later numbers are after the rules changed. Rounds 1 to 6 were not counted again with later rules.
 
@@ -112,14 +112,16 @@ No commit of any round shows most of these. The rules have tests, and they cost 
 
 No field round found what 0.22.0 fixes. A table did: 28 kinds of class members, each `private` and then `public`, 36 kinds of code, each in ten pairs of places like `namespace n` and `namespace m`, and 492 small changes of words like `virtual` or `const`, all in the same file and into another one. All have to be a no. What is left is a yes on purpose: two globals in another order, `static` against an unnamed namespace, `extern "C"` around types, and preprocessor lines in another namespace.
 
-3,000 commits of 896 projects, at most five from one, each with 0.21.1 and 0.22.0. They add or remove a C or C++ file and change another one.
+6,000 commits of 917 projects, each with the version before and the new one. They add or remove a C or C++ file and change another one.
 
-- No answer changed. 112 are a yes in both.
-- 29 reports have other lines. 19 name an access label, and before they did not. Two of these were looked up in the commit and are right.
-- 1,727 seconds with 0.21.1 and 1,769 with 0.22.0, two at a time. The slowest took 22.
+- No answer changed, in three steps from 0.21.1 to 0.22.1. 225 are a yes.
+- About 50 reports have other lines, most of them an access label. Two of these were looked up in the commit and are right. Two projects write `__Cplusplus`, and one has `#ifdef 0` around the end of an `extern "C"`.
 - The no answers were not read again, because none is new.
+- The second script left lines in about a quarter of the yes answers. Nothing in them is a wrong yes: declarations, `static`, copied `using` lines and namespaces that are written in another way.
+- 3,733 spots of the yes answers were spoiled, in 36 ways. 204 stayed a yes. Two of them led to 0.22.1: an `#ifdef` around a closing bracket, and a renamed header under another `#if`. The others are a yes on purpose: the name of a header, `static`, a second declaration, the order of members, and `extern "C"` where nothing is C++.
+- A class with its methods in another file, and each of its words dropped, doubled, swapped with the next one or changed: 2,562 cases. What is left mean the same or does not compile, like `static static`, `;;`, or a parameter without its name in a new declaration.
 
-**Strange input.** A program with the address and undefined behavior sanitizers read 675 files of 60 projects, spoiled them at random and compared them. It found the raw string that never ends at once. After that 45,419 changes ended in no crash, and the slowest took under two seconds with the sanitizers. By hand: empty files, NUL, random bytes, UTF-16, 100 MB in one line, 100 MB of numbers (29 seconds, 2.9 GB), 300,000 functions that move (17 seconds, 1.1 GB), 20,000 renamed files, links, folders, missing and broken git objects. All end with an answer or a message.
+**Strange input.** A program with the address and undefined behavior sanitizers read 675 files of 60 projects, spoiled them at random and compared them. It found the raw string that never ends at once. After that 64,016 changes ended in no crash, and the slowest took three seconds with the sanitizers. By hand: empty files, NUL, random bytes, UTF-16, 100 MB in one line, 100 MB of numbers (29 seconds, 2.9 GB), 300,000 functions that move (17 seconds, 1.1 GB), 20,000 renamed files, links, folders, missing and broken git objects. All end with an answer or a message.
 
 ## Round 21, on 31 December 2026
 

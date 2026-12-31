@@ -1024,12 +1024,20 @@ private:
         return k >= t_.size() && atTop();
     }
 
+    // A condition with __cplusplus in it, and not one that asks for its absence.
+    static bool trueInCpp(const std::string& text) {
+        const std::string name = "__cplusplus";
+        for (size_t at = text.find(name); at != std::string::npos; at = text.find(name, at + 1)) {
+            if ((at > 0 && wordChar(text[at - 1])) || (at + name.size() < text.size() && wordChar(text[at + name.size()]))) continue;
+            const std::string before = text.substr(0, at);
+            if (!before.ends_with("#ifndef ") && !before.ends_with("!defined(")) return true;
+        }
+        return false;
+    }
+
     // #ifdef _cplusplus  extern "C" {  #endif   is no extern "C" for a C++ compiler, the name is another one.
     void underCondition(const Condition& c) {
-        if (c.text.empty() || open_.size() <= c.open.size()) return;
-        const std::string name = "__cplusplus";
-        for (size_t at = c.text.find(name); at != std::string::npos; at = c.text.find(name, at + 1))
-            if ((at == 0 || !wordChar(c.text[at - 1])) && (at + name.size() == c.text.size() || !wordChar(c.text[at + name.size()]))) return;
+        if (c.text.empty() || open_.size() <= c.open.size() || trueInCpp(c.text)) return;
         for (size_t i = c.open.size(); i < open_.size(); ++i)
             if (Scope& scope = open_[i].scope; scope.what == Scope::What::Language) scope.name += " under '" + c.text + "'";
     }
@@ -1207,8 +1215,24 @@ private:
 
     void closeScope() {
         if (atTop()) return fail("a closing bracket without its opening one", t_[i_].line);
+        const size_t depth = open_.size();
         Open open = std::move(open_.back());
         open_.pop_back();
+        // #ifdef A  }  #endif   ends a scope that was open before the #ifdef. Without A the code behind it stands inside.
+        const bool language = open.scope.what == Scope::What::Language;
+        const auto within = std::find_if(conditions_.begin(), conditions_.end(), [&](const Condition& c) { return !c.text.empty() && c.open.size() >= depth && !(language && (trueInCpp(c.text) || open.scope.name.find(" under '") != std::string::npos)); });
+        if (within != conditions_.end() && open.scope.name[0] != '@') {
+            Piece end;
+            end.kind = Kind::Other;
+            end.name = "the end of " + (open.scope.name == "{unnamed}" ? "an unnamed scope" : open.scope.name) + " under " + within->text;
+            end.file = file_.path;
+            end.tokens = {t_[i_]};
+            end.ids = {t_[i_].id, intern(open.scope.name)};
+            end.line = t_[i_].line;
+            end.condition = condition();
+            for (const Open& around : open_) end.scopes.push_back(around.scope);
+            file_.pieces.push_back(std::move(end));
+        }
         if ((t_[i_].text() == "@end") != (open.scope.name[0] == '@')) return fail(open.scope.name[0] == '@' ? "an @end is missing" : "an @end without its beginning", t_[i_].line);
         if (open.scope.what == Scope::What::Class) {
             // the head goes on after the body: } name;
