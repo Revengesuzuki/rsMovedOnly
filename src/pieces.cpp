@@ -703,10 +703,13 @@ struct Condition {
 class Splitter {
 public:
     // emptyElse: an #if without #else leaves the brackets as they were before it. That is what a compiler sees that skips it.
-    Splitter(SourceFile& file, std::vector<Token> tokens, bool emptyElse, const PragmaMacros& macros, const LeavingIncludes& includes)
-        : file_(file), t_(std::move(tokens)), emptyElse_(emptyElse), macros_(macros), includes_(includes) {}
+    Splitter(SourceFile& file, std::vector<Token> tokens, bool emptyElse, const PragmaMacros& macros, const LeavingIncludes& includes, const std::vector<Scope>& inside)
+        : file_(file), t_(std::move(tokens)), emptyElse_(emptyElse), macros_(macros), includes_(includes), outside_(inside.size()) {
+        for (const Scope& scope : inside) open_.push_back({scope, {}, {}});
+    }
 
     void run() {
+        const std::string start = open_.empty() ? std::string() : open_.back().scope.access;
         findChecks();
         findGuard();
         findInnerGuards();
@@ -716,14 +719,19 @@ public:
         for (const auto& [text, open] : weight_)
             if (open != 0) return fail("a bracket under an #if has no partner", lastLine());
         if (inObjectiveC() && brackets_.empty()) return fail("an @end is missing", lastLine());
-        if (!open_.empty() || !brackets_.empty()) return fail("a bracket is never closed", current_.empty() ? lastLine() : current_[0].line);
+        if (!atTop() || !brackets_.empty()) return fail("a bracket is never closed", current_.empty() ? lastLine() : current_[0].line);
         if (!current_.empty()) flush();
+        if (outside_ > 0 && open_.back().scope.access != start) file_.lastAccess = open_.back().scope.access;
         linkMacroLines();
         findPacking();
         findSettings();
     }
 
 private:
+    static constexpr size_t kDeepest = 1000;
+
+    // Not in a namespace or class of this file.
+    bool atTop() const { return open_.size() <= outside_; }
     const std::string& at(size_t i) const { return i < t_.size() ? t_[i].text() : kNone; }
     int lastLine() const { return t_.empty() ? 1 : t_.back().line; }
 
@@ -769,6 +777,7 @@ private:
             const std::string w = word(at(k));
             if (w == "if" || w == "ifdef" || w == "ifndef") {
                 blocks.push_back({k, {k}});
+                if (blocks.size() > kDeepest) return fail("too many levels of brackets or #if", t_[k].line);
             } else if (blocks.empty()) {
                 if (w == "endif") return;
             } else if (w == "else") {
@@ -875,6 +884,8 @@ private:
     }
 
     void step() {
+        // Each piece names everything around it, so thousands of levels would take all memory. People and compilers stop far earlier.
+        if (open_.size() > kDeepest || conditions_.size() > kDeepest) return fail("too many levels of brackets or #if", t_[std::min(i_, t_.size() - 1)].line);
         const std::string& s = at(i_);
         if (isDirective(s)) return directive();
         if (current_.empty() && brackets_.empty()) {
@@ -1010,7 +1021,7 @@ private:
         const std::string& s = at(k);
         if (s == "namespace" || (s == "inline" && at(k + 1) == "namespace") || (s == "extern" && at(k + 2) == "{") || s.rfind("#include ", 0) == 0) return true;
         while (at(k) == "#endif") ++k;
-        return k >= t_.size() && open_.empty();
+        return k >= t_.size() && atTop();
     }
 
     // #ifdef _cplusplus  extern "C" {  #endif   is no extern "C" for a C++ compiler, the name is another one.
@@ -1195,7 +1206,7 @@ private:
     }
 
     void closeScope() {
-        if (open_.empty()) return fail("a closing bracket without its opening one", t_[i_].line);
+        if (atTop()) return fail("a closing bracket without its opening one", t_[i_].line);
         Open open = std::move(open_.back());
         open_.pop_back();
         if ((t_[i_].text() == "@end") != (open.scope.name[0] == '@')) return fail(open.scope.name[0] == '@' ? "an @end is missing" : "an @end without its beginning", t_[i_].line);
@@ -1243,7 +1254,7 @@ private:
             piece.kind = Kind::Directive;
             piece.name = piece.tokens[0].text();
             const std::string framed = "_" + piece.name + "_";
-            piece.alone = open_.empty() && std::any_of(kFrames.begin(), kFrames.end(), [&](const char* part) { return framed.find(part) != std::string::npos; });
+            piece.alone = atTop() && std::any_of(kFrames.begin(), kFrames.end(), [&](const char* part) { return framed.find(part) != std::string::npos; });
         } else {
             const std::string& last = piece.tokens.back().text();
             describe(piece);
@@ -1253,7 +1264,7 @@ private:
             const bool list = call && inRow(word);
             if (!list || listed_.empty()) listed_ = list ? word : std::string();
             const bool macro = isShouting(word) || (piece.tokens.size() == 4 && registers(word)) || list;
-            const bool frame = open_.empty() && std::any_of(kFrames.begin(), kFrames.end(), has);
+            const bool frame = atTop() && std::any_of(kFrames.begin(), kFrames.end(), has);
             const bool ended = macro && frame && piece.tokens.size() == 2 && last == ";";  // X_BEGIN_DECLARATIONS;
             if (macro && (ended || (last != ";" && last != "}")) && piece.kind != Kind::Define) {
                 piece.kind = Kind::MacroLine;
@@ -1264,7 +1275,7 @@ private:
                 size_t next = i_;
                 while (isDirective(at(next))) ++next;
                 const bool opensTable = isShouting(at(next)) && ("_" + at(next)).find("_BEGIN_") != std::string::npos;
-                piece.complete = at(next) == "}" || at(next) == "namespace" || opensTable || (next >= t_.size() && open_.empty() && isMainFile(file_.path));
+                piece.complete = at(next) == "}" || at(next) == "namespace" || opensTable || (next >= t_.size() && atTop() && isMainFile(file_.path));
             }
         }
         if (!tailOf_.empty()) {  // FEATURE(a,  #if X  1)  #else  2)  #endif   the second end is a piece of its own
@@ -1755,6 +1766,7 @@ private:
     std::set<size_t> innerGuards_;  // #ifndef lines of guards around a part of the file
     std::set<size_t> checks_;  // #if and #else lines whose other branch only has an #error
     std::vector<Open> open_;
+    const size_t outside_;  // the first ones of open_ stand around the #include line of this file
     std::vector<Condition> conditions_;
     std::string listed_;  // the macro of the line before, when this may be the next one of its list
     std::vector<char> brackets_;
@@ -1852,8 +1864,9 @@ void joinStrings(std::vector<Token>& tokens) {
 
 }  // namespace
 
-SourceFile readSource(std::string path, std::string text, const PragmaMacros& macros, const LeavingIncludes& includes, Entered entered) {
+SourceFile readSource(std::string path, std::string text, const PragmaMacros& macros, const LeavingIncludes& includes, Entered entered, const std::vector<Scope>& inside) {
     SourceFile file;
+    if (!macros.empty() || !includes.empty()) file.readWith = std::make_shared<const std::pair<PragmaMacros, LeavingIncludes>>(macros, includes);
     file.entered = std::move(entered);
     file.path = std::move(path);
     file.text = std::move(text);
@@ -1868,17 +1881,22 @@ SourceFile readSource(std::string path, std::string text, const PragmaMacros& ma
     for (const Token& token : lexed.tokens) file.allTokens.push_back(token.id);
     if (!file.error.empty()) return file;
     file.whole = true;
-    Splitter(file, lexed.tokens, false, macros, includes).run();
+    Splitter(file, lexed.tokens, false, macros, includes, inside).run();
     if (file.error.empty()) return file;
     // #ifdef A  switch (x) {  #else  ...  #endif  ...  #ifdef A  }  #endif
     SourceFile again = file;
     again.pieces.clear();
     again.innerGuards.clear();
+    again.lastAccess.clear();
     again.error.clear();
     again.errorLine = 0;
-    Splitter(again, std::move(lexed.tokens), true, macros, includes).run();
+    Splitter(again, std::move(lexed.tokens), true, macros, includes, inside).run();
     if (again.error.empty()) return again;
     return file;
+}
+
+SourceFile readAgain(const SourceFile& file, const std::vector<Scope>& inside) {
+    return file.readWith ? readSource(file.path, file.text, file.readWith->first, file.readWith->second, file.entered, inside) : readSource(file.path, file.text, {}, {}, file.entered, inside);
 }
 
 bool maybePragma(const std::string& word) {

@@ -172,12 +172,14 @@ private:
         const size_t open = src_.find('(', q);
         if (open == std::string_view::npos || open - q > 17) {
             fail(i, "a raw string has no opening bracket");
+            i = buf_.size();
             return {};
         }
         const std::string close = ")" + std::string(src_.substr(q + 1, open - q - 1)) + "\"";
         size_t end = src_.find(close, open);
         if (end == std::string_view::npos) {
             fail(i, "a raw string never ends");
+            i = buf_.size();
             return {};
         }
         end += close.size();

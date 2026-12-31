@@ -44,7 +44,31 @@ const char* const kUsage =
     "\n"
     "exit code: 0 yes, 1 no, 2 cannot tell or an error\n";
 
-std::string show(const rsmo::Place& p) { return p.file + ":" + std::to_string(p.line); }
+// Names and lines come from the repository, and somebody may have put characters into them that move the cursor, turn the text around
+// or start a new line that looks like an answer. They are printed as \x1b.
+std::string plain(const std::string& text) {
+    std::string out;
+    const auto written = [&](unsigned char c) {
+        const char* const digits = "0123456789abcdef";
+        out += "\\x";
+        out += digits[c >> 4];
+        out += digits[c & 15];
+    };
+    for (size_t i = 0; i < text.size(); ++i) {
+        const auto at = [&](size_t k) { return i + k < text.size() ? static_cast<unsigned char>(text[i + k]) : 0; };
+        const unsigned char c = at(0);
+        size_t many = (c < 32 && c != '\t') || c == 127 ? 1 : 0;
+        if (c == 0xc2 && at(1) >= 0x80 && at(1) < 0xa0) many = 2;                                                                    // U+0080 to U+009F
+        if (c == 0xe2 && at(1) == 0x80 && ((at(2) >= 0xa8 && at(2) <= 0xae) || at(2) == 0x8e || at(2) == 0x8f)) many = 3;            // line ends and directions of text
+        if (c == 0xe2 && at(1) == 0x81 && at(2) >= 0xa6 && at(2) <= 0xa9) many = 3;                                                  // U+2066 to U+2069
+        for (size_t k = 0; k < many; ++k) written(at(k));
+        if (many == 0) out += text[i];
+        else i += many - 1;
+    }
+    return out;
+}
+
+std::string show(const rsmo::Place& p) { return plain(p.file) + ":" + std::to_string(p.line); }
 
 void print(const char* heading, const std::vector<rsmo::Finding>& list, bool all) {
     if (list.empty()) return;
@@ -52,15 +76,15 @@ void print(const char* heading, const std::vector<rsmo::Finding>& list, bool all
     const size_t limit = all ? list.size() : 20;
     for (size_t i = 0; i < list.size() && i < limit; ++i) {
         const rsmo::Finding& x = list[i];
-        std::cout << "  " << x.title << "\n";
+        std::cout << "  " << plain(x.title) << "\n";
         const bool oldSide = x.oldAt.line > 0, newSide = x.newAt.line > 0;
         if (oldSide || newSide) std::cout << "    " << (oldSide ? show(x.oldAt) : "") << (oldSide && newSide ? " -> " : "") << (newSide ? show(x.newAt) : "") << "\n";
         const size_t edits = all ? x.edits.size() : 5;
         for (size_t k = 0; k < x.edits.size() && k < edits; ++k) {
             const rsmo::Edit& e = x.edits[k];
-            std::cout << "      - " << e.oldAt.line << ": " << e.oldLine << "\n";
-            std::cout << "      + " << e.newAt.line << ": " << e.newLine << "\n";
-            std::cout << "        [" << e.oldCode << "] -> [" << e.newCode << "]\n";
+            std::cout << "      - " << e.oldAt.line << ": " << plain(e.oldLine) << "\n";
+            std::cout << "      + " << e.newAt.line << ": " << plain(e.newLine) << "\n";
+            std::cout << "        [" << plain(e.oldCode) << "] -> [" << plain(e.newCode) << "]\n";
         }
         if (x.edits.size() > edits) std::cout << "      " << x.edits.size() - edits << " more edits, see --all\n";
     }
@@ -129,11 +153,11 @@ void explainConditions(const rsmo::Report& r, const std::string& repo, const rsm
     for (const auto& left : r.leftConditions) pieces += left.pieces;
     std::cout << countOf(pieces, r) << " code that went to another file and left an #if behind.\n";
     for (const auto& left : r.leftConditions) {
-        std::cout << "  " << left.file << " is without '" << left.condition << "'\n";
+        std::cout << "  " << plain(left.file) << " is without '" << plain(left.condition) << "'\n";
         for (size_t i = 0; i < left.included.size() && i < 3; ++i) std::cout << "    " << show(left.included[i]) << " includes it under that #if\n";
         const std::string file = left.file.substr(left.file.rfind('/') + 1);
         const std::string stem = file.substr(0, file.find('.'));
-        const auto where = [&](const std::string& path, const rsmo::Line& line) { return "    " + path + ":" + std::to_string(line.number) + ": " + line.text + "\n"; };
+        const auto where = [&](const std::string& path, const rsmo::Line& line) { return "    " + plain(path) + ":" + std::to_string(line.number) + ": " + plain(line.text) + "\n"; };
         std::vector<std::string> both, macroOnly, fileOnly;
         for (const std::string& path : change.others) {
             if (!rsmo::isBuildFile(path)) continue;
@@ -162,7 +186,7 @@ void explainConditions(const rsmo::Report& r, const std::string& repo, const rsm
         for (size_t i = 0; i < lines.size() && i < 3; ++i) std::cout << lines[i];
         for (size_t i = 0; i < left.includedElse.size() && i < 3; ++i) {
             const auto& [place, condition] = left.includedElse[i];
-            std::cout << "    " << show(place) << " includes it under " << (condition.empty() ? "no #if" : "'" + condition + "'") << "\n";
+            std::cout << "    " << show(place) << " includes it under " << (condition.empty() ? "no #if" : "'" + plain(condition) + "'") << "\n";
         }
         if (lines.empty() && left.included.empty() && left.includedElse.empty()) std::cout << "    no changed file includes it, and no changed build file has its name or the condition\n";
     }
@@ -230,7 +254,7 @@ int run(int argc, char** argv) {
         } else if (a == "-C" && i + 1 < argc) {
             repo = argv[++i];
         } else if (!a.empty() && a[0] == '-') {
-            std::cerr << "unknown option " << a << "\n\n" << kUsage;
+            std::cerr << "unknown option " << plain(a) << "\n\n" << kUsage;
             return kCannotTell;
         } else {
             names.push_back(a);
@@ -319,6 +343,11 @@ int run(int argc, char** argv) {
         repository.directives = [&] { return rsmo::directivesOf(repo, change.head); };
         repository.definitions = [&](const std::vector<std::string>& defined) { return rsmo::definitionsIn(repo, change.head, defined); };
         repository.text = [&](const std::string& path) { return rsmo::readFile(repo, change.head, path); };
+        repository.texts = [&](const std::vector<std::string>& paths) {
+            std::map<std::string, std::string> texts;
+            for (rsmo::TextFile& f : rsmo::readFiles(repo, change.head, paths)) texts[f.path] = std::move(f.text);
+            return texts;
+        };
         const rsmo::Report r = rsmo::compare(before, after, repository);
         switch (r.verdict) {
             case rsmo::Verdict::Yes:
@@ -348,7 +377,7 @@ int run(int argc, char** argv) {
     if (!change.others.empty()) {
         std::cout << "\nChanged but not read, these are not C or C++ files (" << change.others.size() << ")\n";
         const size_t limit = all ? change.others.size() : 20;
-        for (size_t i = 0; i < change.others.size() && i < limit; ++i) std::cout << "  " << change.others[i] << "\n";
+        for (size_t i = 0; i < change.others.size() && i < limit; ++i) std::cout << "  " << plain(change.others[i]) << "\n";
         if (change.others.size() > limit) std::cout << "  " << change.others.size() - limit << " more, see --all\n";
     }
     std::cout.flush();
@@ -362,7 +391,7 @@ int main(int argc, char** argv) {
     try {
         return run(argc, argv);
     } catch (const std::exception& e) {
-        std::cerr << "rsmovedonly: " << e.what() << "\n";
+        std::cerr << "rsmovedonly: " << plain(e.what()) << "\n";
         return kCannotTell;
     }
 }

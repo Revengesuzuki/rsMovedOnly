@@ -102,6 +102,8 @@ struct Repository {
     std::function<std::vector<Definition>(const std::vector<std::string>& names)> definitions;
     // A file of the new side.
     std::function<std::string(const std::string& path)> text;
+    // Many of them at once.
+    std::function<std::map<std::string, std::string>(const std::vector<std::string>& paths)> texts;
     // What pragmas ask for at the start of headers that did not change, on both sides, see HeaderPragmas.
     std::map<std::string, Entered> enteredBefore, enteredAfter;
     std::function<SourceFile(const std::string& path, const std::string& text, Entered entered)> readUnder;
