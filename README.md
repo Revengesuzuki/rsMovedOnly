@@ -29,7 +29,7 @@ A yes means that the code is the same. It can still behave differently in its ne
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/install-light.webp"><img align="right" width="110" src="docs/images/art/install-dark.webp" alt=""></picture>
 
-The release page has a build for Linux on x86-64. It is one static file and needs only git, in a folder that `PATH` names with its full path. On other systems, build it yourself with CMake 3.20, a C++20 compiler and git:
+The release page has a build for Linux on x86-64. It is one static file and needs only git, in a folder that `PATH` names with its full path. The oldest git that was tried is 2.17. A partial clone, made with `git clone --filter`, needs a newer one, and there 2.30 is the oldest. On other systems, build it yourself with CMake 3.20, a C++20 compiler and git:
 
 ```sh
 cmake -S . -B build
@@ -104,7 +104,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v0.22.1
+      - uses: Revengesuzuki/rsMovedOnly@v0.22.2
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
@@ -127,7 +127,7 @@ Some differences are ignored that can matter in rare code: spaces between tokens
 
 The tests take a clean move and spoil it in one spot at a time: a letter, a digit, an operator, a space in a string, a line removed or added. None of the 1,190 spoiled versions gets a yes. The tests also put a second copy of a line in another place, 1,115 times, and change something behind a character that the reader may not know, 4,968 times. None of these gets a yes either.
 
-The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were fifteen rounds with different commits, 34,324 of them with C or C++ in them, and 6,851 got a yes. Most commits of the last nine rounds split or move a file and do not claim that nothing else changed. 5,620 of these 29,022 got a yes.
+The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were fifteen rounds with different commits, 34,324 of them with C or C++ in them, and 6,988 got a yes. Most commits of the last nine rounds split or move a file and do not claim that nothing else changed. 5,620 of these 29,022 got a yes.
 
 It ran on whole pull requests too, 1,941 in four rounds, with 2 to 30 commits each, whose title or commits speak of a move or a split. 222 got a yes.
 
@@ -139,7 +139,7 @@ Version 0.7.0 still had eight wrong yes answers in 5,829 commits. In five, a fil
 
 ### Wrong no answers
 
-"No functional change" is often more than a move, so many no answers are right. To see how many are not, we read 100 random ones in most rounds. Up to 16 of them were false alarms: the code had only changed its place, and the tool did not accept something around it. In the last five rounds it was none, none, three, one and none. For pull requests we read 399, and one was a false alarm. What we found is fixed, apart from an `#include` whose name comes from a macro. New projects brought new kinds each time, so expect some in yours.
+"No functional change" is often more than a move, so many no answers are right. To see how many are not, we read 100 random ones in most rounds. Up to 16 of them were false alarms: the code had only changed its place, and the tool did not accept something around it. In the last five rounds that we read it was none, none, three, one and none. For pull requests we read 399, and one was a false alarm. What we found is fixed, apart from an `#include` whose name comes from a macro. New projects brought new kinds each time, so expect some in yours.
 
 [docs/status.md](docs/status.md) has the numbers of each round.
 
