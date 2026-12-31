@@ -1,5 +1,14 @@
 # Changes
 
+## 0.21.1
+
+Security:
+
+- On Windows, a `git.exe` in the current folder ran in place of your git. The tool started git by its name, and Windows looks in the current folder before it looks in `PATH`. Somebody could put such a file into a repository, and it ran with your rights when you checked that repository from its own folder. All earlier versions have this problem on Windows, so please update if you use it there.
+- On Linux and macOS the same could happen only with a `PATH` that has `.`, an empty entry or another relative folder in front of the folder of git.
+
+Now the tool looks for git only in folders that `PATH` names with their full path, and starts what it found there by its full path. When there is none, it says so and ends with 2.
+
 ## 0.21.0
 
 New:
