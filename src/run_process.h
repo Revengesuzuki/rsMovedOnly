@@ -13,7 +13,11 @@ struct ProcessResult {
     std::string out;
 };
 
-// Runs a program directly, no shell in between. Its stderr goes to ours.
+// The full path of a program, or nothing when it is not there. Looks only in folders that PATH names with their full path.
+// Windows would look in the current folder first, and that may be a repository of somebody else with a git.exe in it.
+std::string findProgram(const std::string& name);
+
+// Runs the program that findProgram finds, no shell in between. Its stderr goes to ours.
 ProcessResult runProcess(const std::vector<std::string>& args, const std::string& input = {}, bool quiet = false);
 
 // For all programs that come after it. With UTF-8, git grep can need minutes for one long line of a file that is no text.

@@ -18,17 +18,23 @@ namespace rsmo {
 
 namespace {
 
+[[noreturn]] void notStarted() {
+    const std::string program = findProgram("git");
+    if (!program.empty()) throw GitError(program + " could not be started");
+    throw GitError("git was not found. This tool looks only in folders that PATH names with their full path, and not in the current one");
+}
+
 std::string git(const std::string& repo, std::vector<std::string> args, const std::string& input = {}) {
     args.insert(args.begin(), {"git", "-C", repo});
     ProcessResult r = runProcess(args, input);
-    if (r.status == -1) throw GitError("git could not be started");
+    if (r.status == -1) notStarted();
     if (r.status != 0) throw GitError("git " + args[3] + " failed");
     return std::move(r.out);
 }
 
 std::string commitId(const std::string& repo, const std::string& name) {
     const ProcessResult r = runProcess({"git", "-C", repo, "rev-parse", "--verify", "--quiet", "--end-of-options", name + "^{commit}"}, {}, true);
-    if (r.status == -1) throw GitError("git could not be started");
+    if (r.status == -1) notStarted();
     std::string id = r.out.substr(0, r.out.find_first_of("\r\n"));
     if (r.status != 0 || id.empty()) throw GitError("'" + name + "' is not a commit in " + repo);
     return id;
