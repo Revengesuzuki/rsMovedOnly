@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 0.21.0. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
+Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 0.21.1. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
 
 ## Where things are
 
@@ -20,7 +20,7 @@ What counts as a move is in [decisions.md](decisions.md). Each rule has a commen
 | `tests/cases.cpp` | One test for each rule, most with a yes and a no |
 | `tests/reading.cpp`, `tests/build.cpp` | The parser and the build files |
 | `tests/spoil.cpp` | Clean moves that are spoiled in one spot |
-| `tests/command_line.cmake` | The program itself, on real repositories |
+| `tests/command_line.cmake` | The program itself, on real repositories. `tests/fake_git.cpp` is a git that must not run |
 | `action.yml` | The GitHub Action. `test.yml` runs it on a small repository with one clean and one spoiled move |
 
 ## Next, in this order
@@ -36,7 +36,7 @@ Run `systems` for the commit and wait until it is green. Build with `cmake -S . 
 
 ## Dates
 
-New features until 20 January 2027, only checks and fixes from 21 January, last version on 23 January, end on 25 January.
+New features until 1 January 2027, only checks and fixes from 2 January, 3.0.0 on 5 January at the latest, end on 7 January.
 
 ## How the field test works
 

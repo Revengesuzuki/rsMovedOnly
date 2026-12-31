@@ -262,6 +262,12 @@ A preprocessor line is one token for the comparison. When a `#define` with the s
 
 Two commits can have more than one common ancestor, when two branches were merged into each other. The tool takes the first one, as `git diff A...B` does, and says that there are others.
 
+## How git is started
+
+The tool runs one other program, git, and no shell. It goes through `PATH` itself and skips everything that is not a full path: `.`, an empty entry, `bin`, and on Windows also `C:bin` and `\bin`. So a program in the current folder does not run, also when Windows would take it first. `tests/command_line.cmake` puts a false git into the current folder and looks whether it ran.
+
+A folder that `PATH` names in full counts, even when it is the current one. Somebody has put it there.
+
 ## Files that cannot be read
 
 A carriage return in the middle of a `//` comment or of code under `#if 0` stops the reader. Some compilers start a new line there and see code, others do not.
