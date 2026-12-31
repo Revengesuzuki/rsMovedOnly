@@ -65,7 +65,7 @@ public:
                 const size_t from = i;
                 std::string text = token(i);
                 if (!out_.error.empty()) break;
-                out_.tokens.push_back({intern(text), line(from), gap});
+                if (text[0] != '>' || directiveOnly_ || !closesTwo(text)) out_.tokens.push_back({intern(text), line(from), gap});
                 lineStart = gap = false;
             }
         }
@@ -73,6 +73,18 @@ public:
     }
 
 private:
+    // A<B<int> >  is  A<B<int>>.  Nowhere else does C++ have one > behind another, apart from  operator> >.
+    // The > before this one becomes >>. True when nothing of the text is left to add.
+    bool closesTwo(std::string& text) {
+        static const int one = intern(">"), two = intern(">>"), name = intern("operator");
+        std::vector<Token>& all = out_.tokens;
+        if ((text != ">" && text != ">>") || all.empty() || all.back().id != one || (all.size() > 1 && all[all.size() - 2].id == name)) return false;
+        all.back().id = two;
+        const bool done = text == ">";
+        text = ">";
+        return done;
+    }
+
     // Joins lines that end in a backslash and remembers where each character came from.
     void splice() {
         buf_.reserve(src_.size());

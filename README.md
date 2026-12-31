@@ -104,7 +104,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v0.20.0
+      - uses: Revengesuzuki/rsMovedOnly@v0.21.0
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
@@ -127,19 +127,19 @@ Some differences are ignored that can matter in rare code: spaces between tokens
 
 The tests take a clean move and spoil it in one spot at a time: a letter, a digit, an operator, a space in a string, a line removed or added. None of the 1,190 spoiled versions gets a yes. The tests also put a second copy of a line in another place, 1,115 times, and change something behind a character that the reader may not know, 4,968 times. None of these gets a yes either.
 
-The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were thirteen rounds with different commits, 26,371 of them with C or C++ in them, and 6,365 got a yes. Most commits of the last seven rounds split or move a file and do not claim that nothing else changed. 5,134 of these 21,069 got a yes.
+The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were fourteen rounds with different commits, 28,324 of them with C or C++ in them, and 6,626 got a yes. Most commits of the last eight rounds split or move a file and do not claim that nothing else changed. 5,395 of these 23,022 got a yes.
 
 It ran on whole pull requests too, 1,941 in four rounds, with 2 to 30 commits each, whose title or commits speak of a move or a split. 222 got a yes.
 
 ### Wrong yes answers
 
-A second script compares statements instead of pieces, and we read what it leaves over from the yes answers. It found none. In seven of the rounds we also changed one word at a time in code that had a yes, 7,123 times. 56 of these got a yes again: 37 were in the name of a header in an `#include`, eight stood under `#if 0`, six were the name of an Objective-C category, where the tool accepts another name, two were in an `#if` without code of its own, two in a makefile named `Makefile.inc`, which is not checked, and one was the parameter name of a template that is only declared.
+A second script compares statements instead of pieces, and we read what it leaves over from the yes answers. It found none. In eight of the rounds we also changed one word at a time in code that had a yes, 8,127 times. 72 of these got a yes again: 51 were in the name of a header in an `#include`, eight stood under `#if 0`, six were the name of an Objective-C category, where the tool accepts another name, two were in an `#if` without code of its own, one in the `#ifdef __cplusplus` around an `extern "C"`, three in a makefile named `Makefile.inc`, which is not checked, and one was the parameter name of a template that is only declared.
 
-Version 0.7.0 still had eight wrong yes answers in 5,829 commits. In five, a file had a character that C++ does not use, and the reader stopped there. In three, a line like `REGISTER(foo);` came a second time and was taken for a declaration. Since then we look for more of them by thinking about the rules: a `struct` that leaves its `#pragma pack`, a macro that goes to another header, a header that somebody includes between two pragma lines. [CHANGELOG.md](CHANGELOG.md) and the release page name them. On the commits of the rounds these rules took eleven yes answers away. We read each of them, and each commit changes more than places.
+Version 0.7.0 still had eight wrong yes answers in 5,829 commits. In five, a file had a character that C++ does not use, and the reader stopped there. In three, a line like `REGISTER(foo);` came a second time and was taken for a declaration. Since then we look for more of them by thinking about the rules: a `struct` that leaves its `#pragma pack`, a macro that goes to another header, a header that somebody includes between two pragma lines or inside of a namespace, an `extern "C"` under `#ifdef _cplusplus`. [CHANGELOG.md](CHANGELOG.md) and the release page name them. On the commits of the rounds these rules took eleven yes answers away. We read each of them, and each commit changes more than places.
 
 ### Wrong no answers
 
-"No functional change" is often more than a move, so many no answers are right. To see how many are not, we read 100 random ones in most rounds. Up to 16 of them were false alarms: the code had only changed its place, and the tool did not accept something around it. In the last four rounds it was none, none, three and one. For pull requests we read 399, and one was a false alarm. What we found is fixed, apart from an `#include` whose name comes from a macro. New projects brought new kinds each time, so expect some in yours.
+"No functional change" is often more than a move, so many no answers are right. To see how many are not, we read 100 random ones in most rounds. Up to 16 of them were false alarms: the code had only changed its place, and the tool did not accept something around it. In the last five rounds it was none, none, three, one and none. For pull requests we read 399, and one was a false alarm. What we found is fixed, apart from an `#include` whose name comes from a macro. New projects brought new kinds each time, so expect some in yours.
 
 [docs/status.md](docs/status.md) has the numbers of each round.
 

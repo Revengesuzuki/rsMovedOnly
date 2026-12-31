@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 27 December 2026. The version in `CMakeLists.txt` is 0.20.0. 0.1.0 to 0.19.0 were released in this private repository, the first on 25 December. 0.20.0 is not released yet: its tests passed on Linux with GCC and Clang, and `systems` has not run for it on Windows and macOS. The README has pictures since 27 December, they are in `docs/images/art`.
+Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 0.21.0. 0.1.0 to 0.19.0 were released in this private repository, the first on 25 December. 0.20.0 and 0.21.0 are not released yet: their tests passed on Linux with GCC and Clang, and `systems` has not run for them on Windows and macOS. The README has pictures since 27 December, they are in `docs/images/art`.
 
 ## Where things are
 
@@ -25,11 +25,11 @@ What counts as a move is in [decisions.md](decisions.md). Each rule has a commen
 
 ## Next, in this order
 
-0. Run `systems` for 0.20.0 and release it.
-1. A macro in front of a method that means `inline` or nothing, `LIB_INLINE void C::f()` for `void f()`. One project of 329 has it in 11 commits of 24,753, and in one of them it is all the difference. Look for other projects that are a header alone and a library as well, before writing a rule. It has to read each `#define` of the macro.
-2. A part of a list like `row(a, 1)` that goes to another file when the macro is `{#a, b},`. It is a no now, because the order can mean something. When the new file is included where the lines stood, nothing changed. Count it first.
-3. A round with projects that no round had: smaller than 1 MB, or with fewer than 30 stars. Nobody who uses the tool has to have a big project.
-4. Look at the commits that take more than ten seconds. What is left there is reading the files and the lists of differences in very long functions.
+0. Run `systems` for 0.21.0 and release it. 0.20.0 needs no release of its own.
+1. Think about includes inside of a class: `struct A { #include "methods.inc" };`. The file counts as it is written, so a method that goes there is a no. 48 of 19,393 commits have such a line for a file of the change.
+2. An `#include` inside of a namespace that goes to another file with the code around it. Look at commits where that is all the difference, and see whether the no of 0.21.0 is right in all of them.
+3. A round of pull requests with small projects. Most of them have fewer than 300 merges, so the limit has to go down.
+4. Read the README and the pages in `docs` once more before the last version.
 
 ## How to release
 
@@ -76,6 +76,7 @@ Commits:
 | 18 | 3,875 | any, projects drawn again | 3,875 | 933, now 935 | 2,920, now 2,918 | 22 | 0 |
 | 19 | 2,168 | any, projects under 15 MB | 2,168 | 297, now 301 | 1,849, now 1,845 | 22 | 3 |
 | 20 | 1,584 | any, projects from 15 MB | 1,584 | 190, now 191 | 1,388, now 1,387 | 6 | 1 |
+| 21 | 1,953 | any, only new projects, under 1 MB or with 5 to 29 stars | 1,953 | 260, now 261 | 1,685, now 1,684 | 8 | 0 |
 
 The later numbers are after the rules changed. Rounds 1 to 6 were not counted again with later rules.
 
@@ -108,6 +109,30 @@ How often the followed pragmas come up, in the newest commits of 426 to 607 proj
 - `data_seg` 9, `const_seg` 6, `clang fp` 3, `runtime_checks` 3, `code_seg`, `bss_seg` and `clang section` 2 each of 339.
 
 No commit of any round shows most of these. The rules have tests, and they cost no yes answer that was right.
+
+## Round 21, on 31 December 2026
+
+Two sets of full clones, all found by GitHub search. 871 projects are called header-only or have that topic, because a library that is a header alone is often a normal library too. 7,100 others are smaller than 1 MB or have 5 to 29 stars, and 1,800 of them were drawn. No round had projects like these before.
+
+**Counted first**, in 19,045 commits of the 871 that add a C or C++ file and change another one, at most 120 from one project:
+
+- A macro that means `inline` or nothing comes in front of a method that went to another file: 32 commits of 10 projects. In front of a function: 14 of 9. It goes away from a method that moved in 13. On the 180 commits with such a macro 0.21.0 gives five new yes answers, in three projects, and 62 reports are shorter.
+- A new file has the text that stood where it is included: 33 commits. No list like `row(a, 1)` is among them, so there is no rule for the order of such lists.
+- An `#include` inside of a namespace or a class for a file of the change: 299 commits of 58 projects. In four, from four projects, a namespace that the file does not say itself was all the difference. They are a yes now.
+
+**The round.** 1,953 commits of 695 projects, at most eight from one.
+
+- None of 100 no answers was a false alarm. The second script found the same statements on both sides in 39 of the no answers, and none of these is a false alarm. Most of them change a macro, an `#if` or an include.
+- No yes became a no, and one no became a yes.
+- The second script left lines in 43 of the 261 yes answers. Nothing in them is a wrong yes: new declarations, default arguments, category names of Objective-C, and makefiles named `Makefile.inc`.
+- One word or number got a letter or a digit more, 1,004 times. 16 got a yes again, 14 in the name of a header, one in such a makefile, and one in the `#ifdef __cplusplus` around an `extern "C"`. The last one was a wrong yes in a repository with C++ files, and it is a no now. None of the 5,161 commits here has another answer because of that rule.
+
+**The header-only projects** ran too, 3,208 commits of 606 projects, at most 14 from one. This is no round, because some of them may have been in an earlier one. 536 got a yes with 0.20.0, and 543 with 0.21.0, among them the same 536.
+
+- Three commits ended both versions, because they needed more memory than the 8 GB of the machine. All three are of one project, with a copy of a big library in it. See the slow spots.
+- `A<B<int> >` became `A<B<int>>` in 35 commits of 32 projects of both sets, and in two of them that was all the difference.
+- `@import X;` for `#import <X/x.h>` came up in six commits of three projects, and only once in a commit that moves code. There is no rule.
+- `#ifndef DOXYGEN` around code came or went in more than 20 commits of ten projects, and in none of them was it all the difference.
 
 ## Round 20, on 27 December 2026
 
@@ -145,6 +170,8 @@ All of these came up in a commit or two that took far too long:
 - A question for each new include is slow in a big repository. All `#include` lines are read in one go.
 - A file with 18,853 lines like `{"a", "b"},`, and changes with thousands of new functions. Nothing may look at all tokens or all pairs again for each one.
 - A partial clone without a way to its server asked for the old files again for each include.
+- The state of a pragma that a header leaves open under an `#if` had one more condition for each way that leads to the header. With headers that include each other in many ways the text doubled again and again, up to 6 GB for a change of 21 lines. It is cut at 4,000 characters since 0.21.0.
+- Two commits with 12 million lines of generated tables need more than 8 GB, because all text of a change is in memory. Of 5,161 other commits the biggest needs 1.1 GB, and all but 98 stay under 200 MB.
 - Each `//` comment was searched for a carriage return up to the end of the file. A repository with a header of 7.6 MB took 26 seconds for one commit, 4 since 0.20.0.
 
 ## Rules for this repository

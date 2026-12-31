@@ -1,5 +1,26 @@
 # Changes
 
+## 0.21.0
+
+New:
+
+- `namespace n { #include "a.ipp" }` puts the code of `a.ipp` into `n`, and the tool knows that now. A file that says `namespace n` itself and is included inside of `n` was a yes, although all of its names are `n::n::x` then.
+- An `#include` that leaves a namespace or goes into one is a no, when its header is not in the change. This was a yes.
+- `#ifdef _cplusplus` around `extern "C" {` in a new header, with one underscore too few, is a no. No C++ compiler sees the `extern "C"` then. This was a yes.
+
+Fixed, these were a no:
+
+- Code of a namespace that goes to a new file without one, when each `#include` of the new file stands inside of the namespace.
+- `LIB_INLINE void C::f()` for `void f()`, when each `#define LIB_INLINE` of the repository is empty or says `inline`. Libraries that can be used as headers alone are written like that.
+- `A<B<int>>` for `A<B<int> >`, which formatters change.
+- A method that leaves a class template with a default like `class U = A<T>>`. The two brackets at the end were read as one.
+
+The report names the class of methods like `A<B<int>>::f` now. Before, it had only `f`.
+
+Fixed, this could end the program:
+
+- Headers that include each other in several ways, when one of them leaves a pragma open under an `#if`, for example for one old compiler. The text of that state doubled with every header. A change of 21 lines took more than 6 GB of memory. It takes 34 MB and a second now.
+
 ## 0.20.0
 
 Fixed, these were a no:

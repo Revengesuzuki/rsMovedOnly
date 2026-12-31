@@ -155,6 +155,86 @@ TEST(a_macro_that_only_the_class_has) {
     EXPECT(mentions(back.adjusted, "head of function C::f fits its new place"));
 }
 
+TEST(a_macro_that_means_inline) {
+    const std::string h = "#pragma once\nstruct C {\n  C();\n  int f();\n};\nint g(int x);\n", all = "C::C() { }\nint C::f() { return 1; }\nint g(int x) { return x; }\n";
+    const std::string with = "LIB_INLINE C::C() { }\nLIB_INLINE int C::f() { return 1; }\nLIB_INLINE int g(int x) { return x; }\n";
+    const std::string both = "#ifdef LIB_ALONE\n#define LIB_INLINE inline  // no library\n#else\n#define LIB_INLINE\n#endif\n";
+    const Files old = {{"c.h", h}, {"c.cpp", "#include \"c.h\"\n" + all}}, now = {{"c.h", h}, {"c.cpp", "#include \"c.h\"\n#include \"c.ipp\"\n"}, {"c.ipp", with}};
+    const auto to = [&](const std::string& defines) { return check(old, now, false, {{"config.h", defines}}); };
+    EXPECT(yes(to(both)));
+    EXPECT(mentions(to(both).adjusted, "head of function C::f fits its new place"));
+    EXPECT(yes(check(now, old, false, {{"config.h", both}})));
+    EXPECT(yes(to("#define LIB_INLINE static inline\n")));
+    EXPECT(no(to("")));
+    EXPECT(no(to("#define LIB_INLINE\n")));  // empty everywhere: a word for some other program
+    EXPECT(no(to("#define LIB_INLINE __declspec(dllexport)\n" + both)));
+    EXPECT(no(to("#define LIB_INLINE inline virtual\n")));
+    EXPECT(no(to("#define LIB_INLINE(x) inline\n")));
+    EXPECT(no(check(old, now, false, {{"config.h.in", "#define LIB_INLINE inline\n"}})));  // nobody knows what is written there
+    // the definition goes with the macro
+    const Files own = {{"c.h", h}, {"c.cpp", "#include \"c.h\"\n" + both + with}};
+    EXPECT(mentions(check(own, old).adjusted, "head of function C::f fits its new place"));
+    // the rest of the function counts as before
+    Files spoiled = now;
+    spoiled["c.ipp"].replace(with.find("int g"), 3, "long");
+    EXPECT(no(check(old, spoiled, false, {{"config.h", both}})));
+    // a method in a class: static is not a word for the linker there
+    const auto in = [&](const std::string& define) { return check({{"d.h", "#pragma once\nstruct D {\n  FN int f() { return 1; }\n};\n"}}, {{"d.h", "#pragma once\nstruct D {\n  int f() { return 1; }\n};\n"}}, false, {{"config.h", define}}); };
+    EXPECT(yes(in("#define FN inline\n")));
+    EXPECT(no(in("#define FN static\n")));
+    // one n for each file, or one for all
+    const std::string count = "int next() { static int n; return ++n; }\n";
+    const auto next = [&](const std::string& define) { return check({{"a.h", "#pragma once\ninline " + count}}, {{"a.h", "#pragma once\n#include \"b.h\"\n"}, {"b.h", "#pragma once\nLIB_INLINE " + count}}, false, {{"config.h", define}}); };
+    EXPECT(yes(next(both)));
+    EXPECT(no(next("#define LIB_INLINE static\n")));
+}
+
+TEST(state_that_many_headers_leave) {
+    // Each header includes the one before it in two ways, and all of them leave the same line behind.
+    Files old = {{"h0.h", "#ifdef OLD\n#pragma optimize(\"g\", off)\n#endif\n"}};
+    for (int i = 1; i <= 26; ++i) {
+        const std::string before = "#include \"h" + std::to_string(i - 1) + ".h\"\n", n = std::to_string(i);
+        old["h" + n + ".h"] = "#ifdef A" + n + "\n" + before + "#endif\n#ifdef B" + n + "\n" + before + "#endif\n";
+    }
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n";
+    Files now = old;
+    old["a.c"] = "#include \"h26.h\"\n" + f + g;
+    now["a.c"] = "#include \"h26.h\"\n" + f;
+    now["b.c"] = "#include \"h26.h\"\n" + g;
+    EXPECT(yes(check(old, now)));
+    now["b.c"] = g;
+    const Report r = check(old, now);
+    EXPECT(mentions(r.notes, "#pragma optimize"));
+    for (const auto& note : r.notes) EXPECT(note.title.size() < 2000);
+}
+
+TEST(new_file_is_included_inside_a_namespace) {
+    const std::string f = "int f() { return 1; }\n", g = "struct G {\n  int g();\n};\nint G::g() { return f(); }\n", start = "#pragma once\nnamespace n {\nnamespace m {\n", end = "}\n}\n";
+    const Files old = {{"a.h", start + f + g + end}};
+    const auto to = [&](const std::string& line, const std::string& file) { return Files{{"a.h", start + f + line + end}, {"a.ipp", file}}; };
+    const std::string line = "#include \"a.ipp\"\n";
+    const Report r = check(old, to(line, g));
+    EXPECT(yes(r));
+    EXPECT(yes(check(to(line, g), old)));
+    EXPECT(no(check(old, {{"a.h", start + f + end + line}, {"a.ipp", g}})));                                            // outside of it
+    EXPECT(no(check(old, {{"a.h", start + f + "}\n" + line + "}\n"}, {"a.ipp", g}})));                                  // only in one of the two
+    EXPECT(yes(check(old, {{"a.h", start + f + "}\n" + line + "}\n"}, {"a.ipp", "namespace m {\n" + g + "}\n"}})));    // and the other one in the file
+    EXPECT(no(check(old, to(line, start.substr(13) + g + end))));                                                       // n::m::n::m
+    // somebody else includes it somewhere else
+    EXPECT(no(check(old, to(line, g), false, {{"b.cpp", "#include \"a.ipp\"\n"}})));
+    EXPECT(yes(check(old, to(line, g), false, {{"b.cpp", "namespace n { namespace m {\n#include \"a.ipp\"\n} }\n"}})));
+    EXPECT(no(check(old, to(line, g), false, {{"partial clone", ""}})));
+    // over another file
+    EXPECT(yes(check(old, {{"a.h", start + f + line + end}, {"a.ipp", "#include \"b.ipp\"\n"}, {"b.ipp", g}})));
+    // two files that include each other
+    EXPECT(no(check(old, {{"a.h", start + f + end}, {"a.ipp", "namespace n {\n#include \"b.ipp\"\n}\n"}, {"b.ipp", "namespace m {\n#include \"a.ipp\"\n}\n" + g}})));
+    // the file did not change its place, but the line that includes it did
+    const auto stays = [&](const std::string& a, const std::string& b) { return Files{{"a.h", a + b}, {"a.ipp", g + "// " + b.substr(0, 1) + "\n"}}; };
+    EXPECT(no(check(stays(start + f, line + end), stays(start + f + end, line))));
+    EXPECT(no(check({{"a.h", start + f + line + end}}, {{"a.h", start + f + end + line}}, false, {{"a.ipp", g}})));
+    EXPECT(no(check({{"a.h", start + f + "#include <x.h>\n" + end}}, {{"a.h", start + f + end + "#include <x.h>\n"}})));
+}
+
 TEST(type_of_a_method_comes_from_a_base) {
     const auto side = [](const std::string& bases, const std::string& get) { return "#pragma once\n#include \"base.h\"\nclass C : " + bases + " {\npublic:\n  State get()" + get + "\n  State s;\n};\n"; };
     const std::string body = " { return s; }", old = "public n::Base, private Other<int>";
@@ -876,6 +956,44 @@ TEST(spaces_in_a_macro) {
         EXPECT(!same(a, b));
     // inside of a function, and in the name of a macro that a file asks for
     EXPECT(yes(check({{"a.c", "void f() {\n#define A (1<<2)\n}\nint x;"}}, {{"a.c", "int x;"}, {"b.c", "void f() {\n#define A (1 << 2)\n}\n"}})));
+}
+
+TEST(condition_around_extern_c) {
+    const auto side = [](const std::string& open, const std::string& close) { return "#pragma once\n" + open + "int f(int a);\nint g(int a);\n" + close; };
+    const auto under = [&](const std::string& condition) { return side(condition + "\nextern \"C\" {\n#endif\n", condition + "\n}\n#endif\n"); };
+    const Files cpp = {{"main.cpp", "int main() { }\n"}};
+    const auto to = [&](const std::string& a, const std::string& b, const Files& others) { return check({{"a.h", a}}, {{"a.h", "#pragma once\n#include \"b.h\"\n"}, {"b.h", b}}, others.empty(), others); };
+    const std::string plain = under("#ifdef __cplusplus");
+    EXPECT(yes(to(plain, under("#if defined(__cplusplus) || defined(c_plusplus)"), cpp)));
+    EXPECT(yes(to(plain, side("extern \"C\" {\n", "}\n"), cpp)));
+    EXPECT(no(to(plain, under("#ifdef _cplusplus"), cpp)));
+    EXPECT(no(to(plain, under("#ifdef __cplusplus__"), cpp)));
+    EXPECT(no(to(plain, side("#ifdef cplusplus\nextern \"C\" {\n#else\nextern int h;\n#endif\n", "#ifdef cplusplus\n}\n#endif\n"), cpp)));
+    EXPECT(yes(to(under("#ifdef LIB_CPP"), under("#ifdef LIB_CPP"), cpp)));
+    EXPECT(yes(to(plain, under("#ifdef _cplusplus"), {})));  // nothing but C
+}
+
+TEST(a_space_between_two_brackets) {
+    const auto to = [](const std::string& a, const std::string& b) { return check({{"a.cpp", a + "\nint x;\n"}}, {{"a.cpp", "int x;\n"}, {"b.cpp", b + "\n"}}); };
+    EXPECT(yes(to("std::vector<std::vector<int> > v;", "std::vector<std::vector<int>> v;")));
+    EXPECT(yes(to("A<B<C<int> > > v;", "A<B<C<int>>> v;")));
+    EXPECT(yes(to("A<B<C<int>> > v;", "A<B<C<int> >> v;")));
+    EXPECT(yes(to("A<B<C<D<int> > > > v;", "A<B<C<D<int>>>\n> v;")));
+    EXPECT(yes(to("template <class T, class = A<T> >\nstruct S { T f(); };", "template <\n  class T,\n  class = A<T>\n>\nstruct S { T f(); };")));
+    EXPECT(yes(to("template <class T> void f(A<A<T> > a) { }", "template <class T> void f(A<A<T>> a) { }")));
+    EXPECT(no(to("std::vector<std::vector<int> > v;", "std::vector<std::vector<int>*> v;")));
+    // names with two brackets at their end
+    const std::string special = "template <> struct A<B<int>> {\n  int f();\n  bool operator==(int);\n};\n", body = "int A<B<int>>::f() { return 1; }\nbool A<B<int>>::operator==(int) { return true; }\n";
+    const Report r = check({{"a.h", special}, {"a.cpp", "#include \"a.h\"\n" + body}}, {{"a.h", special}, {"a.cpp", "#include \"a.h\"\nint A<B<long>>::f() { return 1; }\nbool A<B<int>>::operator==(int) { return false; }\n"}});
+    EXPECT(no(r));
+    EXPECT(mentions(r.differences, "function A<B<int>>::operator== changed"));
+    const auto list = [](const std::string& line, const std::string& f, const std::string& after) { return Files{{"l.h", "#pragma once\n" + line + "\nstruct L {\n  int f()" + f + "\n};\n" + after}}; };
+    for (const char* line : {"template <class T, class U = A<T> >", "template <class T, class U = A<T>>", "template <class T, class U = A<B<T>>>"}) {
+        EXPECT(yes(check(list(line, " { return 1; }", ""), list(line, ";", "template <class T, class U>\nint L<T, U>::f() { return 1; }\n"))));
+        EXPECT(no(check(list(line, " { return 1; }", ""), list(line, ";", "template <class T, int U>\nint L<T, U>::f() { return 1; }\n"))));
+    }
+    EXPECT(no(to("A<&B::operator> > v;", "A<&B::operator>> v;")));
+    EXPECT(no(to("int f() { return a > b; }", "int f() { return a >> b; }")));
 }
 
 TEST(spaces_in_a_condition) {

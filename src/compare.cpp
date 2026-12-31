@@ -244,6 +244,7 @@ TemplateLine templateLine(const Ids& ids) {
         const int before = depth;
         countAngles(s, depth, brackets);
         const bool ends = before > 0 && depth <= 0, here = depth == 1 && brackets == 0;
+        if (ends && s == ">>" && !skips) line.text.push_back(intern(">"));  // the end of the last parameter, and of the line
         if (ends || (here && s == ",")) {
             if (name != -1) {
                 if (!line.arguments.empty()) line.arguments.push_back(comma);
@@ -258,7 +259,7 @@ TemplateLine templateLine(const Ids& ids) {
             if (isWord(s)) name = ids[i];
             else if (s == "...") pack = true;
         }
-        if (!skips) line.text.push_back(s == "class" ? intern("typename") : ids[i]);
+        if (!skips) line.text.push_back(s == "class" ? intern("typename") : ends ? intern(">") : ids[i]);
         if (ends) break;
     }
     for (++i; i < ids.size(); ++i) line.text.push_back(ids[i]);  // requires ...
@@ -448,6 +449,7 @@ public:
         compareUnchanged();
         namespaceWords();
         staticVariables();
+        includesInScopes();
         oldGuards();
         macrosOutOfReach();
         questionsOutOfReach();
@@ -1432,6 +1434,28 @@ private:
 
     static std::string sharesGuard(const std::string& path, const std::string& name, const std::string& header) {
         return path + " has the guard " + name + " too, which " + header + " had. A file that includes both now gets the code of both";
+    }
+
+    // namespace n {  #include "x.h"  }   and the line stands outside of n now, or in a class. All code of x.h got another name.
+    // The code of a header that is in the change was compared with its namespaces.
+    void includesInScopes() {
+        const auto scopeOf = [](const Piece& p) { return p.spaces() + (p.unnamedSpace() ? "{}" : "") + (p.classes().empty() ? "" : "::" + p.classes()); };
+        std::map<std::string, std::map<std::string, const Ref*>> was, now;  // the line -> its scopes
+        for (const Ref& r : old_.refs)
+            if (r.piece->kind == Kind::Include) was[r.piece->name].emplace(scopeOf(*r.piece), &r);
+        for (const Ref& r : new_.refs)
+            if (r.piece->kind == Kind::Include) now[r.piece->name].emplace(scopeOf(*r.piece), &r);
+        for (const auto& [line, scopes] : was) {
+            const auto to = now.find(line);
+            if (to == now.end()) continue;
+            const auto gone = std::find_if(scopes.begin(), scopes.end(), [&](const auto& s) { return !to->second.count(s.first); });
+            const auto fresh = std::find_if(to->second.begin(), to->second.end(), [&](const auto& s) { return !scopes.count(s.first); });
+            if (gone == scopes.end() || fresh == to->second.end()) continue;
+            const std::string name = includeName(line);
+            if (std::any_of(after_.begin(), after_.end(), [&](const SourceFile& f) { return !name.empty() && canMean(name, f.path); })) continue;
+            const auto show = [](const std::string& s) { return s.empty() ? std::string("no namespace") : s; };
+            out_.differences.push_back({"'" + line + "' stands in " + show(fresh->first) + ", was in " + show(gone->first), placeOf(*gone->second), placeOf(*fresh->second), {}});
+        }
     }
 
     // #ifdef OLD_H in another file, when the header has a new name and a new guard.
@@ -3773,8 +3797,171 @@ bool canMean(const std::string& name, const std::string& path) {
     return pathEndsWith(path, tail) || (path.find('/') != std::string::npos && pathEndsWith(tail, path));
 }
 
+namespace {
+
+bool hasMacroInFront(const Piece& p) { return p.head.ok && !p.head.type.empty() && isShouting(textOf(p.head.type[0])); }
+
+// #define LIB_INLINE inline   for a header alone, and   #define LIB_INLINE   for a library. LIB_INLINE void f() { }   is   inline void f() { }   or   void f() { }.
+// The macros in front of functions that this change touches, whose text is empty or has only these words wherever somebody defines them, and whether it is static somewhere.
+std::map<std::string, bool> inlineMacros(const std::vector<SourceFile>& before, const std::vector<SourceFile>& after, const Repository& repository) {
+    if (!repository.definitions) return {};
+    std::unordered_map<Key, int> sides;
+    std::vector<const Piece*> functions;
+    bool any = false;
+    for (const auto* files : {&before, &after})
+        for (const SourceFile& file : *files)
+            for (const Piece& p : file.pieces) {
+                if (!p.head.ok) continue;
+                functions.push_back(&p);
+                sides[tokenKey(p)] |= files == &before ? 1 : 2;
+                any = any || hasMacroInFront(p);
+            }
+    if (!any) return {};
+    std::set<Ids> names;
+    for (const Piece* p : functions)
+        if (sides[tokenKey(*p)] != 3) names.insert(p->head.name);
+    std::set<std::string> macros;
+    for (const Piece* p : functions)
+        if (hasMacroInFront(*p) && names.count(p->head.name)) macros.insert(textOf(p->head.type[0]));
+    if (macros.empty()) return {};
+
+    std::vector<Definition> all = repository.definitions({macros.begin(), macros.end()});
+    for (const SourceFile& file : before)
+        for (Definition& d : definitionsOf(file.path, file.text)) all.push_back(std::move(d));
+    std::map<std::string, bool> found;
+    std::set<std::string> other;
+    for (const Definition& d : all) {
+        if (!macros.count(d.name) || d.undefines) continue;
+        std::istringstream words(d.value);
+        bool isInline = false, isStatic = false, known = templateOf(d.path).empty();
+        for (std::string word; words >> word;) {
+            if (word == "inline" || word == "__inline" || word == "__inline__") isInline = true;
+            else if (word == "static") isStatic = true;
+            else if (word != "extern") known = false;
+        }
+        if (!known) other.insert(d.name);
+        else if (isInline || isStatic) found[d.name] = found[d.name] || isStatic;
+    }
+    for (const std::string& name : other) found.erase(name);
+    return found;
+}
+
+// The same files, with these macros where inline and static stand.
+std::vector<SourceFile> withLinkage(std::vector<SourceFile> files, const std::map<std::string, bool>& macros) {
+    for (SourceFile& file : files)
+        for (Piece& p : file.pieces) {
+            if (!hasMacroInFront(p)) continue;
+            const auto it = macros.find(textOf(p.head.type[0]));
+            if (it == macros.end() || (it->second && p.inClass())) continue;  // static means something else in a class
+            p.head.linkage.push_back(it->first);
+            if (it->second) p.head.linkage.push_back("static");
+            p.head.type.erase(p.head.type.begin());
+        }
+    return files;
+}
+
+// namespace A {   #include "a.ipp"   }   puts all code of a.ipp into A.
+class IncludedInside {
+public:
+    using Scopes = std::vector<Scope>;
+
+    // unchanged: what files that are not in the change include, asked once and only when some file needs it.
+    IncludedInside(const std::vector<SourceFile>& files, const std::function<const std::vector<FileLines>*()>& unchanged, const Repository& repository) {
+        const auto inside = [](const Piece& p) { return std::any_of(p.scopes.begin(), p.scopes.end(), [](const Scope& s) { return s.what != Scope::What::Language; }); };
+        if (std::none_of(files.begin(), files.end(), [&](const SourceFile& f) { return std::any_of(f.pieces.begin(), f.pieces.end(), [&](const Piece& p) { return p.kind == Kind::Include && inside(p); }); })) return;
+        std::set<std::string> asked;
+        for (const SourceFile& f : files)
+            for (const Piece& p : f.pieces) {
+                if (p.kind != Kind::Include) continue;
+                for (const std::string& path : meant(files, f.path, includeName(p.name))) {
+                    lines_[path].push_back({f.path, p.scopes});
+                    if (inside(p)) asked.insert(path);
+                }
+            }
+        if (asked.empty()) return;
+        const std::vector<FileLines>* others = repository.text ? unchanged() : nullptr;
+        if (!others) {
+            lines_.clear();
+            return;
+        }
+        for (const FileLines& f : *others) {
+            if (std::any_of(files.begin(), files.end(), [&](const SourceFile& c) { return c.path == f.path; })) continue;
+            const bool one = std::any_of(f.includes.begin(), f.includes.end(), [&](const std::string& name) { return std::any_of(asked.begin(), asked.end(), [&](const std::string& path) { return canMean(name, path); }); });
+            if (!one) continue;
+            for (const Piece& p : readSource(f.path, repository.text(f.path)).pieces)
+                if (p.kind == Kind::Include)
+                    for (const std::string& path : meant(files, f.path, includeName(p.name))) lines_[path].push_back({f.path, p.scopes});
+        }
+    }
+
+    // The namespaces around all #include lines of this file. Empty when there are none, or when the lines do not agree.
+    const Scopes& of(const std::string& path) {
+        const auto [it, fresh] = known_.try_emplace(path);  // empty for now, for files that include each other
+        const auto lines = lines_.find(path);
+        if (!fresh || lines == lines_.end()) return it->second;
+        std::optional<Scopes> all;
+        for (const auto& [from, scopes] : lines->second) {
+            Scopes here = of(from);
+            std::copy_if(scopes.begin(), scopes.end(), std::back_inserter(here), [](const Scope& s) { return s.what != Scope::What::Language; });
+            const bool inClass = std::any_of(here.begin(), here.end(), [](const Scope& s) { return s.what == Scope::What::Class; });
+            if (inClass || (all && !same(*all, here))) return it->second;
+            all = std::move(here);
+        }
+        return it->second = std::move(*all);
+    }
+
+    bool any() const { return !lines_.empty(); }
+
+private:
+    static bool same(const Scopes& a, const Scopes& b) {
+        return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const Scope& x, const Scope& y) { return x.what == y.what && x.name == y.name && x.words == y.words && x.isInline == y.isInline; });
+    }
+
+    // The files of the change that this line can mean.
+    static std::vector<std::string> meant(const std::vector<SourceFile>& files, const std::string& from, const std::string& name) {
+        std::vector<std::string> all;
+        if (name.empty()) return all;
+        const std::string beside = plainPath(from.substr(0, from.rfind('/') + 1) + name);
+        for (const SourceFile& f : files) {
+            if (f.path == beside) return {beside};
+            if (canMean(name, f.path)) all.push_back(f.path);
+        }
+        return all;
+    }
+
+    struct Line {
+        std::string from;
+        Scopes scopes;
+    };
+    std::map<std::string, std::vector<Line>> lines_;  // file -> each #include that can mean it
+    std::map<std::string, Scopes> known_;
+};
+
+}  // namespace
+
 Report compare(const std::vector<SourceFile>& before, const std::vector<SourceFile>& after, const Repository& repository) {
-    return Comparer(before, after, repository).run();
+    std::optional<std::vector<FileLines>> others;
+    bool asked = false;
+    const auto unchanged = [&]() -> const std::vector<FileLines>* {
+        if (!asked && repository.directives) {
+            others = repository.directives();
+            if (others) std::erase_if(*others, [&](const FileLines& f) { return std::any_of(before.begin(), before.end(), [&](const SourceFile& c) { return c.path == f.path; }) || std::any_of(after.begin(), after.end(), [&](const SourceFile& c) { return c.path == f.path; }); });
+        }
+        asked = true;
+        return others ? &*others : nullptr;
+    };
+    IncludedInside insideBefore(before, unchanged, repository), insideAfter(after, unchanged, repository);
+    const std::map<std::string, bool> macros = inlineMacros(before, after, repository);
+    if (macros.empty() && !insideBefore.any() && !insideAfter.any()) return Comparer(before, after, repository).run();
+    const auto changed = [&](const std::vector<SourceFile>& files, IncludedInside& inside) {
+        std::vector<SourceFile> all = withLinkage(files, macros);
+        for (SourceFile& f : all)
+            if (const auto& scopes = inside.of(f.path); !scopes.empty())
+                for (Piece& p : f.pieces) p.scopes.insert(p.scopes.begin(), scopes.begin(), scopes.end());
+        return all;
+    };
+    const std::vector<SourceFile> old = changed(before, insideBefore), now = changed(after, insideAfter);
+    return Comparer(old, now, repository).run();
 }
 
 }  // namespace rsmo
