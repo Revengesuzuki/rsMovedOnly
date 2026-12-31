@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 0.21.0. 0.1.0 to 0.19.0 were released in this private repository, the first on 25 December. 0.20.0 and 0.21.0 are not released yet: their tests passed on Linux with GCC and Clang, and `systems` has not run for them on Windows and macOS. The README has pictures since 27 December, they are in `docs/images/art`.
+Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 0.21.0. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
 
 ## Where things are
 
@@ -25,7 +25,6 @@ What counts as a move is in [decisions.md](decisions.md). Each rule has a commen
 
 ## Next, in this order
 
-0. Run `systems` for 0.21.0 and release it. 0.20.0 needs no release of its own.
 1. Think about includes inside of a class: `struct A { #include "methods.inc" };`. The file counts as it is written, so a method that goes there is a no. 48 of 19,393 commits have such a line for a file of the change.
 2. An `#include` inside of a namespace that goes to another file with the code around it. Look at commits where that is all the difference, and see whether the no of 0.21.0 is right in all of them.
 3. A round of pull requests with small projects. Most of them have fewer than 300 merges, so the limit has to go down.
