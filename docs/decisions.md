@@ -38,6 +38,7 @@ These differences are accepted, and the answer lists each of them:
 | A macro line, `TRACE_MODULE(x)` or `CHANNEL(x);`, or a `#pragma` copied | it stands before all code of a new file that received code, and an old file had the same line. The answer asks you to look. `#pragma pack` is not accepted. Frames like `QT_BEGIN_NAMESPACE`, `NS_ASSUME_NONNULL_BEGIN` or `X_BEGIN_DECLARATIONS;` may stand anywhere |
 | `X_DECLARE_Y(a)` added, or `DECLARE_y(a)` | `X_DEFINE_Y(a)` with the same first arguments is on both sides. It is the `extern` line of a macro. The answer asks you to look |
 | `__BEGIN_DECLS` and `__END_DECLS`, or `G_BEGIN_DECLS` and `G_END_DECLS`, in a new header that got code or declarations | they are `extern "C"` for C++. Each function that the header declares is in a `.c` file, it has no functions with a body and no variables, and each beginning has its end. Other macros with such a name can mean more |
+| `extern "C"` added or removed around a function with a body or a variable | the repository has no C++ file, or a declaration of the same name stands inside of `extern "C"` on both sides or in a file that did not change, or the name is `static`, a constant or a method |
 | `extern "C"` added or removed around a declaration | the repository has no C++ file, or the function is in a `.c` file on both sides. When it is removed, the answer asks you to look, because a C++ file that uses the function would not link |
 | An `extern` line for a variable | the variable is on the other side with the same type |
 | A `#warning` or `#pragma message` in an old header, or a macro line like `LIB_DEPRECATED_HEADER("use b.h")` with `DEPRECAT` in its name and a string | the header gave its code away and has only includes left. The answer asks you to look, because `-Werror` makes an error of it. `#error` is not accepted |
@@ -119,14 +120,18 @@ A method that leaves the body of its class has to spell more than inside. Its cl
 - The return type differs only in `typename`, in the class, the namespaces and classes around it, and in the bases that the class names. `Base::State` is fine when the class says `: public Base`, `Other::State` is not. `List<T, N>&` is `List&` inside.
 - A macro in capitals that stands first in the declaration, like `Q_INVOKABLE`, may be missing. One that only the definition has, like `LIB_INLINE`, is a no, unless it only means `inline`, see the table.
 
-## Files that are included inside of a namespace
+## Files that are included inside of a namespace or a class
 
-`namespace n {`, then `#include "list.ipp"`, then `}`. The code of `list.ipp` belongs to `n`, and nothing in the file says so.
+`namespace n {`, then `#include "list.ipp"`, then `}`. The code of `list.ipp` belongs to `n`, and nothing in the file says so. The same goes for `struct A {`, `#include "methods.inc"`, `};`.
 
-- For a file of the change the tool looks at each `#include` line that can mean it, also in files that did not change. When all of them stand in the same namespaces, these count for the code of the file, over any number of files. So code may go from `n` to `list.ipp` when the line stands where the code was, and it is a no when the line stands behind the `}`.
-- When the lines do not agree, or one of them stands in a class, the file counts as it is written.
+- For a file of the change the tool looks at each `#include` line that can mean it, also in files that did not change. When all of them stand in the same namespaces and classes, these count for the code of the file, over any number of files of the change. So code may go from `n` to `list.ipp` when the line stands where the code was, and it is a no when the line stands behind the `}`.
+- In a class the label in front of the `#include` line counts too. The file is read as a part of the class, so `public:` in it works. When it ends under another label than it started with, and that is new, the answer is a no, because the code after the `#include` line gets that label.
+- When the lines do not agree, the code has a place of its own, "none or n". It may go to another file that is included in the same places, and nowhere else.
+- When a line can mean two files, nobody knows. If the lines do not agree then, the file counts as it is written.
+- Files that did not change are read only when a line of the change stands inside of something, or when a header without an include guard is in the change.
+- A file that is included inside of a function, an `enum` or a list counts as it is written.
 - `#include <x.h>` or a header that is not in the change may not go out of a namespace or into one. Its code would get other names. This is a no when no line of the change has it in the old namespace any more.
-- In a partial clone the tool cannot see who else includes the file, so the file counts as it is written.
+- In a partial clone the tool cannot see who else includes the file. When a line of the change stands inside of something, code may not leave the file or come into it. Otherwise the file counts as it is written.
 
 ## Objects that look like declarations
 

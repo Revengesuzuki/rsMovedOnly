@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 0.21.1. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
+Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 0.22.0. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
 
 ## Where things are
 
@@ -25,10 +25,8 @@ What counts as a move is in [decisions.md](decisions.md). Each rule has a commen
 
 ## Next, in this order
 
-1. Think about includes inside of a class: `struct A { #include "methods.inc" };`. The file counts as it is written, so a method that goes there is a no. 48 of 19,393 commits have such a line for a file of the change.
-2. An `#include` inside of a namespace that goes to another file with the code around it. Look at commits where that is all the difference, and see whether the no of 0.21.0 is right in all of them.
-3. A round of pull requests with small projects. Most of them have fewer than 300 merges, so the limit has to go down.
-4. Read the README and the pages in `docs` once more before the last version.
+1. The two full checks before 3.0.0: tests on all systems, the package and the action in an empty place, strange input, the README line by line.
+2. A round of pull requests with small projects, when there is time. Most of them have fewer than 300 merges, so the limit has to go down.
 
 ## How to release
 
@@ -76,6 +74,7 @@ Commits:
 | 19 | 2,168 | any, projects under 15 MB | 2,168 | 297, now 301 | 1,849, now 1,845 | 22 | 3 |
 | 20 | 1,584 | any, projects from 15 MB | 1,584 | 190, now 191 | 1,388, now 1,387 | 6 | 1 |
 | 21 | 1,953 | any, only new projects, under 1 MB or with 5 to 29 stars | 1,953 | 260, now 261 | 1,685, now 1,684 | 8 | 0 |
+| 22 | 3,000 | any, projects from 0.3 to 12 MB | 3,000 | 112 | 2,869 | 19 | not read |
 
 The later numbers are after the rules changed. Rounds 1 to 6 were not counted again with later rules.
 
@@ -108,6 +107,19 @@ How often the followed pragmas come up, in the newest commits of 426 to 607 proj
 - `data_seg` 9, `const_seg` 6, `clang fp` 3, `runtime_checks` 3, `code_seg`, `bss_seg` and `clang section` 2 each of 339.
 
 No commit of any round shows most of these. The rules have tests, and they cost no yes answer that was right.
+
+## Round 22, on 31 December 2026
+
+No field round found what 0.22.0 fixes. A table did: 28 kinds of class members, each `private` and then `public`, 36 kinds of code, each in ten pairs of places like `namespace n` and `namespace m`, and 492 small changes of words like `virtual` or `const`, all in the same file and into another one. All have to be a no. What is left is a yes on purpose: two globals in another order, `static` against an unnamed namespace, `extern "C"` around types, and preprocessor lines in another namespace.
+
+3,000 commits of 896 projects, at most five from one, each with 0.21.1 and 0.22.0. They add or remove a C or C++ file and change another one.
+
+- No answer changed. 112 are a yes in both.
+- 29 reports have other lines. 19 name an access label, and before they did not. Two of these were looked up in the commit and are right.
+- 1,727 seconds with 0.21.1 and 1,769 with 0.22.0, two at a time. The slowest took 22.
+- The no answers were not read again, because none is new.
+
+**Strange input.** A program with the address and undefined behavior sanitizers read 675 files of 60 projects, spoiled them at random and compared them. It found the raw string that never ends at once. After that 45,419 changes ended in no crash, and the slowest took under two seconds with the sanitizers. By hand: empty files, NUL, random bytes, UTF-16, 100 MB in one line, 100 MB of numbers (29 seconds, 2.9 GB), 300,000 functions that move (17 seconds, 1.1 GB), 20,000 renamed files, links, folders, missing and broken git objects. All end with an answer or a message.
 
 ## Round 21, on 31 December 2026
 
