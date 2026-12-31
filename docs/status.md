@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 0.22.2. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
+Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 0.22.3. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
 
 ## Where things are
 
@@ -25,7 +25,7 @@ What counts as a move is in [decisions.md](decisions.md). Each rule has a commen
 
 ## Next, in this order
 
-1. Two full checks in a row without a find, before 3.0.0. A check has: the tests on all systems, the package in an empty place, the action in [rsMovedOnly-example](https://github.com/Revengesuzuki/rsMovedOnly-example), strange input, spoiled commits and tables of small changes, and the README and [decisions.md](decisions.md) line by line. The check of 0.22.1 is below, and it found something, so the count starts again with 0.22.2.
+1. Two full checks in a row without a find, before 3.0.0. A check has: the tests on all systems, the package in an empty place, the action in [rsMovedOnly-example](https://github.com/Revengesuzuki/rsMovedOnly-example), strange input, spoiled commits and tables of small changes, and the README and [decisions.md](decisions.md) line by line. The checks of 0.22.1 and 0.22.2 are below. Both found something, so the count starts again with 0.22.3.
 2. A round of pull requests with small projects, when there is time. Most of them have fewer than 300 merges, so the limit has to go down.
 
 ## How to release
@@ -76,6 +76,7 @@ Commits:
 | 21 | 1,953 | any, only new projects, under 1 MB or with 5 to 29 stars | 1,953 | 260, now 261 | 1,685, now 1,684 | 8 | 0 |
 | 22 | 6,000 | any, projects from 0.3 to 12 MB | 6,000 | 225 | 5,741 | 34 | not read |
 | 23 | 3,000 | any, projects from 0.3 to 12 MB that rest since 2022 or have 10 to 29 stars | 3,000 | 95 | 2,889 | 16 | not read |
+| 24 | 3,000 | any, other projects of the same kind | 3,000 | 100 | 2,881 | 19 | not read |
 
 The later numbers are after the rules changed. Rounds 1 to 6 were not counted again with later rules.
 
@@ -108,6 +109,17 @@ How often the followed pragmas come up, in the newest commits of 426 to 607 proj
 - `data_seg` 9, `const_seg` 6, `clang fp` 3, `runtime_checks` 3, `code_seg`, `bss_seg` and `clang section` 2 each of 339.
 
 No commit of any round shows most of these. The rules have tests, and they cost no yes answer that was right.
+
+## The check of 0.22.2, on 31 December 2026
+
+It found no wrong yes. One commit of 210 lines ended the program, because it needed more than 6 GB: a header with an open `#pragma pack(push, 8)` came in on very many ways. This is fixed in 0.22.3, and no other answer of round 24 changed.
+
+- Round 24: 3,000 commits of 681 projects. The second script left lines in 25 of the 100 yes answers, and nothing in them is a wrong yes.
+- 931 spots of these yes answers were spoiled, in 36 ways. 52 stayed a yes, for the same reasons as before.
+- 206 small repositories for the sentences of [decisions.md](decisions.md), and 60 more for methods that leave their class or go back and lose a word like `explicit`, `virtual` or `const` on the way: no wrong yes.
+- The tables of small changes gave the same as before. 63,776 changes with the sanitizers, from 800 files of 80 projects, ended in no crash. The strange input by hand and the four older versions of git gave the same as before.
+- 260 commits had the same report from the x86-64 program, in an emulator, and from the one for ARM.
+- The package, the commands of the README in a fresh folder, the action in [rsMovedOnly-example](https://github.com/Revengesuzuki/rsMovedOnly-example) and the tests on Linux, Windows and macOS were fine.
 
 ## The check of 0.22.1, on 31 December 2026
 
@@ -209,6 +221,7 @@ All of these came up in a commit or two that took far too long:
 - A partial clone without a way to its server asked for the old files again for each include.
 - The state of a pragma that a header leaves open under an `#if` had one more condition for each way that leads to the header. With headers that include each other in many ways the text doubled again and again, up to 6 GB for a change of 21 lines. It is cut at 4,000 characters since 0.21.0.
 - Two commits with 12 million lines of generated tables need more than 8 GB, because all text of a change is in memory. Of 5,161 other commits the biggest needs 1.1 GB, and all but 98 stay under 200 MB.
+- A header with an open `#pragma pack(push, 8)` that many headers hand on, see the check of 0.22.2.
 - Each `//` comment was searched for a carriage return up to the end of the file. A repository with a header of 7.6 MB took 26 seconds for one commit, 4 since 0.20.0.
 
 ## Rules for this repository
