@@ -387,7 +387,7 @@ int run(int argc, char** argv) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    rsmo::plainLocale();
+    rsmo::plainSettings();
     try {
         return run(argc, argv);
     } catch (const std::exception& e) {

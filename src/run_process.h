@@ -21,6 +21,7 @@ std::string findProgram(const std::string& name);
 ProcessResult runProcess(const std::vector<std::string>& args, const std::string& input = {}, bool quiet = false);
 
 // For all programs that come after it. With UTF-8, git grep can need minutes for one long line of a file that is no text.
-void plainLocale();
+// GIT_LITERAL_PATHSPECS and its relatives give the names of files in a question to git another meaning.
+void plainSettings();
 
 }  // namespace rsmo

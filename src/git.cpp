@@ -63,6 +63,16 @@ std::map<std::string, std::string> readBlobs(const std::string& repo, const std:
     return blobs;
 }
 
+// Colors and columns can be switched on for all of git, and then they stand between the words that are read here.
+ProcessResult grep(const std::string& repo, std::vector<std::string> args) {
+    const std::vector<std::string> start = {"git", "-C", repo, "-c", "color.grep=false", "-c", "grep.column=false", "grep"};
+    args.insert(args.begin(), start.begin(), start.end());
+    ProcessResult r = runProcess(args);
+    if (r.status == -1) notStarted();
+    if (r.status > 1) throw GitError("git grep failed");  // 1: no line has the words
+    return r;
+}
+
 }  // namespace
 
 // The ends of names of C, C++ and Objective-C files.
@@ -142,11 +152,13 @@ Change readChange(const std::string& repo, const std::string& base, const std::s
         meta >> oldMode >> newMode >> row.oldId >> row.newId;
         row.path = raw.substr(metaEnd + 1, pathEnd - metaEnd - 1);
         at = pathEnd + 1;
-        const bool plain = (oldMode.rfind(":100", 0) == 0 || absent(row.oldId)) && (newMode.rfind("100", 0) == 0 || absent(row.newId));
-        if (!plain || !isSourcePath(row.path)) {  // links and submodules are not source text
-            change.others.push_back(row.path);
-            continue;
-        }
+        // Links and submodules are not source text. A file that becomes a link takes its code away, so that side has no file.
+        const bool oldPlain = oldMode.rfind(":100", 0) == 0, newPlain = newMode.rfind("100", 0) == 0;
+        const bool source = (oldPlain || newPlain) && isSourcePath(row.path);
+        if (!source || (!oldPlain && !absent(row.oldId)) || (!newPlain && !absent(row.newId))) change.others.push_back(row.path);
+        if (!source) continue;
+        if (!oldPlain) row.oldId = std::string(row.oldId.size(), '0');
+        if (!newPlain) row.newId = std::string(row.newId.size(), '0');
         if (row.oldId == row.newId) continue;  // only the file mode changed
         if (!absent(row.oldId)) ids.push_back(row.oldId);
         if (!absent(row.newId)) ids.push_back(row.newId);
@@ -248,8 +260,7 @@ bool hasLine(const std::string& text, const std::string& wanted) {
 namespace {
 
 // What git grep -l -z found.
-std::optional<std::vector<std::string>> pathsOf(const std::string& commit, const ProcessResult& r) {
-    if (r.status != 0 && r.status != 1) return std::nullopt;  // 1: no file has them
+std::vector<std::string> pathsOf(const std::string& commit, const ProcessResult& r) {
     std::vector<std::string> paths;
     for (size_t at = 0; at < r.out.size();) {  // COMMIT:PATH
         const size_t end = std::min(r.out.find('\0', at), r.out.size());
@@ -258,11 +269,6 @@ std::optional<std::vector<std::string>> pathsOf(const std::string& commit, const
         if (name.size() > commit.size()) paths.push_back(name.substr(commit.size() + 1));
     }
     return paths;
-}
-
-std::optional<std::vector<TextFile>> filesOf(const std::string& repo, const std::string& commit, const std::vector<std::string>& grep) {
-    const auto paths = pathsOf(commit, runProcess(grep, {}, true));
-    return paths ? std::optional(readFiles(repo, commit, *paths)) : std::nullopt;
 }
 
 }  // namespace
@@ -284,15 +290,15 @@ bool isPartial(const std::string& repo) { return !promisor(repo).empty(); }
 
 std::optional<std::vector<TextFile>> filesWithWords(const std::string& repo, const std::string& commit, const std::vector<std::string>& words) {
     if (!promisor(repo).empty()) return std::nullopt;
-    std::vector<std::string> ask = {"git", "-C", repo, "grep", "-I", "-w", "-F", "-l", "-z", "--full-name"};
+    std::vector<std::string> ask = {"-I", "-w", "-F", "-l", "-z", "--full-name"};
     for (const std::string& word : words) ask.insert(ask.end(), {"-e", word});
     ask.insert(ask.end(), {commit, "--", ":/"});
-    return filesOf(repo, commit, ask);
+    return readFiles(repo, commit, pathsOf(commit, grep(repo, ask)));
 }
 
 std::vector<TextFile> headersWithPragmas(const std::string& repo, const std::string& commit) {
     if (!promisor(repo).empty()) return {};
-    return filesOf(repo, commit, {"git", "-C", repo, "grep", "-I", "-F", "-l", "-z", "--full-name", "-e", "_Pragma", "-e", "__pragma", commit, "--", ":/*.h", ":/*.hh", ":/*.hpp", ":/*.hxx", ":/*.inc", ":/*.inl"}).value_or(std::vector<TextFile>());
+    return readFiles(repo, commit, pathsOf(commit, grep(repo, {"-I", "-F", "-l", "-z", "--full-name", "-e", "_Pragma", "-e", "__pragma", commit, "--", ":/*.h", ":/*.hh", ":/*.hpp", ":/*.hxx", ":/*.inc", ":/*.inl"})));
 }
 
 std::vector<std::string> withStatePragmas(const std::string& repo, const std::string& commit, const std::unordered_set<std::string>& names) {
@@ -300,11 +306,11 @@ std::vector<std::string> withStatePragmas(const std::string& repo, const std::st
     const std::string words =
         "(ragma[ \t(]+\"?(pack|optimize|float_control|runtime_checks|managed|unmanaged|fenv_access|fp_contract|data_seg|bss_seg|const_seg|code_seg|init_seg|execution_character_set|options[ \t]+align|STDC|"
         "clang[ \t]+(attribute|fp|optimize|section)|GCC[ \t]+(visibility|optimize|target|p[a-z]+_options|reset_options)|omp[ \t]+[a-z \t]*declare[ \t]+target)|pshpack|poppack)";
-    std::vector<std::string> ask = onlySources({"git", "-C", repo, "grep", "-a", "-E", "-l", "-z", "--full-name", "-e", words, commit, "--"});
+    std::vector<std::string> ask = onlySources({"-a", "-E", "-l", "-z", "--full-name", "-e", words, commit, "--"});
     size_t others = 0;
     for (const std::string& name : names)  // pack.def, which somebody includes. A command line has a limit
         if (!name.empty() && !isSourcePath(name) && name.find_first_of("*?[\\\n") == std::string::npos && ++others <= 200) ask.insert(ask.end(), {":(top,glob)**/" + name});
-    return pathsOf(commit, runProcess(ask, {}, true)).value_or(std::vector<std::string>());
+    return pathsOf(commit, grep(repo, ask));
 }
 
 // -a below: .gitattributes can call a header binary to keep it out of diffs.
@@ -313,7 +319,7 @@ std::optional<std::vector<FileLines>> directivesOf(const std::string& repo, cons
     static std::map<std::pair<std::string, std::string>, std::vector<FileLines>> read;
     const auto [it, fresh] = read.try_emplace({repo, commit});
     if (!fresh) return it->second;
-    const std::string out = runProcess(onlySources({"git", "-C", repo, "grep", "-a", "-n", "-E", "-z", "--full-name", "-e", "^[ \t]*#[ \t]*(include|import|if|elif)", commit, "--"}), {}, true).out;
+    const std::string out = grep(repo, onlySources({"-a", "-n", "-E", "-z", "--full-name", "-e", "^[ \t]*#[ \t]*(include|import|if|elif)", commit, "--"})).out;
     std::vector<FileLines> files;
     std::string last;
     bool source = false;
@@ -349,9 +355,9 @@ std::vector<Definition> definitionsIn(const std::string& repo, const std::string
         std::string any;
         for (size_t i = from; i < std::min(names.size(), from + kAtOnce); ++i) any += (any.empty() ? "" : "|") + names[i];
         const std::string line = "^[ \t]*#[ \t]*(define|undef|cmakedefine|cmakedefine01|mesondefine)[ \t]+(" + any + ")([^A-Za-z0-9_]|$)";
-        std::vector<std::string> ask = onlySources({"git", "-C", repo, "grep", "-a", "-n", "-E", "-z", "--full-name", "-e", line, commit, "--"});
+        std::vector<std::string> ask = onlySources({"-a", "-n", "-E", "-z", "--full-name", "-e", line, commit, "--"});
         for (const std::string end : kTemplates) ask.push_back(":(top)*" + end);
-        const std::string out = runProcess(ask, {}, true).out;
+        const std::string out = grep(repo, ask).out;
         for (size_t at = 0; at < out.size();) {  // COMMIT:PATH, a zero, the number, a zero, the line
             const size_t zero = std::min(out.find('\0', at), out.size()), second = std::min(out.find('\0', zero + 1), out.size()), end = std::min(out.find('\n', second), out.size());
             const std::string name = out.substr(at, zero - at);
@@ -431,7 +437,7 @@ bool Includes::readMore(size_t most) {
 void Includes::readAll() {
     if (all_) return;
     all_.emplace();
-    const std::string out = runProcess(onlySources({"git", "-C", repo_, "grep", "-a", "-E", "-z", "--full-name", "-e", "^[ \t]*(#[ \t]*(include|import)[ \t]*[<\"]|@import[ \t])", commit_, "--"}), {}, true).out;
+    const std::string out = grep(repo_, onlySources({"-a", "-E", "-z", "--full-name", "-e", "^[ \t]*(#[ \t]*(include|import)[ \t]*[<\"]|@import[ \t])", commit_, "--"})).out;
     for (size_t at = 0; at < out.size();) {  // COMMIT:PATH, a zero, the line
         const size_t zero = std::min(out.find('\0', at), out.size()), end = std::min(out.find('\n', zero), out.size());
         const std::string path = out.substr(at, zero - at), line = out.substr(std::min(zero + 1, end), end - std::min(zero + 1, end));
