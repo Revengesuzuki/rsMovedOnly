@@ -64,6 +64,23 @@ size_t skipAngles(const View& t, size_t i) {
     return start;
 }
 
+bool wordChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
+
+bool closesAngles(const std::string& s) { return s == ">" || s == ">>"; }
+
+// The A of  A<int>  or  A<B<int>>  when i is at its end, and i itself when no brackets end there.
+size_t beforeAngles(const View& t, size_t i, size_t begin) {
+    if (!closesAngles(t[i])) return i;
+    int depth = 0;
+    for (;; --i) {
+        if (t[i] == ">") ++depth;
+        if (t[i] == ">>") depth += 2;
+        if (t[i] == "<") --depth;
+        if (depth <= 0 || i <= begin) break;
+    }
+    return i > begin ? i - 1 : i;
+}
+
 // requires (A && B<T>) || C<T>, or requires requires (T t) { ... }
 size_t skipRequires(const View& t, size_t i) {
     ++i;
@@ -145,18 +162,7 @@ HeadShape shapeOf(const View& t) {
             while (p < t.size() && t[p] != "(" && t[p] != ";" && t[p] != "{") ++p;
             if (t[p] != "(") return fallback;
             size_t n = i;
-            while (n >= shape.begin + 2 && t[n - 1] == "::" && (isWord(t[n - 2]) || t[n - 2] == ">")) {
-                n -= 2;
-                if (t[n] == ">") {
-                    int depth = 1;
-                    while (n > shape.begin && depth > 0) {
-                        --n;
-                        if (t[n] == ">") ++depth;
-                        if (t[n] == "<") --depth;
-                    }
-                    if (n > shape.begin) --n;
-                }
-            }
+            while (n >= shape.begin + 2 && t[n - 1] == "::" && (isWord(t[n - 2]) || closesAngles(t[n - 2]))) n = beforeAngles(t, n - 2, shape.begin);
             shape.name = n;
             shape.params = p;
             shape.after = skipGroup(t, p);
@@ -202,36 +208,16 @@ HeadShape shapeOf(const View& t) {
                 return shape;
             }
         }
-        const bool named = i > shape.begin && (isWord(t[i - 1]) || t[i - 1] == ">" || t[i - 1] == ">>") && !neverAName(t[i - 1]);
+        const bool named = i > shape.begin && (isWord(t[i - 1]) || closesAngles(t[i - 1])) && !neverAName(t[i - 1]);
         if (named && afterParams(t[after])) {
             HeadShape hit = shape;
             hit.params = i;
             hit.after = after;
             hit.found = true;
-            size_t n = i - 1;
-            if (t[n] == ">" || t[n] == ">>") {  // f<int>(...), f<A<int>>(...)
-                int depth = t[n] == ">" ? 1 : 2;
-                while (n > shape.begin && depth > 0) {
-                    --n;
-                    if (t[n] == ">") ++depth;
-                    if (t[n] == ">>") depth += 2;
-                    if (t[n] == "<") --depth;
-                }
-                if (n > shape.begin) --n;
-            }
+            size_t n = beforeAngles(t, i - 1, shape.begin);  // f<int>(...), f<A<int>>(...)
             if (n > shape.begin && t[n - 1] == "~") --n;
             while (n >= shape.begin + 2 && t[n - 1] == "::") {
-                size_t q = n - 2;
-                if (t[q] == ">") {
-                    int depth = 1;
-                    while (q > shape.begin && depth > 0) {
-                        --q;
-                        if (t[q] == ">") ++depth;
-                        if (t[q] == ">>") depth += 2;
-                        if (t[q] == "<") --depth;
-                    }
-                    if (q > shape.begin) --q;
-                }
+                const size_t q = beforeAngles(t, n - 2, shape.begin);
                 if (!isWord(t[q])) break;
                 n = q;
             }
@@ -1027,6 +1013,16 @@ private:
         return k >= t_.size() && open_.empty();
     }
 
+    // #ifdef _cplusplus  extern "C" {  #endif   is no extern "C" for a C++ compiler, the name is another one.
+    void underCondition(const Condition& c) {
+        if (c.text.empty() || open_.size() <= c.open.size()) return;
+        const std::string name = "__cplusplus";
+        for (size_t at = c.text.find(name); at != std::string::npos; at = c.text.find(name, at + 1))
+            if ((at == 0 || !wordChar(c.text[at - 1])) && (at + name.size() == c.text.size() || !wordChar(c.text[at + name.size()]))) return;
+        for (size_t i = c.open.size(); i < open_.size(); ++i)
+            if (Scope& scope = open_[i].scope; scope.what == Scope::What::Language) scope.name += " under '" + c.text + "'";
+    }
+
     bool onlyLanguage(const Condition& c) const {
         return open_.size() > c.open.size() && brackets_.size() == c.brackets.size() &&
                std::all_of(open_.begin() + static_cast<std::ptrdiff_t>(c.open.size()), open_.end(), [](const Open& open) { return open.scope.what == Scope::What::Language; });
@@ -1046,6 +1042,7 @@ private:
             Condition& c = conditions_.back();
             if (emptyElse_) weigh(c);
             c.branches = true;
+            underCondition(c);
             if (onlyLanguage(c)) c.language = open_;
             open_ = c.open;
             brackets_ = c.brackets;
@@ -1059,6 +1056,7 @@ private:
                 open_ = conditions_.back().open;
                 brackets_ = conditions_.back().brackets;
             }
+            underCondition(conditions_.back());
             // #ifdef __cplusplus  extern "C" {  #else  ...  #endif   leaves it open like the same lines without #else
             if (!conditions_.back().language.empty() && open_.size() == conditions_.back().open.size() && brackets_.size() == conditions_.back().brackets.size()) open_ = conditions_.back().language;
             conditions_.pop_back();
@@ -1309,6 +1307,33 @@ private:
         return pragmaLines_.find(word) != std::string::npos || leftNames_.count(name) || file_.entered.all.count(name);
     }
 
+    // A state with very many conditions, without them:   1 under '#if' or 2 under '#if'.   Headers that include each other in several ways
+    // hand the same line on again and again, each time with one more condition, and the text would double with every header.
+    static std::string shorterState(std::string state, const std::string& between) {
+        if (state.size() < 4000) return state;
+        const std::string under = " under '";
+        std::vector<std::string> values;
+        std::string value;
+        bool conditional = false;
+        for (size_t i = 0; i <= state.size();) {
+            if (state.compare(i, under.size(), under) == 0) {
+                i = std::min(state.find('\'', i + under.size()), state.size() - 1) + 1;
+                conditional = true;
+            } else if (i == state.size() || state.compare(i, between.size(), between) == 0) {
+                if (conditional) value += " under '#if'";
+                if (std::find(values.begin(), values.end(), value) == values.end()) values.push_back(value);
+                value.clear();
+                conditional = false;
+                i += between.size();
+            } else {
+                value += state[i++];
+            }
+        }
+        std::string all;
+        for (const std::string& v : values) all += (all.empty() ? "" : between) + v;
+        return all;
+    }
+
     // Follows the lines of one pragma with a state. askOf gives push, push,VALUE, pop, a value, or nothing when a piece is no
     // such line. Lines under an #if count with their condition. An #if and its #else may each have such a line, and both are one step.
     // addsUp: a value does not end the ones before it. name: of the pragma, for what headers leave behind.
@@ -1339,12 +1364,12 @@ private:
             const auto set = [&](const std::string& value) {
                 if (addsUp) {
                     if (value.empty() && condition.empty()) now.clear();
-                    else now += (now.empty() ? "" : ",") + (value.empty() ? "reset" : value) + condition;
+                    else now = shorterState(now + (now.empty() ? "" : ",") + (value.empty() ? "reset" : value) + condition, ",");
                     levels.back() = {now, true};
                     return;
                 }
                 const std::string kept = other ? now : where.empty() || value.empty() ? std::string() : beforeLast;
-                now = kept + (kept.empty() || value.empty() ? "" : " or ") + (value.empty() ? "" : value + condition);
+                now = shorterState(kept + (kept.empty() || value.empty() ? "" : " or ") + (value.empty() ? "" : value + condition), " or ");
                 levels.back() = {now, true};
             };
             const std::string was = now;
@@ -1929,7 +1954,7 @@ std::string join(const Ids& ids) {
             continue;
         }
         const bool words = i && (isWord(p) || p.back() == '"' || (p[0] >= '0' && p[0] <= '9')) && (isWord(s) || (s[0] >= '0' && s[0] <= '9') || s[0] == '"');
-        const bool spaced = i && (words || p == "," || oneOf(s, {"=", "{", "}", "&&", "||", "==", "!=", "?", "+", "-", "<<", ":"}) ||
+        const bool spaced = i && (words || p == "," || (p == ">>" && isWord(s)) || oneOf(s, {"=", "{", "}", "&&", "||", "==", "!=", "?", "+", "-", "<<", ":"}) ||
                                   oneOf(p, {"=", "{", "}", "&&", "||", "==", "!=", ";", "?", "+", "<<", ":", ">"}) || (p == ")" && isWord(s)));
         if (spaced && s != ";" && s != ")" && s != "," && s != "::" && !(p == ">" && (s == "(" || s == ">")) && p != "::" ) out += ' ';
         out += s;

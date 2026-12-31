@@ -244,6 +244,7 @@ TemplateLine templateLine(const Ids& ids) {
         const int before = depth;
         countAngles(s, depth, brackets);
         const bool ends = before > 0 && depth <= 0, here = depth == 1 && brackets == 0;
+        if (ends && s == ">>" && !skips) line.text.push_back(intern(">"));  // the end of the last parameter, and of the line
         if (ends || (here && s == ",")) {
             if (name != -1) {
                 if (!line.arguments.empty()) line.arguments.push_back(comma);
@@ -258,7 +259,7 @@ TemplateLine templateLine(const Ids& ids) {
             if (isWord(s)) name = ids[i];
             else if (s == "...") pack = true;
         }
-        if (!skips) line.text.push_back(s == "class" ? intern("typename") : ids[i]);
+        if (!skips) line.text.push_back(s == "class" ? intern("typename") : ends ? intern(">") : ids[i]);
         if (ends) break;
     }
     for (++i; i < ids.size(); ++i) line.text.push_back(ids[i]);  // requires ...
@@ -3901,7 +3902,7 @@ public:
         std::optional<Scopes> all;
         for (const auto& [from, scopes] : lines->second) {
             Scopes here = of(from);
-            here.insert(here.end(), scopes.begin(), scopes.end());
+            std::copy_if(scopes.begin(), scopes.end(), std::back_inserter(here), [](const Scope& s) { return s.what != Scope::What::Language; });
             const bool inClass = std::any_of(here.begin(), here.end(), [](const Scope& s) { return s.what == Scope::What::Class; });
             if (inClass || (all && !same(*all, here))) return it->second;
             all = std::move(here);
