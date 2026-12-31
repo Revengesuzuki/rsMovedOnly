@@ -51,6 +51,7 @@ These differences are accepted, and the answer lists each of them:
 | `#pragma mark`, `#pragma - Name`, `#pragma region` and `#pragma endregion` | always, they are for an editor and count as comments |
 | `#ifdef A` inside of `#ifdef A`, without an `#else` | no line in between defines `A` or takes it back. The tool does not look into headers for that |
 | `#if 1` around code, or `#ifdef A` when its `#else` has nothing but an `#error` | always. Without `A` nothing was built. The `#error` itself is a line like others and may not come or go |
+| `A<B<int> >` for `A<B<int>>` | always, but not in a `#define`. `operator> >` stays as it is |
 | Other spaces in a `#define`, `(1<<8)` for `(1 << 8)` | always. `F(x)` and `F (x)` stay different, and so do `+ +` and `++`, `L "x"` and `L"x"` and other pairs that a space keeps apart |
 | `#ifdef A ... #else` for `#ifndef A`, `#if A ... #else` for `#if !A` with one word, `#if defined(A)` for `#ifdef A`, other spaces in the condition | always, they are the same condition. The code between `#if 0 ... #else` and `#endif` stands under no condition |
 | The include guard of a header removed | nothing but includes and a `#warning` is left in the header, and each names a header of this change that has a guard. The answer asks you to look |
@@ -61,6 +62,7 @@ These differences are accepted, and the answer lists each of them:
 
 These are always a no, even if the code inside is equal:
 
+- `extern "C" {` under `#ifdef _cplusplus` instead of `#ifdef __cplusplus`, when the repository has a C++ file. A condition around the bracket has to have the word `__cplusplus` in it, or be the same as before
 - another class, another access label, another namespace
 - another `#if` around the piece, also around an `#include` that stays in its file
 - a new `#include` of a `.c` or `.cpp` file that did not change, when no old file of the change had the line, because it brings the code of that file
@@ -147,6 +149,7 @@ Some projects have a `pack_on.h` with nothing but `#pragma pack(push, 1)`, and a
 - One header can do both, push when a macro is set and pop when it is not. Nothing is said about it either.
 - A header can also get the state from one that it includes itself, over any number of steps. The report names both, `#pragma pack 1 from on.h through far.h`. When such a line stands under an `#if`, like `_MSC_VER`, there is a note and not a no, once for each such header, because half of the files may have it.
 - When two headers of a file include the same third one, its options count once, because it has a guard.
+- A state that comes with more than 4,000 characters of conditions is cut to its values, `"g",off under '#if'`.
 - When a name can mean two files, and one of them would give the other side the same state, there is a note and not a no.
 - `pshpack1.h` and its relatives count by their name only when the repository has no such file.
 - A file that received code may get one more `#include` of such a header, because the state of each class and function is compared.
