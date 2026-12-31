@@ -43,6 +43,7 @@ TEST(tokens) {
 TEST(raw_strings_keep_their_text) {
     EXPECT((words("R\"x(a)\" // \\\n )x\" b") == List{"R\"x(a)\" // \\\n )x\"", "b"}));
     EXPECT(!rsmo::lex("R\"(never").error.empty());
+    EXPECT(!rsmo::lex("#define A R\"(never\nint a;\n").error.empty());  // this went on for ever
 }
 
 TEST(directives) {
@@ -108,6 +109,11 @@ TEST(conditions) {
 TEST(what_cannot_be_read) {
     EXPECT(outline("void f() { ") == "error: a bracket is never closed");
     EXPECT(outline("void f() { ( }") == "error: brackets do not match");
+    // each level costs memory in every piece inside of it
+    std::string classes, ends, ifs;
+    for (int i = 0; i < 100000; ++i) classes += "class A{", ends += "};", ifs += "#if A\n";
+    EXPECT(outline(classes + ends) == "error: too many levels of brackets or #if");
+    EXPECT(outline(ifs) == "error: too many levels of brackets or #if");
     EXPECT(outline("}") == "error: a closing bracket without its opening one");
     EXPECT(outline("#if A\nint a;") == "error: an #if without #endif");
     EXPECT(outline("#if A\nint a;\n#endif~") == "error: a preprocessor line that makes no sense");

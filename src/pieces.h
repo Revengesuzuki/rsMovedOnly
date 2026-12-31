@@ -4,6 +4,7 @@
 #pragma once
 
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -114,6 +115,8 @@ struct SourceFile {
     int errorLine = 0;
     Leaves leaves;         // what it does to the file that includes it
     Entered entered;
+    std::string lastAccess;  // public: or private: at the end of a file that is read as a part of a class, when that is not the one at its start
+    std::shared_ptr<const std::pair<std::map<std::string, std::vector<std::string>>, std::map<std::string, Leaves>>> readWith;  // the macros and includes of readSource, when there are some
     std::vector<size_t> lines;  // where each line starts in the text
 
     size_t startOf(int line) const;  // or npos
@@ -126,7 +129,9 @@ using PragmaMacros = std::map<std::string, std::vector<std::string>>;
 // The #include lines of a file whose headers leave something behind.
 using LeavingIncludes = std::map<std::string, Leaves>;
 
-SourceFile readSource(std::string path, std::string text, const PragmaMacros& macros = {}, const LeavingIncludes& includes = {}, Entered entered = {});
+// inside: the namespaces and classes around the #include line, for a file whose code belongs to a class.
+SourceFile readSource(std::string path, std::string text, const PragmaMacros& macros = {}, const LeavingIncludes& includes = {}, Entered entered = {}, const std::vector<Scope>& inside = {});
+SourceFile readAgain(const SourceFile& file, const std::vector<Scope>& inside);
 
 // Words outside of functions that can be such macros by their name, and the ones that a text defines.
 bool maybePragma(const std::string& word);

@@ -547,7 +547,37 @@ file(WRITE "${WORK}/room.h" "#pragma once\nnamespace room {\nint door();\n#inclu
 file(WRITE "${WORK}/wall.ipp" "struct Wall { int size; };\n")
 git(add -A)
 git(commit -q -m "a file for the wall")
-expect(1 "^NO .*Wall::size.* went from namespace room to the global namespace" HEAD~1)
+expect(1 "^NO .*Wall::size.* went from namespace room to namespace .none or room, by its #include lines" HEAD~1)
+
+# characters that would move the cursor or turn the text around
+git(checkout -q packed)
+string(ASCII 27 escape)
+string(ASCII 226 128 174 turn)
+file(WRITE "${WORK}/loud.cpp" "const char* loud = \"a\";\n")
+git(add -A)
+git(commit -q -m "a string")
+file(WRITE "${WORK}/loud.cpp" "const char* loud = \"${escape}[2Kb${turn}\";\n")
+git(add -A)
+git(commit -q -m "another string")
+expect(1 "^NO .*x1b.2Kb.xe2.x80.xae" HEAD~1)
+
+# box.h did not change, and it includes methods.inc inside of a class
+git(checkout -q packed)
+file(WRITE "${WORK}/box.h" "#pragma once\nstruct Box {\n  int size;\n#include \"methods.inc\"\n};\n")
+file(WRITE "${WORK}/methods.inc" "int one() { return 1; }\nint two() { return 2; }\n")
+git(add -A)
+git(commit -q -m "a class in two files")
+file(WRITE "${WORK}/box.h" "#pragma once\nstruct Box {\n  int size;\n#include \"methods.inc\"\n  int two() { return 2; }\n};\n")
+file(WRITE "${WORK}/methods.inc" "int one() { return 1; }\n")
+git(add -A)
+git(commit -q -m "back into the class")
+expect(0 "^YES " HEAD~1)
+git(checkout -q HEAD~1)
+file(WRITE "${WORK}/methods.inc" "int one() { return 1; }\n")
+file(WRITE "${WORK}/two.h" "#pragma once\nint two() { return 2; }\n")
+git(add -A)
+git(commit -q -m "out of the class")
+expect(1 "^NO .*function two now belongs to no class, was in Box" HEAD~1)
 
 # lib/upd.h is not there, and all other headers of lib/ that somebody includes are. far/ has no other header here
 git(checkout -q packed)
