@@ -1463,6 +1463,9 @@ private:
             }
         }
         if (eitherWay || (pops == 0 && levels.size() == 1 && !levels[0].set)) return;
+        // One header that leaves a push open can come in on many ways, and each way counts here. Nobody writes so many, and the numbers would
+        // grow with each header, up to all memory.
+        if (pops + levels.size() > 100) return;
         file_.leaves[name].from = from;
         std::vector<std::string>& steps = file_.leaves[name].steps;
         steps.assign(pops, "pop");

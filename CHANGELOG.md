@@ -1,5 +1,11 @@
 # Changes
 
+## 0.22.3
+
+Fixed, this could end the program:
+
+- A header that leaves a `#pragma pack(push, 8)` open, and other headers that include it on many ways. Each way counted as one more push, and with a big library in the repository the numbers grew until all memory was used. A change of 210 lines needed more than 6 GB. It takes 29 MB and a second now.
+
 ## 0.22.2
 
 Fixed, the settings of git could change the answer. This is so in all earlier versions:

@@ -158,6 +158,7 @@ Some projects have a `pack_on.h` with nothing but `#pragma pack(push, 1)`, and a
 - A header can also get the state from one that it includes itself, over any number of steps. The report names both, `#pragma pack 1 from on.h through far.h`. When such a line stands under an `#if`, like `_MSC_VER`, there is a note and not a no, once for each such header, because half of the files may have it.
 - When two headers of a file include the same third one, its options count once, because it has a guard.
 - A state that comes with more than 4,000 characters of conditions is cut to its values, `"g",off under '#if'`.
+- When more than 100 pushes and pops are left open at the end of a header, nothing is said about it. They come from one line that many headers hand on.
 - When a name can mean two files, and one of them would give the other side the same state, there is a note and not a no.
 - `pshpack1.h` and its relatives count by their name only when the repository has no such file.
 - A file that received code may get one more `#include` of such a header, because the state of each class and function is compared.
