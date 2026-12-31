@@ -736,6 +736,18 @@ TEST(a_function_after_a_registration_line) {
     EXPECT(yes(check({{"a.c", "int x_init(void)\n{ return 1; }\nint g(void) { return 2; }"}}, {{"a.c", "int g(void) { return 2; }\nint x_init(void) { return 1; }"}})));
 }
 
+// Each header includes the two before it, and the first one leaves a push open. That is one push for each way that leads to it.
+TEST(a_push_that_many_headers_hand_on) {
+    const std::string s = "struct S { char a; int b; };\n", t = "struct T { char c; int d; };\n";
+    Files headers = {{"h0.h", "#ifdef _MSC_VER\n#pragma pack(push, 8)\n#endif\n"}, {"h1.h", "#include \"h0.h\"\n"}};
+    for (int i = 2; i < 45; ++i) headers["h" + std::to_string(i) + ".h"] = "#include \"h" + std::to_string(i - 1) + ".h\"\n#include \"h" + std::to_string(i - 2) + ".h\"\n";
+    const std::string all = "#include \"h44.h\"\n";
+    EXPECT(yes(check({{"a.h", all + s + t}}, {{"a.h", all + s}, {"b.h", all + t}}, false, headers)));
+    // only one way leads to the push here
+    const Files one = {{"on.h", "#pragma pack(push, 1)\n"}};
+    EXPECT(no(check({{"a.h", "#include \"on.h\"\n" + s + t}}, {{"a.h", "#include \"on.h\"\n" + s}, {"b.h", t}}, false, one)));
+}
+
 TEST(two_ways_to_write_one_condition) {
     const Files before = {{"a.cpp", "#ifndef ONE\nint f() { return 1; }\n#endif\nint g() { return 2; }"}};
     EXPECT(yes(check(before, {{"a.cpp", "#ifdef ONE\n#else\nint f() { return 1; }\n#endif\nint g() { return 2; }"}})));
