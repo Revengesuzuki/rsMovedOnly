@@ -8,6 +8,7 @@ file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}/a dir")
 
 function(git)
+  set(ENV{GIT_LITERAL_PATHSPECS} 0)
   execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${WORK}" -c user.name=test -c user.email=test@example.invalid
     -c commit.gpgsign=false -c core.autocrlf=false ${ARGN}
     RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE problem)
@@ -17,6 +18,9 @@ function(git)
 endfunction()
 
 function(expect code pattern)
+  if(SETTINGS)
+    set(ENV{GIT_LITERAL_PATHSPECS} 1)
+  endif()
   execute_process(COMMAND "${TOOL}" -C "${WORK}" ${ARGN} RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
   if(NOT status EQUAL ${code} OR NOT "${out}${err}" MATCHES "${pattern}")
     message(FATAL_ERROR "${ARGN}: exit ${status}, wanted ${code} and '${pattern}'\n${out}${err}")
@@ -25,6 +29,13 @@ endfunction()
 
 set(ENV{LC_ALL} "C.UTF-8")  # like most terminals
 git(init -q)
+if(SETTINGS)  # somebody may have these for all repositories, and the answers have to stay the same
+  foreach(setting color.ui=always color.grep=always color.diff=always diff.external=false diff.noprefix=true diff.relative=true
+      diff.renames=copies grep.column=true grep.lineNumber=true grep.fullName=false grep.patternType=perl)
+    string(REPLACE "=" ";" setting "${setting}")
+    git(config ${setting})
+  endforeach()
+endif()
 file(WRITE "${WORK}/a.cpp" "int f() { return 1; }\nint g() { return 2; }\n")
 file(WRITE "${WORK}/notes.txt" "one\n")
 git(add -A)
@@ -429,6 +440,31 @@ git(clone -q --bare --no-local --filter=blob:none "${WORK}" "${WORK}.cut")
 git(-C "${WORK}.cut" show start:one.cpp away:one.cpp away:two.cpp)
 git(-C "${WORK}.cut" config remote.origin.url "${WORK}/nothing")
 expect(1 "^NO .*The only difference is an include that a partial clone cannot look up.*cloned with --filter.*could not.be downloaded" -C "${WORK}.cut" start away)
+
+# A file that becomes a link takes its code away. 120000 is the mode of a link
+git(checkout -q -b links start)
+file(WRITE "${WORK}/lone.cpp" "int lone() { return 1; }\n")
+file(WRITE "${WORK}/pair.cpp" "int c() { return 2; }\nint d() { return 3; }\n")
+file(WRITE "${WORK}/target.txt" "deep/lone.cpp")
+git(add -A)
+git(commit -q -m "before the link")
+git(tag links1)
+execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${WORK}" hash-object -w target.txt OUTPUT_VARIABLE target OUTPUT_STRIP_TRAILING_WHITESPACE)
+git(rm -q --cached target.txt lone.cpp)
+file(REMOVE "${WORK}/target.txt" "${WORK}/lone.cpp")
+file(WRITE "${WORK}/pair.cpp" "int c() { return 2; }\n")
+file(WRITE "${WORK}/pair2.cpp" "int d() { return 3; }\n")
+git(add pair.cpp pair2.cpp)
+git(update-index --add --cacheinfo "120000,${target},lone.cpp")
+git(commit -q -m "a file becomes a link")
+git(tag links2)
+expect(1 "^NO .*function lone is gone.*Changed but not read.*lone.cpp" links1 links2)
+expect(1 "^NO .*function lone is new" --direct links2 links1)
+file(WRITE "${WORK}/deep/lone.cpp" "int lone() { return 1; }\n")
+git(add deep/lone.cpp)
+git(commit -q -m "and its code is in the file behind the link")
+expect(0 "^YES " links1 HEAD)
+git(checkout -q -f links2)
 
 # Two branches that were merged into each other have two common ancestors
 git(checkout -q -b left start)

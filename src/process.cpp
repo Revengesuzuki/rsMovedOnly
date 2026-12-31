@@ -22,6 +22,12 @@
 
 namespace rsmo {
 
+namespace {
+
+const char* const kPathSettings[] = {"GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"};
+
+}
+
 #ifdef _WIN32
 
 namespace {
@@ -163,7 +169,10 @@ ProcessResult runProcess(const std::vector<std::string>& args, const std::string
     return result;
 }
 
-void plainLocale() { _putenv_s("LC_ALL", "C"); }
+void plainSettings() {
+    _putenv_s("LC_ALL", "C");
+    for (const char* name : kPathSettings) _putenv_s(name, "");
+}
 
 #else
 
@@ -242,7 +251,10 @@ ProcessResult runProcess(const std::vector<std::string>& args, const std::string
     return result;
 }
 
-void plainLocale() { setenv("LC_ALL", "C", 1); }
+void plainSettings() {
+    setenv("LC_ALL", "C", 1);
+    for (const char* name : kPathSettings) unsetenv(name);
+}
 
 #endif
 

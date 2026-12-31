@@ -1,5 +1,19 @@
 # Changes
 
+## 0.22.2
+
+Fixed, the settings of git could change the answer. This is so in all earlier versions:
+
+- With `grep.column` some of what git found in unchanged files was lost, without a word. A no could become a yes, for example when a class leaves its `#pragma pack` in a file that did not change. The same with `GIT_LITERAL_PATHSPECS` and its relatives in the environment, which a program can set for what it starts.
+- With `color.ui=always` or `color.grep=always` the same happened, or the tool stopped with an error.
+
+The tool switches these off for its own questions now. When git cannot answer a question about the unchanged files, the tool stops with 2. Before, it took this for "no file has it".
+
+Fixed, these were a yes:
+
+- A source file that became a symbolic link or a submodule, with code that is nowhere else now. The tool only listed the file. The same for code that takes the place of a link.
+- `#include <zzz/b.h>` in a new `b.cpp`, when neither the repository nor any old file has such a header. The tool took every header with the name of its file for the file's own one.
+
 ## 0.22.1
 
 Fixed, these were a yes:

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(rsMovedOnly VERSION 0.22.1 LANGUAGES CXX)
+project(rsMovedOnly VERSION 0.22.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,5 +42,9 @@ if(BUILD_TESTING)
   add_executable(fake_git tests/fake_git.cpp)
   add_test(NAME command_line COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:rsmovedonly> -DFAKE_GIT=$<TARGET_FILE:fake_git>
     -DWORK=${CMAKE_CURRENT_BINARY_DIR}/command_line -DVERSION=${PROJECT_VERSION}
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/command_line.cmake)
+  # The same with settings of git that change what it prints
+  add_test(NAME command_line_settings COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:rsmovedonly> -DFAKE_GIT=$<TARGET_FILE:fake_git>
+    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/command_line_settings -DVERSION=${PROJECT_VERSION} -DSETTINGS=ON
     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/command_line.cmake)
 endif()

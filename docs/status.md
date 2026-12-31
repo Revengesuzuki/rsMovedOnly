@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 0.22.1. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
+Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 0.22.2. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
 
 ## Where things are
 
@@ -25,12 +25,12 @@ What counts as a move is in [decisions.md](decisions.md). Each rule has a commen
 
 ## Next, in this order
 
-1. Two full checks in a row without a find, before 3.0.0. A check has: the tests on all systems, the package in an empty place, the action in [rsMovedOnly-example](https://github.com/Revengesuzuki/rsMovedOnly-example), strange input, spoiled commits and tables of small changes, and the README line by line.
+1. Two full checks in a row without a find, before 3.0.0. A check has: the tests on all systems, the package in an empty place, the action in [rsMovedOnly-example](https://github.com/Revengesuzuki/rsMovedOnly-example), strange input, spoiled commits and tables of small changes, and the README and [decisions.md](decisions.md) line by line. The check of 0.22.1 is below, and it found something, so the count starts again with 0.22.2.
 2. A round of pull requests with small projects, when there is time. Most of them have fewer than 300 merges, so the limit has to go down.
 
 ## How to release
 
-Run `systems` for the commit and wait until it is green. Build with `cmake -S . -B build -DBUILD_TESTING=OFF -DCMAKE_EXE_LINKER_FLAGS=-static`, strip the program, and pack it with `README.md`, `LICENSE` and `NOTICE` as `rsmovedonly-VERSION-linux-x86_64.tar.gz`. Make the tag `vVERSION` on the release page. The README names the tag in the example for the action, so change it there before the release.
+Run `systems` for the commit and wait until it is green. Build with `cmake -S . -B build -DBUILD_TESTING=OFF -DCMAKE_EXE_LINKER_FLAGS=-static`, for x86-64 (`file` says for which machine it is), strip the program, and pack it with `README.md`, `LICENSE` and `NOTICE` as `rsmovedonly-VERSION-linux-x86_64.tar.gz`. Make the tag `vVERSION` on the release page. The README names the tag in the example for the action, so change it there before the release.
 
 ## Dates
 
@@ -75,6 +75,7 @@ Commits:
 | 20 | 1,584 | any, projects from 15 MB | 1,584 | 190, now 191 | 1,388, now 1,387 | 6 | 1 |
 | 21 | 1,953 | any, only new projects, under 1 MB or with 5 to 29 stars | 1,953 | 260, now 261 | 1,685, now 1,684 | 8 | 0 |
 | 22 | 6,000 | any, projects from 0.3 to 12 MB | 6,000 | 225 | 5,741 | 34 | not read |
+| 23 | 3,000 | any, projects from 0.3 to 12 MB that rest since 2022 or have 10 to 29 stars | 3,000 | 95 | 2,889 | 16 | not read |
 
 The later numbers are after the rules changed. Rounds 1 to 6 were not counted again with later rules.
 
@@ -107,6 +108,29 @@ How often the followed pragmas come up, in the newest commits of 426 to 607 proj
 - `data_seg` 9, `const_seg` 6, `clang fp` 3, `runtime_checks` 3, `code_seg`, `bss_seg` and `clang section` 2 each of 339.
 
 No commit of any round shows most of these. The rules have tests, and they cost no yes answer that was right.
+
+## The check of 0.22.1, on 31 December 2026
+
+It found three kinds of wrong yes answers, and all are fixed in 0.22.2:
+
+- Settings of git. The program ran with 24 settings that change what git prints, one at a time, and with the four variables for the names of files. `color.ui`, `color.grep`, `grep.column` and three of the variables changed answers. No round could find this, because all of them ran with the same settings.
+- An `#include` with the name of its own file, when no such header is in the repository. It came up when each line of [decisions.md](decisions.md) got a small repository of its own, 206 of them. In round 23 one yes became a no with the first repair, and that was a false alarm: Unreal Engine writes `x.generated.h` from `x.h`. The tool knows this now.
+- A source file that becomes a symbolic link. The list of strange input had one, but as the only change, and then the answer was "cannot tell".
+
+The same check found four sentences in decisions.md that said more than the tool does, and a wrong sum in the README.
+
+What else it had:
+
+- Round 23: 3,000 commits of 691 projects. No answer changed from 0.22.1 to 0.22.2. The second script left lines in 31 of the 95 yes answers, and nothing in them is a wrong yes.
+- The 53 no answers with only one difference were read. One is a false alarm, a `Q_PROPERTY` line that stands before other code now.
+- 833 spots of these yes answers were spoiled, in 36 ways. 53 stayed a yes, for the reasons that round 22 has: `;;`, `static`, the order of members and declarations, the name of a header, a `private:` right behind `class A {`.
+- The tables of small changes, with 492 and 2,562 cases and the 28 kinds of class members: nothing new.
+- The program with the sanitizers, 793 files of 80 projects and a new random number: 72,748 changes, no crash, 0.6 seconds for the slowest.
+- The strange input by hand, as in round 22: an answer or a message each time.
+- The command line test with git 2.17.1, 2.25.1, 2.30.2, 2.34.1 and 2.43.0. Everything works but partial clones, which need 2.30. With 2.17 git cannot get the missing files and the tool stops with 2, or it answers as in a full clone. With 2.25 it says that it cannot look them up.
+- All of this ran on Linux on ARM. The package for x86-64 ran the command line test there too, in an emulator.
+- A repository with SHA-256 names works. One small move was tried in it.
+- Not tried: git for Windows and git of macOS in old versions, and file systems other than those of the runners.
 
 ## Round 22, on 31 December 2026
 

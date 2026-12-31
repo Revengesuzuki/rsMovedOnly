@@ -366,7 +366,7 @@ bool pathEndsWith(std::string_view path, std::string_view tail) {
 std::string writtenFrom(const std::string& name) {
     static const std::pair<std::string, std::string> kinds[] = {{".grpc.pb.h", ".proto"}, {".pb.h", ".proto"}, {"_generated.h", ".fbs"}, {"_ispc.h", ".ispc"}, {".capnp.h", ".capnp"},
                                                                 {".mojom.h", ".mojom"},     {".mojom-forward.h", ".mojom"}, {".mojom-shared.h", ".mojom"}, {".mojom-blink.h", ".mojom"},
-                                                                {".mojom-blink-forward.h", ".mojom"}, {".mojom-test-utils.h", ".mojom"}};
+                                                                {".mojom-blink-forward.h", ".mojom"}, {".mojom-test-utils.h", ".mojom"}, {".generated.h", ".h"}};
     // qapi/qapi-commands-dump.h is written from qapi/dump.json
     const size_t file = name.rfind('/') + 1;
     for (const char* start : {"qapi-commands-", "qapi-events-", "qapi-types-", "qapi-visit-", "qapi-builtin-types-", "qapi-builtin-visit-"})
@@ -3188,7 +3188,7 @@ private:
               });
     }
 
-    // A new include is fine when it brings nothing unknown: a standard header, or a file of this change.
+    // A new include is fine when it brings nothing unknown: a standard header, a file of this change, or the header of the file itself.
     bool knownInclude(const Piece& p) const {
         const std::string name = includeName(p.name);
         if (name.empty()) return false;
@@ -3196,7 +3196,8 @@ private:
         for (const auto* files : {&after_, &before_})
             for (const SourceFile& f : *files)
                 if (canMean(name, f.path)) return true;
-        return isHeader(name) && stem(name) == stem(p.file);  // foo.cpp includes foo.h
+        if (!isHeader(name) || stem(name) != stem(p.file)) return false;
+        return !repository_.files || !filesNamed(p.file, name).empty() || writtenByBuild(name) || !copiedFrom(p.file, name).empty();  // foo.cpp includes foo.h
     }
 
     void pairLeftovers() {
