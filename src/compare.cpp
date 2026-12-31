@@ -3170,6 +3170,10 @@ private:
         match([&](const Piece& p) { return p.kind == Kind::Include && !includeName(p.name).empty() ? base(p) : Key(); },
               [&](Ref& a, Ref& b) {
                   if (sameHeader(*a.piece, includeName(a.piece->name), *b.piece, includeName(b.piece->name))) {
+                      if (a.piece->condition != b.piece->condition) {
+                          out_.differences.push_back({label(*a.piece) + " is now " + label(*b.piece) + " and " + stands(*b.piece, *a.piece), placeOf(a), placeOf(b), {}});
+                          return;
+                      }
                       if ((a.piece->name.rfind("#import", 0) == 0) != (b.piece->name.rfind("#import", 0) == 0))
                           out_.notes.push_back({label(*a.piece) + " is now " + label(*b.piece) + ". #import reads a file once, #include each time", placeOf(a), placeOf(b), {}});
                       else
