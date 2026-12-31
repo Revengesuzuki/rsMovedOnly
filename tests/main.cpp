@@ -140,6 +140,11 @@ rsmo::Report check(const Files& before, const Files& after, bool onlyC, const Fi
         return all;
     };
     repository.text = [&](const std::string& path) { return after.count(path) ? after.at(path) : unchanged.count(path) ? unchanged.at(path) : std::string(); };
+    repository.texts = [&](const std::vector<std::string>& paths) {
+        std::map<std::string, std::string> texts;
+        for (const std::string& path : paths) texts[path] = repository.text(path);
+        return texts;
+    };
     return rsmo::compare(a, b, repository);
 }
 

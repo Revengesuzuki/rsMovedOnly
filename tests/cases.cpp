@@ -235,6 +235,56 @@ TEST(new_file_is_included_inside_a_namespace) {
     EXPECT(no(check({{"a.h", start + f + "#include <x.h>\n" + end}}, {{"a.h", start + f + end + "#include <x.h>\n"}})));
 }
 
+TEST(method_with_a_body_has_another_access) {
+    const auto c = [](const std::string& hidden, const std::string& open) { return "#pragma once\nclass C {\n" + hidden + " public:\n" + open + "};\n"; };
+    const std::string f = "  int f() { return 1; }\n", g = "  int g() { return 2; }\n";
+    EXPECT(no(check({{"c.h", c(f + g, "")}}, {{"c.h", c(f, g)}})));
+    EXPECT(no(check({{"c.h", c(f + g, "")}, {"d.h", ""}}, {{"c.h", ""}, {"d.h", c(f, g)}})));
+    EXPECT(yes(check({{"c.h", c(f, g)}}, {{"d.h", c(f, g)}})));
+}
+
+TEST(file_is_included_inside_a_class) {
+    const auto a = [](const std::string& members) { return "#pragma once\nstruct A {\n  int a;\n" + members + "};\n"; };
+    const std::string f = "int f() { return a; }\n", g = "int g() { return 2; }\n", h = "A(int x) : a(x) {}\n", line = "#include \"m.inc\"\n", next = "#include \"n.inc\"\n";
+    // there and back
+    EXPECT(yes(check({{"a.h", a(f + g)}}, {{"a.h", a(line + g)}, {"m.inc", f}})));
+    EXPECT(yes(check({{"a.h", a(line + g)}, {"m.inc", f}}, {{"a.h", a(f + g)}})));
+    EXPECT(yes(check({{"a.h", a(h + g)}}, {{"a.h", a(line + g)}, {"m.inc", h}})));
+    EXPECT(no(check({{"a.h", a(f + g)}}, {{"a.h", a(line + g)}, {"m.inc", "int f() { return b; }\n"}})));
+    EXPECT(yes(check({{"a.h", a(line)}, {"m.inc", f + g}}, {{"a.h", a(line + next)}, {"m.inc", g}, {"n.inc", f}})));
+    // out of the class
+    const std::string b = "#pragma once\n" + g;
+    EXPECT(no(check({{"a.h", a(line)}, {"m.inc", f + g}}, {{"a.h", a(line)}, {"m.inc", f}, {"b.h", b}})));
+    EXPECT(no(check({{"m.inc", f + g}}, {{"m.inc", f}, {"b.h", b}}, false, {{"a.h", a(line)}})));  // the class is in a file that did not change
+    EXPECT(yes(check({{"m.inc", f + g}}, {{"m.inc", f}, {"b.h", b}}, false, {{"a.h", line}})));
+    EXPECT(no(check({{"a.h", a(line)}, {"m.inc", f + g}}, {{"a.h", a("") + line}, {"m.inc", f}, {"b.h", b}})));
+    // into another class
+    const auto two = [&](const std::string& inA, const std::string& inB) { return a(inA) + "struct B {\n" + inB + "};\n"; };
+    EXPECT(no(check({{"m.inc", f + g}, {"n.inc", "int q;\n"}}, {{"m.inc", f}, {"n.inc", "int q;\n" + g}}, false, {{"a.h", two(line, next)}})));
+    EXPECT(yes(check({{"m.inc", f + g}, {"n.inc", "int q;\n"}}, {{"m.inc", f}, {"n.inc", "int q;\n" + g}}, false, {{"a.h", two(line + next, "")}})));
+    // both files stand in both classes, or one of them in one
+    EXPECT(yes(check({{"m.inc", f + g}, {"n.inc", "int q;\n"}}, {{"m.inc", f}, {"n.inc", "int q;\n" + g}}, false, {{"a.h", two(line + next, line + next)}})));
+    EXPECT(no(check({{"m.inc", f + g}, {"n.inc", "int q;\n"}}, {{"m.inc", f}, {"n.inc", "int q;\n" + g}}, false, {{"a.h", two(line + next, line)}})));
+    EXPECT(no(check({{"m.inc", f + g}}, {{"m.inc", f}, {"b.h", b}}, false, {{"a.h", two(line, line)}})));
+    // public and private
+    const auto c = [](const std::string& hidden, const std::string& open) { return "#pragma once\nclass C {\n" + hidden + " public:\n" + open + "};\n"; };
+    EXPECT(no(check({{"c.h", c(f + g, "")}}, {{"c.h", c(f, line)}, {"m.inc", g}})));
+    EXPECT(yes(check({{"c.h", c(f, g)}}, {{"c.h", c(f, line)}, {"m.inc", g}})));
+    EXPECT(no(check({{"c.h", c(line, "")}, {"m.inc", "int q;\n public:\n" + f + g}}, {{"c.h", c(line + g, "")}, {"m.inc", "int q;\n public:\n" + f}})));
+    EXPECT(no(check({{"c.h", c(line + g, "")}, {"m.inc", "int q;\n"}, {"z.h", ""}}, {{"c.h", c(line + g, "")}, {"m.inc", "int q;\n public:\n"}, {"z.h", ""}})));
+    EXPECT(no(check({{"c.h", c(line, "")}, {"m.inc", f + g}}, {{"c.h", c(line, "")}, {"m.inc", f}, {"b.h", b}}, false, {{"partial clone", ""}})));
+}
+
+TEST(files_that_are_included_in_several_namespaces) {
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n", line = "#include \"a.ipp\"\n", b = "#pragma once\n" + g;
+    const Files old = {{"a.ipp", f + g}}, now = {{"a.ipp", f}, {"b.h", b}};
+    EXPECT(no(check(old, now, false, {{"x.cpp", "namespace n {\n" + line + "}\nnamespace m {\n" + line + "}\n"}})));
+    EXPECT(no(check(old, now, false, {{"x.cpp", "namespace n {\n" + line + "}\n"}})));
+    EXPECT(yes(check(old, now, false, {{"x.cpp", line + "namespace n { int x; }\n"}, {"y.cpp", line}})));
+    // nobody knows which of the two files x.cpp means
+    EXPECT(yes(check({{"p/a.ipp", f + g}}, {{"p/a.ipp", f}, {"b.h", b}}, false, {{"q/a.ipp", ""}, {"x.cpp", "namespace n {\n" + line + "}\n"}, {"y.cpp", line}})));
+}
+
 TEST(type_of_a_method_comes_from_a_base) {
     const auto side = [](const std::string& bases, const std::string& get) { return "#pragma once\n#include \"base.h\"\nclass C : " + bases + " {\npublic:\n  State get()" + get + "\n  State s;\n};\n"; };
     const std::string body = " { return s; }", old = "public n::Base, private Other<int>";
@@ -1117,6 +1167,25 @@ TEST(extern_c_where_nothing_is_cpp) {
     EXPECT(yes(left(".c")) && mentions(left(".c").notes, "left extern \"C\""));
     EXPECT(no(left(".cpp")));
     EXPECT(yes(check({{"a.h", "#pragma once\nint h();\ntypedef int num;"}, {"b.h", open + close}}, {{"a.h", "#pragma once\nint h();"}, {"b.h", open + "typedef int num;\n" + close}})));
+}
+
+TEST(extern_c_around_code) {
+    const std::string start = "#pragma once\n", more = "int k;\n";
+    const auto in = [](const std::string& s) { return "extern \"C\" {\n" + s + "}\n"; };
+    for (const std::string code : {"int f() { return 1; }\n", "inline int f() { return 1; }\n", "int v = 3;\n", "int v;\n"})
+        for (const char* to : {"a.h", "b.h"}) {
+            EXPECT(no(check({{"a.h", start + in(code)}, {"k.cpp", more}}, {{to, start + code}, {"k.cpp", more}})));
+            EXPECT(no(check({{"a.h", start + code}, {"k.cpp", more}}, {{to, start + in(code)}, {"k.cpp", more}})));
+            EXPECT(yes(check({{"a.h", start + in(code)}, {"k.cpp", more}}, {{to, start + code}, {"k.cpp", more}}, true)));
+        }
+    for (const std::string code : {"static int f() { return 1; }\n", "static int v = 3;\n", "const int v = 3;\n", "int A::f() { return 1; }\n"}) EXPECT(yes(check({{"a.cpp", in(code)}}, {{"a.cpp", code}})));
+    const std::string declared = start + in("LIB_API int f();\nextern int v;\n");
+    for (const std::string code : {"int f() { return 1; }\n", "int v = 3;\n"}) EXPECT(yes(check({{"a.h", declared + in(code)}, {"k.cpp", more}}, {{"a.h", declared + code}, {"k.cpp", more}})));
+    // a header says it already
+    const std::string f = "int f() { return 1; }\n";
+    EXPECT(yes(check({{"a.cpp", in(f)}}, {{"a.cpp", f}}, false, {{"f.h", start + in("int f();\n")}})));
+    EXPECT(no(check({{"a.cpp", in(f)}}, {{"a.cpp", f}}, false, {{"f.h", start + "int f();\n"}})));
+    EXPECT(yes(check({{"a.cpp", in(f)}, {"f.h", start + in("int f();\n")}}, {{"b.cpp", f}, {"f.h", start + in("int f();\n")}})));
 }
 
 TEST(a_forward_declaration_in_c) {
