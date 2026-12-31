@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "run_process.h"
 
+#include <algorithm>
 #include <thread>
 
 #ifdef _WIN32
@@ -12,7 +13,9 @@
 #else
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -29,6 +32,60 @@ std::wstring wide(const std::string& s) {
     std::wstring w(static_cast<size_t>(n), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
     return w;
+}
+
+std::string narrow(const std::wstring& w) {
+    if (w.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    std::string s(static_cast<size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+bool isSlash(wchar_t c) { return c == L'\\' || c == L'/'; }
+
+// C:\bin or \\server\bin. Not  bin,  C:bin  or  \bin,  which depend on the current folder or drive.
+bool isFullPath(const std::wstring& folder) {
+    if (folder.size() >= 2 && isSlash(folder[0]) && isSlash(folder[1])) return true;
+    const wchar_t drive = folder.empty() ? L' ' : folder[0];
+    return folder.size() >= 3 && ((drive >= L'a' && drive <= L'z') || (drive >= L'A' && drive <= L'Z')) && folder[1] == L':' && isSlash(folder[2]);
+}
+
+std::wstring variable(const wchar_t* name) {
+    std::wstring value;
+    for (DWORD need = GetEnvironmentVariableW(name, nullptr, 0); need > value.size();) {
+        value.resize(need);
+        need = GetEnvironmentVariableW(name, value.data(), need);
+        if (need < value.size()) {
+            value.resize(need);
+            break;
+        }
+    }
+    return value;
+}
+
+std::wstring findWide(const std::string& name) {
+    const std::wstring path = variable(L"PATH");
+    std::wstring folder;
+    bool quoted = false;  // "C:\a;b" is one folder
+    for (size_t i = 0; i <= path.size(); ++i) {
+        if (i < path.size() && path[i] == L'"') {
+            quoted = !quoted;
+            continue;
+        }
+        if (i < path.size() && (quoted || path[i] != L';')) {
+            folder += path[i];
+            continue;
+        }
+        if (isFullPath(folder)) {
+            if (!isSlash(folder.back())) folder += L'\\';
+            const std::wstring file = folder + wide(name) + L".exe";
+            const DWORD attributes = GetFileAttributesW(file.c_str());
+            if (attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY)) return file;
+        }
+        folder.clear();
+    }
+    return {};
 }
 
 // Quoting rules of CommandLineToArgvW.
@@ -50,8 +107,12 @@ std::wstring quote(const std::wstring& arg) {
 
 }  // namespace
 
+std::string findProgram(const std::string& name) { return narrow(findWide(name)); }
+
 ProcessResult runProcess(const std::vector<std::string>& args, const std::string& input, bool quiet) {
     ProcessResult result;
+    const std::wstring program = findWide(args[0]);
+    if (program.empty()) return result;
     SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
     HANDLE inRead, inWrite, outRead, outWrite;
     if (!CreatePipe(&inRead, &inWrite, &inherit, 0)) return result;
@@ -73,7 +134,7 @@ ProcessResult runProcess(const std::vector<std::string>& args, const std::string
     start.hStdOutput = outWrite;
     start.hStdError = quiet ? nul : GetStdHandle(STD_ERROR_HANDLE);
     PROCESS_INFORMATION child{};
-    const BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &start, &child);
+    const BOOL ok = CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &start, &child);
     CloseHandle(inRead);
     CloseHandle(outWrite);
     CloseHandle(nul);
@@ -106,8 +167,23 @@ void plainLocale() { _putenv_s("LC_ALL", "C"); }
 
 #else
 
+std::string findProgram(const std::string& name) {
+    const char* const set = std::getenv("PATH");
+    const std::string path = set ? set : "/usr/bin:/bin";
+    for (size_t at = 0; at <= path.size();) {
+        const size_t end = std::min(path.find(':', at), path.size());
+        const std::string file = path.substr(at, end - at) + "/" + name;
+        struct stat about;
+        if (path[at] == '/' && stat(file.c_str(), &about) == 0 && S_ISREG(about.st_mode) && access(file.c_str(), X_OK) == 0) return file;
+        at = end + 1;
+    }
+    return {};
+}
+
 ProcessResult runProcess(const std::vector<std::string>& args, const std::string& input, bool quiet) {
     ProcessResult result;
+    const std::string program = findProgram(args[0]);
+    if (program.empty()) return result;
     int in[2], out[2];
     if (pipe(in) != 0) return result;
     if (pipe(out) != 0) {
@@ -128,7 +204,7 @@ ProcessResult runProcess(const std::vector<std::string>& args, const std::string
             if (nul >= 0) dup2(nul, 2);
         }
         for (int fd : {in[0], in[1], out[0], out[1]}) close(fd);
-        execvp(argv[0], argv.data());
+        execv(program.c_str(), argv.data());
         _exit(127);
     }
     close(in[0]);
