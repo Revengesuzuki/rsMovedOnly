@@ -23,29 +23,23 @@ jobs:
       - run: ctest --test-dir build --output-on-failure
 
       # The action, on a small repository with one clean move and one spoiled move
-      - name: Make the small repository
-        run: |
-          git init -q small
-          cd small
-          git config user.name test
-          git config user.email test@example.invalid
-          printf 'int f() { return 1; }\nint g() { return 2; }\n' > a.cpp
-          git add . && git commit -q -m first && git tag first
-          printf 'int g() { return 2; }\n' > a.cpp
-          printf 'int f() { return 1; }\n' > b.cpp
-          git add . && git commit -q -m moved && git tag moved
-          printf 'int f() { return 3; }\n' > b.cpp
-          git add . && git commit -q -m changed && git tag changed
+      - run: bash tests/action.sh build/fake_git
       - uses: ./
         id: clean
         with: { directory: small, base: first, head: moved }
+      - run: bash tests/action.sh build/fake_git link
       - uses: ./
         id: spoiled
         continue-on-error: true
         with: { directory: small, base: first, head: changed }
-      - name: Look at both answers
+      - uses: ./
+        id: option
+        continue-on-error: true
+        with: { directory: small, base: first, head: --version }
+      - name: Look at the answers
         env:
           CLEAN: ${{ steps.clean.outputs.answer }}
           SPOILED: ${{ steps.spoiled.outputs.answer }}
           OUTCOME: ${{ steps.spoiled.outcome }}
-        run: test "$CLEAN $SPOILED $OUTCOME" = "yes no failure"
+          OPTION: ${{ steps.option.outcome }}
+        run: test "$CLEAN $SPOILED $OUTCOME $OPTION" = "yes no failure failure"
