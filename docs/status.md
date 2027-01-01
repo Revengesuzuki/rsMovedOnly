@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 2.0.0. 0.22.4, 1.0.0 and 2.0.0 are not released yet, and they come out in this order. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
+Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 3.0.0. 0.22.4, 1.0.0, 2.0.0 and 3.0.0 are not released yet, and they come out in this order. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
 
 ## Where things are
 
@@ -25,14 +25,50 @@ What counts as a move is in [decisions.md](decisions.md). Each rule has a commen
 | `src/snapshot.cpp` | `--staged`, `--worktree` and `--folders`: makes commits of them in a temporary repository. `tests/now.sh` tests it |
 | `src/workshop.h` | The temporary repository |
 | `src/stop.cpp` | Ends git and removes what `split` made when somebody stops the program. `tests/stop.sh` stops it 40 times |
+| `src/object.cpp` | Reads ELF, COFF and Mach-O object files, and the line numbers in DWARF |
+| `src/machine.cpp` | Where an instruction of x86-64 or 64 bit ARM ends, where its numbers are and where it jumps to |
+| `src/objects.cpp`, `src/objects_command.cpp` | `rsmovedonly objects`: the comparison, and the command. `tests/objects.cpp` writes small object files of all three formats itself, `tests/objects.cmake` asks the compiler of the build for real ones |
 | `action.yml` | The GitHub Action. `test.yml` and `systems.yml` run it on a small repository with one clean and one spoiled move. `tests/action.sh` makes that repository, and puts programs next to it that must not run |
 
 ## Next, in this order
 
-1. Release 0.22.4. The tests on Windows and macOS and the action in [rsMovedOnly-example](https://github.com/Revengesuzuki/rsMovedOnly-example) have not run with it.
-2. 1.0.0, then 2.0.0, see [plan.md](plan.md). The part of their checks that needs no GitHub is done, see below. Left are the tests on Windows and macOS and the action on GitHub. A version with a new first number needs a full check without a find: the tests on all systems, the package in an empty place, the action in the example, strange input, spoiled commits and tables of small changes, the README and [decisions.md](decisions.md) line by line, and the test that the tool leaves a repository alone.
-3. 3.0.0, see [plan.md](plan.md).
-4. A round of pull requests with small projects, when there is time. Most of them have fewer than 300 merges, so the limit has to go down.
+1. Release 0.22.4, 1.0.0, 2.0.0 and 3.0.0, see the list below. The part of their checks that needs no GitHub is done.
+2. After 3.0.0, the list for 3.1 below, and the long checks that did not fit before.
+3. A round of pull requests with small projects, when there is time. Most of them have fewer than 300 merges, so the limit has to go down.
+
+## The four releases that wait
+
+One after the other. Each one has its own set of changed files, and each set goes on top of the one before it. Nothing here has run on GitHub yet.
+
+For each version:
+
+1. A branch and a pull request with the files of that version. `test` has to be green on `main` after the merge.
+2. Start `systems` by hand for that commit. This has Windows with Visual C++ and macOS, which nobody could try here.
+3. Run the action of that commit in [rsMovedOnly-example](https://github.com/Revengesuzuki/rsMovedOnly-example), once on the clean move and once on the spoiled one. The answers have to be yes and no.
+4. Build the package as in [How to release](#how-to-release), unpack it in an empty folder and ask it for its version.
+5. The tag and the release. Then the next version.
+
+What to look at in each one:
+
+| Version | New files | On GitHub |
+|---|---|---|
+| 0.22.4 | None but `tests/action.sh` | It repairs the action, so step 3 counts most. A pull request with a `CMakeLists.txt` that stops the build must not stop the action any more. `base: --version` has to fail |
+| 1.0.0 | `split` | `split` on Windows with Git for Windows, and Ctrl-C there. `split_stopped` on macOS |
+| 2.0.0 | `--staged`, `--worktree`, `--folders` | `before_the_commit` on macOS. It does not run on Windows, so ask each question there once by hand |
+| 3.0.0 | `objects` | The test `objects` is the only one that sees object files of Visual C++ and of the Xcode compiler. When it fails, the job shows what the tool said |
+
+0.22.4 has a set of its own again. It is the set of 1.0.0 without `split`, and its tests passed on Linux with GCC 13. When a step fails, repair it in that version and put the later ones on top again.
+
+## For 3.1
+
+Known, and no reason to hold back a release. None of them harms a file, opens a hole or makes a wrong `SAME`:
+
+- `objects` compares functions by name, so when a macro or a script numbers them and one goes, the ones behind it are compared with the wrong ones.
+- On ARM, code that uses a variable or a table of virtual functions of another file has one instruction more and is a difference.
+- A caller has another table of exceptions when the compiler has not seen the body of what it calls. The report could say that this is most often no mistake.
+- Without `-g`, a line number is a difference when the name of the file is not next to it, most often with Clang.
+- A text with the commit, the date or the folder of the source could be listed apart.
+- Whole builds for Windows and macOS, and the reports of the whole builds that were read only in parts.
 
 ## How to release
 
@@ -80,6 +116,72 @@ On 31 December 2026, on Linux for ARM with git 2.43:
 - After the merge with 0.22.4, 260 of the commits above ran again. All answers and the size of all patches were the same.
 
 That try had no Windows, no macOS, no x86-64 and no git before 2.43. The check below has some of them.
+
+## How objects was tried
+
+On 31 December 2026, on Linux on x86-64 with GCC 13 and Clang 18. The commits come from 31 public projects and were picked like those of round 7, but with 60 % to 150 % as many added lines as removed ones. We built the changed `.c` and `.cpp` files of both sides one by one, nothing else of the project, and skipped a commit when one of them did not compile. That happened to most of them, so this is a small count.
+
+Of the commits with a yes, 85 compile with GCC and 81 with Clang:
+
+| Compiler | Debug information | Same | Different | Nothing to compare |
+|---|---|---|---|---|
+| GCC `-O0` | with and without | 81 | 4 | 0 |
+| GCC `-O2` | without | 65 | 19 | 1 |
+| GCC `-O2` | with | 69 | 15 | 1 |
+| Clang `-O0` | with and without | 78 | 2 | 1 |
+| Clang `-O2` | without | 65 | 15 | 1 |
+| Clang `-O2` | with | 68 | 12 | 1 |
+
+- In 32 of the 81 with GCC `-O0` the list with line numbers and names of source files is not empty. Without it these would be false alarms.
+- The four with GCC `-O0`: a function went to a file that does not include `string.h`, so C takes the result of `strerror` for an `int` and cuts the pointer in half. That is a real mistake, and the text of the function is the same. In another one our own build took a header of the system that has the name of the old one of the project. In the third a method is not inline any more, and the built files of the old side had no copy of it. In the last one GCC takes 8 bytes more on the stack around a call of a function that is not `static` any more.
+- We looked at the reports of ten commits that differ with `-O2`. Most name a function that went to another file or one that calls it, and have another number of instructions. We did not follow each one up.
+- 51 commits with a no compile too. With GCC `-O0` 43 differ and 8 do not. We looked at four of the 8: a declaration, or code under an `#if` for another system.
+
+Two builds that have to be the same, from up to 70 files of public projects with up to 3,731 functions:
+
+- Plain, with `-ffunction-sections -fdata-sections`, and with `-g`, from GCC and Clang at `-O0` and `-O2`, GCC for ARM and GCC for Windows. What is left: Clang `-O2 -g` has `add` for `or` in one function. GCC for ARM has one `switch` with a compressed table that depends on the space in front of a loop. GCC for Windows leaves out the names of `static` functions that start with a capital `L`, which gives four findings, and one table of exceptions differs.
+- The same code with other functions, texts and data in front of it, as Mach-O for x86-64 and ARM, made by Clang on Linux: no difference but the new code, in 1,155 to 2,378 functions.
+- 4,705 object files out of static libraries of Linux, 4,962 of MinGW, and the C++ library for ARM, each set against a copy of itself: all are the same, in about three seconds or less.
+
+What must not be the same:
+
+- 400 small changes, one at a time, in the source of these files: a digit, an operator, a letter in a text, a type. 224 of them gave another object file. 218 got `DIFFERENT`. The other six took a `static` away, which does not count on purpose.
+
+What must not end the program:
+
+- 277,000 object files, spoiled at random, with the address and undefined behavior sanitizers, 78,000 of them with the last version. No crash, and none took longer than 0.2 seconds. The unit tests have about 9,000 more. On the way to this version such files found an overflow and a read behind the end of a section, and a library of MinGW used up all memory. All three are repaired.
+- The end of each instruction was compared with `llvm-objdump` in libraries with about 32 million instructions for x86-64 and 700,000 for ARM. What did not fit were prefixes that `llvm-objdump` puts on a line of their own, and data between the code of a library.
+- Pipes, sockets, links that lead out and in circles, 120 folders in each other, an empty file, 300 MB of zeros, an object file with 400 MB behind it, a name with a line break and escapes, a folder and a file that may not be read. Each one ended with an answer or a message.
+- With `strace`: the program started no other one, opened no connection, and opened nothing for writing. Names, sizes, rights and times of the files stayed the same.
+
+Two full rounds ran one after the other on the last version, and neither found anything new: the unit tests with the sanitizers, all tests with GCC, the unit tests and `objects` with Clang, `tests/objects.cmake` with five compilers, the unit tests and `objects` of the program for Windows in Wine, the builds and libraries above, new spoiled files, new small changes, `strace`, and the example of the README.
+
+### The second check, with whole builds
+
+Later on the same day, on Linux for ARM. `src/objects.cpp` and `src/object.cpp` were read once from start to end, and whole projects were built with CMake. The numbers above are from before it. It found these, all are repaired, and each has a test that failed before:
+
+- Four wrong `SAME`: a variable that two files share and that becomes `static` in each of them, the same the other way round, the `static` variable of an inline function that becomes a `static` one, and `thread_local` that goes away when nothing in the build uses the variable.
+- In an object file with more than 65,520 sections, the function in one of them was left out.
+- Wrong differences: a C++ variable outside of all namespaces that becomes `static`, the address of a function in another file on ARM and with GCC for Windows, functions that run before `main` when many files go to another folder, and on ARM the number of a line that is a `size_t`.
+
+Whole builds with `-O0`, before and after a commit with a yes, all object files of the project and its tests:
+
+| Compiler | Commits | Same | Different |
+|---|---|---|---|
+| GCC for ARM | 45 of 11 projects | 23 | 22 |
+| GCC for x86-64 | 12 of 4 projects | 9 | 3 |
+| Clang for ARM, without `-g` | 12 of 4 projects | 9 | 3 |
+
+- In 10 of the 22, nothing differs but a text with the number of the commit, which the build puts into the program. The reports of the others name what [decisions.md](decisions.md#the-machine-code) lists as differences without a mistake, or a build in which some files did not compile. We read parts of them, not every line.
+- In two of the three with Clang only line numbers differ, and with `-g` both are the same.
+- In about a third of these builds some files did not compile, most often tests, because the compiler is newer than the commit.
+- 12 projects, each one built twice in two folders with GCC and `-O0`: 10 the same. One has a text with the folder in it, and one uses `--coverage`. Four of them with `-O2`: the same.
+- The biggest build had 40,493 functions in 53 files, and the answer took 2.5 seconds and 148 MB.
+- 480 small changes in nine source files, for ARM and x86-64: 111 gave the same object file, the other 369 got `DIFFERENT`.
+- 222,000 spoiled object files with the sanitizers, 136,000 of them after the last repair: no crash.
+- All tests with GCC on ARM, the unit tests with the sanitizers and with Clang, and `tests/objects.cmake` with GCC and Clang for ARM, for x86-64, for Windows (GCC) and for macOS (Clang). With `strace` no other program, no connection, nothing opened for writing.
+
+Not tried: object files of Visual C++ itself and of the Xcode compiler, Clang wrote the ones for both systems. The program on a real Windows and on macOS, and after this check also on x86-64 and in Wine. Whole builds for Windows and macOS. Compressed debug information, C++20 modules, and `-fnon-call-exceptions`.
 
 ## The check of 2.0.0, on 31 December 2026
 

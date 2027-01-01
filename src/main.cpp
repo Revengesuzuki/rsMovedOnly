@@ -17,6 +17,7 @@
 #include "build.h"
 #include "compare.h"
 #include "git.h"
+#include "objects_command.h"
 #include "reach.h"
 #include "run_process.h"
 #include "snapshot.h"
@@ -42,6 +43,7 @@ const char* const kUsage =
     "       rsmovedonly --folders [--all] OLD NEW\n"
     "       rsmovedonly split [options] -o DIR BASE [HEAD]\n"
     "       rsmovedonly split --staged [options] -o DIR [BASE]\n"
+    "       rsmovedonly objects [--all] OLD NEW\n"
     "\n"
     "Compares HEAD (default: HEAD) with the point where it left BASE.\n"
     "\n"
@@ -56,7 +58,8 @@ const char* const kUsage =
     "exit code: 0 yes, 1 no, 2 cannot tell or an error\n"
     "\n"
     "split writes a mixed change as two patches: first the move, then the rest.\n"
-    "See rsmovedonly split --help. For a commit with the name split, write refs/heads/split.\n";
+    "objects compares the machine code of two builds, OLD and NEW are folders with object files.\n"
+    "Both have a --help. For a commit with the name split or objects, write refs/heads/split.\n";
 
 // Names and lines come from the repository, and somebody may have put characters into them that move the cursor, turn the text around
 // or start a new line that looks like an answer. They are printed as \x1b.
@@ -255,6 +258,7 @@ int run(const std::vector<std::string>& args) {
         answer(repo, change, true, &report);
         return report;
     }, plain, print});
+    if (!args.empty() && args[0] == "objects") return rsmo::objectsCommand({args.begin() + 1, args.end()}, plain);
     std::string repo;
     std::vector<std::string> names;
     bool direct = false, all = false, folders = false;

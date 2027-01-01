@@ -86,13 +86,18 @@ So it tells the two apart, and it knows things that the text does not:
 
 A web search on 31 December 2026, and no more than that. The Linux kernel has a script that compares the disassembly of each object file with the one of the same name. Another tool takes one pair of object files and puts their functions side by side by name. A function that went from one file to another is gone in one pair and new in the other for both of them. We found none that looks through a whole build for it.
 
-### What it has to solve
+### What it had to solve
 
-- A reader for ELF, COFF and Mach-O of its own, because the tool needs nothing but git until now, and object files can come from somebody else.
-- Functions that are not in a section of their own, because people have finished builds without `-ffunction-sections`.
-- Line numbers from `assert`, as something to look at and not as a no.
-- `static` functions with the same name in many files, and the names with `.constprop.0` and the like that GCC makes.
-- With `-O2` a move can change what the compiler puts into other functions. That is a real difference, but it is not a mistake, and the report has to say so.
-- Object files with link time optimization have no machine code. Then there is no answer.
+Done. [decisions.md](decisions.md#the-machine-code) has the rules, and [status.md](status.md#how-objects-was-tried) the numbers:
 
-Not tried: Clang, Visual C++, other processors than x86-64, and builds with debug information.
+- A reader of its own for ELF, COFF and Mach-O, because object files can come from somebody else.
+- Functions that are not in a section of their own. The assembler fills in calls between them, so the tool has to know where each instruction ends.
+- Line numbers from `assert` and from other macros. They are listed apart, and debug information tells more of them.
+- `static` functions with the same name in many files, and names with `.constprop.0` and the like.
+
+Left out:
+
+- Libraries (`.a`, `.lib`). The object files in them are most often in the build folder too.
+- Readable names for C++. `c++filt` does that.
+- 32 bit, other processors, and ARM for Windows.
+- An answer in the GitHub Action. It would have to build the project twice.
