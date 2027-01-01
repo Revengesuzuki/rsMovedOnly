@@ -19,8 +19,10 @@
 #include "git.h"
 #include "reach.h"
 #include "run_process.h"
+#include "snapshot.h"
 #include "split_command.h"
 #include "surroundings.h"
+#include "workshop.h"
 
 #ifndef RSMOVEDONLY_VERSION
 #define RSMOVEDONLY_VERSION "unknown"
@@ -35,11 +37,18 @@ const char* const kUsage =
     "Checks whether a C or C++ change only moved code.\n"
     "\n"
     "usage: rsmovedonly [options] BASE [HEAD]\n"
+    "       rsmovedonly --staged [options] [BASE]\n"
+    "       rsmovedonly --worktree [options] [BASE]\n"
+    "       rsmovedonly --folders [--all] OLD NEW\n"
     "       rsmovedonly split [options] -o DIR BASE [HEAD]\n"
+    "       rsmovedonly split --staged [options] -o DIR [BASE]\n"
     "\n"
     "Compares HEAD (default: HEAD) with the point where it left BASE.\n"
     "\n"
     "  -C DIR      the git repository, default: the current directory\n"
+    "  --staged    compare BASE (default: HEAD) with what the next commit would have\n"
+    "  --worktree  compare it with the files as they are, new C and C++ files too\n"
+    "  --folders   compare two folders, no repository is needed\n"
     "  --direct    compare BASE and HEAD themselves, not their common ancestor\n"
     "  --all       print every finding, default: the first 20 of each list\n"
     "  --version   print the version\n"
@@ -246,9 +255,10 @@ int run(const std::vector<std::string>& args) {
         answer(repo, change, true, &report);
         return report;
     }, plain, print});
-    std::string repo = ".";
+    std::string repo;
     std::vector<std::string> names;
-    bool direct = false, all = false;
+    bool direct = false, all = false, folders = false;
+    std::optional<rsmo::Now> now;
     for (size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
         if (a == "--help" || a == "-h") {
@@ -261,6 +271,15 @@ int run(const std::vector<std::string>& args) {
         }
         if (a == "--direct") {
             direct = true;
+        } else if (a == "--staged" || a == "--worktree") {
+            const rsmo::Now asked = a == "--staged" ? rsmo::Now::Staged : rsmo::Now::Worktree;
+            if (now && *now != asked) {
+                std::cerr << "--staged and --worktree are two questions, ask one\n";
+                return kCannotTell;
+            }
+            now = asked;
+        } else if (a == "--folders") {
+            folders = true;
         } else if (a == "--all") {
             all = true;
         } else if (a == "-C" && i + 1 < args.size()) {
@@ -272,7 +291,11 @@ int run(const std::vector<std::string>& args) {
             names.push_back(a);
         }
     }
-    if (names.empty() || names.size() > 2) {
+    const rsmo::UseChange print = [&](rsmo::CleanStop&, const rsmo::Workshop& shop, const rsmo::Change& change) { return answer(shop.name(), change, all); };
+    if (folders && names.size() == 2 && !now && !direct && repo.empty()) return rsmo::withFolders(names[0], names[1], print);
+    if (repo.empty()) repo = ".";
+    if (now && !folders && names.size() < 2) return rsmo::withSnapshot(repo, names.empty() ? "HEAD" : names[0], *now, direct, print);
+    if (names.empty() || names.size() > 2 || now || folders) {
         std::cerr << kUsage;
         return kCannotTell;
     }
@@ -297,7 +320,7 @@ int answer(const std::string& repo, const rsmo::Change& change, bool all, rsmo::
     repository.enteredAfter = headers.apply(after);
     repository.readUnder = [&](const std::string& path, const std::string& text, rsmo::Entered entered) { return headers.read(path, text, std::move(entered)); };
 
-    const std::string range = change.base.substr(0, 12) + " -> " + change.head.substr(0, 12);
+    const std::string range = rsmo::rangeOf(change, plain);
     int code = kCannotTell;
     if (change.sources.empty()) {
         std::cout << "CANNOT TELL  " << range << "\nNo C or C++ file changed, so there is nothing to compare.\n";
