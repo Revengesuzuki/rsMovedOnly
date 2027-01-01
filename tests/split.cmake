@@ -223,6 +223,9 @@ git(config remote.origin.promisor true)
 split(2 "partial clone" -o "${WORK}/partial" first)
 split(2 "partial clone" -o "${WORK}/partial" nothing)  # before it asks for anything that git would fetch
 git(config --unset remote.origin.promisor)
+git(config remote.origin.partialclonefilter blob:none)
+split(2 "partial clone" -o "${WORK}/partial" first)
+git(config --unset remote.origin.partialclonefilter)
 
 # Links, rights and names that are in the way
 if(NOT WIN32)
