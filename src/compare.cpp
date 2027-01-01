@@ -405,6 +405,12 @@ std::string withoutVersionId(const std::string& text) {
     return out + text.substr(done);
 }
 
+// "$Id$" or "$SomeOS$" and nothing else, before CVS has filled it in.
+bool bareVersionId(const std::string& text) {
+    const auto letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+    return text.size() > 4 && text.starts_with("\"$") && text.ends_with("$\"") && std::all_of(text.begin() + 2, text.end() - 2, letter);
+}
+
 bool isHeader(const std::string& path) {
     const size_t dot = path.rfind('.');
     const std::string ext = dot == std::string::npos ? std::string() : path.substr(dot);
@@ -1039,8 +1045,9 @@ private:
         for (int& id : ids) {
             const std::string& s = textOf(id);
             if (s.find('$') == std::string::npos) continue;
-            id = intern(withoutVersionId(s));
-            any = any || textOf(id).find('$') != std::string::npos;
+            const std::string plain = withoutVersionId(s);
+            any = any || plain != s || bareVersionId(s);
+            id = intern(plain);
         }
         if (!any) return {};
         Key key = p.spaces() + "\n" + p.classes() + "\n" + p.condition + "\n" + static_cast<char>('a' + static_cast<int>(p.kind));
@@ -2045,18 +2052,31 @@ private:
     }
 
     // Whether a file that did not change declares this name inside of extern "C". Then all of its code links like that.
+    // One question to git for all names, because a change can have thousands of them.
     bool declaredAsC(const Piece& p) const {
         const std::string name = p.kind == Kind::Variable ? p.name : join(p.head.name);
-        const auto files = repository_.withWords ? repository_.withWords({name}) : std::nullopt;
-        if (!files) return false;
-        for (const UnchangedFile& f : *files) {
-            if (!f.isSource || f.text.find("\"C\"") == std::string::npos) continue;
-            for (const Piece& q : readSource(f.path, f.text).pieces)
-                if (q.kind == p.kind || q.kind == Kind::Declaration)
-                    if ((q.kind == Kind::Variable ? q.name : join(q.head.name)) == name && languages(q).find("\"C\"") != std::string::npos) return true;
+        if (!askedForC_ && repository_.withWords) {
+            askedForC_ = true;
+            if (auto files = repository_.withWords({"\"C\""}))
+                for (UnchangedFile& f : *files)
+                    if (f.isSource) withC_.push_back({std::move(f), std::nullopt});
+        }
+        for (auto& [f, names] : withC_) {
+            if (f.text.find(p.kind == Kind::Variable ? p.name : textOf(p.head.name.back())) == std::string::npos) continue;
+            if (!names) {
+                names.emplace();
+                for (const Piece& q : readSource(f.path, f.text).pieces) {
+                    if ((q.kind != Kind::Function && q.kind != Kind::Variable && q.kind != Kind::Declaration) || languages(q).find("\"C\"") == std::string::npos) continue;
+                    names->insert({q.kind, q.kind == Kind::Variable ? q.name : join(q.head.name)});
+                }
+            }
+            if (names->count({p.kind, name}) || names->count({Kind::Declaration, name})) return true;
         }
         return false;
     }
+
+    mutable bool askedForC_ = false;
+    mutable std::vector<std::pair<UnchangedFile, std::optional<std::set<std::pair<Kind, std::string>>>>> withC_;
 
     // A declaration may appear or go when code moves. What the function is may not change.
     void compareEntities() {
@@ -2438,7 +2458,7 @@ private:
                 }
                 continue;
             }
-            if (copyOf(p, old_)) accept(r, true);
+            if (copyOf(p, old_) && !changesMeaning(r, true)) accept(r, true);
             if (p.kind == Kind::Define && macroFollows(r, oldSoft, gotCode)) {
                 if (!isMainFile(p.file)) {
                     r.partner = kExplained;
@@ -2514,7 +2534,7 @@ private:
                 }
             }
             if (gaveCode.count(p.file) && unusedName(p)) accept(r, false);
-            if (copyOf(p, new_)) accept(r, false);
+            if (copyOf(p, new_) && !changesMeaning(r, false)) accept(r, false);
             if (p.kind == Kind::Directive && p.name.rfind("#undef ", 0) == 0) undefLeft(r);
             if (framing(p) && !find(after_, p.file) && newSoft.count(tokenKey(p))) accept(r, false);
             if (p.kind == Kind::Variable && hasWord(p, "extern") && !hasWord(p, "=") && newVars.count(variableDeclKey(p))) accept(r, false);
@@ -2559,6 +2579,39 @@ private:
             const std::string& condition = r.piece->condition;
             return r.piece->kind == p.kind && r.piece->ids == p.ids && !r.piece->inClass() && (condition.empty() || (p.condition + " / ").rfind(condition + " / ", 0) == 0);
         });
+    }
+
+    // The line can give a name in the code that stayed in this file another meaning: abs(x) with and without  using std::abs;   Then it gets a note.
+    bool changesMeaning(Ref& r, bool isNew) {
+        const Piece& p = *r.piece;
+        const Side& side = isNew ? new_ : old_;
+        const Side& other = isNew ? old_ : new_;
+        const std::string name = nameOfUsing(p);
+        const bool still = std::any_of(other.refs.begin(), other.refs.end(), [&](const Ref& q) { return q.piece->file == p.file && q.piece->ids == p.ids; });
+        const bool matters = !still && std::any_of(side.refs.begin(), side.refs.end(), [&](const Ref& q) {
+            const bool stayed = q.partner >= 0 && q.piece->file == p.file && other.refs[static_cast<size_t>(q.partner)].piece->file == p.file;
+            return stayed && !preprocessor(*q.piece) && q.piece->kind != Kind::Using && (name.empty() || uses(*q.piece, name));
+        });
+        if (!matters) return false;
+        r.partner = kExplained;
+        const std::string what = label(p) + (isNew ? " is new" : " is gone") + ", and code that stayed in " + p.file + (name.empty() ? " may find other names now" : " uses " + name);
+        out_.notes.push_back({what, isNew ? Place{} : placeOf(r), isNew ? placeOf(r) : Place{}, {}});
+        return true;
+    }
+
+    // X in  using a::X;  using X = int;  namespace X = a;  and  typedef int X;   Nothing for  using namespace a;  and for lines that are harder to read.
+    static std::string nameOfUsing(const Piece& p) {
+        const size_t n = p.ids.size();
+        if (n < 4) return {};
+        if (hasWord(p, "=")) return textOf(p.ids[1]);
+        if (hasWord(p, "namespace") || hasWord(p, "(") || hasWord(p, "[")) return {};
+        int depth = 0;
+        for (const int id : p.ids) {
+            const std::string& s = textOf(id);
+            depth += s == "<" ? 1 : s == ">" ? -1 : s == ">>" ? -2 : 0;
+            if (s == "," && depth == 0) return {};  // two names
+        }
+        return textOf(p.ids[n - 2]);
     }
 
     // class X;   says nothing new. Inside A it is another class than ::X, unless A::X itself is on both sides.
@@ -3576,6 +3629,22 @@ private:
         }
     }
 
+    // A file of the new side with two #include lines for this one, or nothing.
+    std::string includesTwice(const std::string& path) const {
+        const auto all = repository_.directives ? repository_.directives() : std::nullopt;
+        if (!all) return {};
+        const std::string last = path.substr(path.rfind('/') + 1);
+        for (const FileLines& f : *all) {
+            const auto means = [&](const std::string& name) {
+                if (name.size() < last.size() || name.compare(name.size() - last.size(), last.size(), last) != 0) return false;
+                const std::vector<std::string> found = filesNamed(f.path, name);
+                return found.size() == 1 && found[0] == path;
+            };
+            if (std::count_if(f.includes.begin(), f.includes.end(), means) > 1) return f.path;
+        }
+        return {};
+    }
+
     void guards() {
         for (const SourceFile& f : after_) {
             const SourceFile* was = find(before_, f.path);
@@ -3584,6 +3653,10 @@ private:
                 const bool forwards = !f.pieces.empty() && std::all_of(f.pieces.begin(), f.pieces.end(), [&](const Piece& p) { return (p.kind == Kind::Include && readOnce(p)) || (p.kind == Kind::Directive && onlyForwards(p)); });
                 if (forwards) out_.notes.push_back({f.path + " only includes other files now and has no include guard. They have one", {f.path, 1}, {f.path, 1}, {}});
                 else out_.differences.push_back({"the include guard is gone", {f.path, 1}, {f.path, 1}, {}});
+            }
+            if (was && f.guarded && !was->guarded && was->error.empty() && f.error.empty() && !f.pieces.empty()) {
+                const std::string twice = includesTwice(f.path);
+                (twice.empty() ? out_.notes : out_.differences).push_back({f.path + " has an include guard now" + (twice.empty() ? ", so a file that reads it twice gets its code once" : ", and " + twice + " includes it more than once"), {f.path, 1}, {f.path, 1}, {}});
             }
             if (!was && !f.guarded && f.error.empty() && isHeader(f.path)) out_.notes.push_back({"new header without an include guard", {}, {f.path, 1}, {}});
         }
