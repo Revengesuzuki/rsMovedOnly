@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 1.0.0. 0.22.4 and 1.0.0 are not released yet. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
+Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 2.0.0. 0.22.4, 1.0.0 and 2.0.0 are not released yet, and they come out in this order. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
 
 ## Where things are
 
@@ -22,14 +22,17 @@ What counts as a move is in [decisions.md](decisions.md). Each rule has a commen
 | `tests/spoil.cpp` | Clean moves that are spoiled in one spot |
 | `tests/command_line.cmake` | The program itself, on real repositories. `tests/fake_git.cpp` is a git that must not run |
 | `src/split.cpp`, `src/split_command.cpp` | `rsmovedonly split`: the state between the two patches, and the command. `tests/split.cpp` and `tests/split.cmake` test it |
+| `src/snapshot.cpp` | `--staged`, `--worktree` and `--folders`: makes commits of them in a temporary repository. `tests/now.sh` tests it |
+| `src/workshop.h` | The temporary repository |
 | `src/stop.cpp` | Ends git and removes what `split` made when somebody stops the program. `tests/stop.sh` stops it 40 times |
 | `action.yml` | The GitHub Action. `test.yml` and `systems.yml` run it on a small repository with one clean and one spoiled move. `tests/action.sh` makes that repository, and puts programs next to it that must not run |
 
 ## Next, in this order
 
 1. Release 0.22.4. The tests on Windows and macOS and the action in [rsMovedOnly-example](https://github.com/Revengesuzuki/rsMovedOnly-example) have not run with it.
-2. 1.0.0, see [plan.md](plan.md). The part of its check that needs no GitHub is done, see [below](#the-check-of-100-on-31-december-2026). Left are the tests on Windows and macOS and the action on GitHub. A version with a new first number needs a full check without a find: the tests on all systems, the package in an empty place, the action in the example, strange input, spoiled commits and tables of small changes, the README and [decisions.md](decisions.md) line by line, and the test that the tool leaves a repository alone.
-3. A round of pull requests with small projects, when there is time. Most of them have fewer than 300 merges, so the limit has to go down.
+2. 1.0.0, then 2.0.0, see [plan.md](plan.md). The part of their checks that needs no GitHub is done, see below. Left are the tests on Windows and macOS and the action on GitHub. A version with a new first number needs a full check without a find: the tests on all systems, the package in an empty place, the action in the example, strange input, spoiled commits and tables of small changes, the README and [decisions.md](decisions.md) line by line, and the test that the tool leaves a repository alone.
+3. 3.0.0, see [plan.md](plan.md).
+4. A round of pull requests with small projects, when there is time. Most of them have fewer than 300 merges, so the limit has to go down.
 
 ## How to release
 
@@ -77,6 +80,26 @@ On 31 December 2026, on Linux for ARM with git 2.43:
 - After the merge with 0.22.4, 260 of the commits above ran again. All answers and the size of all patches were the same.
 
 That try had no Windows, no macOS, no x86-64 and no git before 2.43. The check below has some of them.
+
+## The check of 2.0.0, on 31 December 2026
+
+On Linux on x86-64 with git 2.43, unless it says something else:
+
+- 246 commits of 15 projects, each one also as staged files, as files in the folder and as two folders. All reports were the same as for the commit, and so were the patches of `split --staged`. In the first 59, files that git did not know yet gave two other reports, because a `config.h.in` and a `CMakeLists.txt` were missing. Such files count now, and the other 187 commits had one difference: a `.gen.h` file that the project ignores.
+- `.git`, the files and the folder for temporary files were the same after each of these questions.
+- 83 settings of git, one at a time, on one commit. No answer changed. One did before the repair of `safe.bareRepository`.
+- Two mistakes came up in the first version and are repaired: a shallow clone got no answer, and with `core.autocrlf` a string over two lines counted as changed in `--worktree`.
+- As an ordinary user, in a project that can be written and in one that can only be read, with 25 settings and six hooks that name programs, a filter in `.gitattributes`, links that lead out and links to themselves: only git ran, no connection was opened, nothing changed.
+- 120 runs, 30 for each question, got one of four signals at a random moment. Nothing stayed, and nothing went on running.
+- Strange files in folders, in a working tree and staged, also with the address and undefined behavior sanitizers: names with quotes, line breaks and bytes that are no UTF-8, `.git` in other capitals, pipes and sockets, 300 folders in each other, 20,000 files, 300 MB of random bytes, NUL and UTF-16, a limit for the size of files, no folder for temporary files, files that cannot be read. Each one ended with an answer or a message.
+- 4,214 pairs of folders with real files, spoiled at random, with the sanitizers. No crash, and the slowest took 0.2 seconds.
+- `tests/now.sh` with git 2.17, 2.25, 2.34, 2.43 and 2.51.
+- The hook and the commands of the README, with the static program.
+- The program for Windows in Wine: `tests/command_line.cmake` and `tests/split.cmake` as below, and by hand each new question once, names with Turkish letters, and Ctrl-C at 20 moments of `split --staged`.
+
+A file of 300 MB needs about 600 MB of memory with `--folders`, and 11 seconds.
+
+Not tried: a real Windows, Visual C++, Git for Windows, macOS, ARM, the action on GitHub, and folders bigger than the memory. `tests/now.sh` does not run on Windows.
 
 ## The check of 1.0.0, on 31 December 2026
 

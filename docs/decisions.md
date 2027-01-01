@@ -317,3 +317,29 @@ A hook of git sets `GIT_DIR` and `GIT_INDEX_FILE`, and these would lead every gi
 The temporary repositories are not bare, although no file is ever checked out in them. Some people set `safe.bareRepository=explicit`, and then git does not work in a bare one.
 
 Files that are not C or C++ are in the second patch, because nobody can say whether they only follow the move.
+
+## Before the commit
+
+`--staged` and `--worktree` make a commit of the new side and compare it like any other. That commit is in a temporary repository, like the one of [split](#split), and the report says "what is staged" or "the files as they are" instead of its name. So all rules of this page count, and the answer is the one that the real commit would get.
+
+- `--staged` reads the index. `git commit -a` and `git commit FILE` give a hook an index of their own in `GIT_INDEX_FILE`, and the tool reads that one then.
+- `--worktree` reads the files. Changes in files that git knows count, whatever kind of file it is. Of the files that git does not know, only C and C++ files, build files and templates like `config.h.in` count. The others are most often notes and build output. Ignored files never count.
+- git may turn the ends of lines around when it takes a file. `--worktree` does the same: it takes the carriage returns away where `git ls-files --eol` and the settings say that git would. Other filters are programs that the settings name, and the tool runs none of them. A C++ file that goes through such a filter counts as it is on the disk.
+- A link counts as a link. The tool does not read what it points to. A folder that is a repository of its own is not looked into.
+- With files that have conflicts there is no answer, because the index has no single version of them.
+- Everything is compared with the point where `HEAD` left `BASE`, or with `BASE` itself after `--direct`. Without `BASE` it is `HEAD`. During a merge this is the branch that you are on, so all of the other branch counts as changed.
+- In a partial clone git would have to fetch files, so the tool stops.
+
+`git` can write to a repository when somebody only asks: it brings the times of files in the index up to date. The tool switches that off with `--no-optional-locks`.
+
+## Two folders
+
+`--folders OLD NEW` puts both folders into a temporary repository and compares the two commits.
+
+- All files count, because a file that did not change can have the `#include` or the macro that a rule asks for. Files and folders with the name `.git` are left out, in any mix of capitals.
+- `.gitignore` does not count here.
+- Links are kept as links and not followed. OLD and NEW themselves may be links. Pipes, sockets and devices are left out, and nothing is said about them.
+- The rights of files do not count, because archives often lose them.
+- When a file or a folder cannot be read, there is no answer.
+- One folder may not be inside of the other one, and the folder for temporary files not in one of them.
+- `split` does not take folders.
