@@ -343,3 +343,53 @@ Files that are not C or C++ are in the second patch, because nobody can say whet
 - When a file or a folder cannot be read, there is no answer.
 - One folder may not be inside of the other one, and the folder for temporary files not in one of them.
 - `split` does not take folders.
+
+## The machine code
+
+`rsmovedonly objects OLD NEW` reads the object files of two builds. `src/object.cpp` reads the three file formats, `src/machine.cpp` finds where an instruction ends and where its numbers are, and `src/objects.cpp` compares.
+
+Each function and variable that has a name becomes a form without addresses. Two are the same when their forms are.
+
+- An address in the code is replaced by what it stands for: a name and the distance from it, or the content when the compiler made the name up. So `"a"` is `"a"`, whatever number it has in the file. This goes on inside of tables that have addresses themselves, like the one of a `switch`.
+- A jump inside of a function becomes the number of the instruction that it goes to. Short and long jumps are the same, and instructions that only fill space do not count. The assembler often fills in a call to a function of the same section itself. This is the same as one that is left to the linker. So is the address of a function that comes out of the table of the linker, or out of a `.refptr.` constant of GCC for Windows, because the function is in another file now.
+- Which exceptions a function catches, and for which of its calls, counts too.
+- A variable is its content, its size and whether it can be written. Object files for Windows and macOS do not have the size of a variable. There it goes up to the next one, and zeros at its end do not count.
+- When a function or variable stands in a section whose name comes from the code, that name counts.
+
+How the two sides get together:
+
+- Names are compared without what a compiler adds: `count.1234` is `count`, `f.part.0` is `f.part`. A function or variable that was `static` and is not any more, or the other way round, keeps its name.
+- When several object files have a function of the same name, each different version of the old side has to be there on the new side. How many copies there are does not count.
+- A `static` function or a constant that somebody uses has to be the same one, not only one with the same name. When `f` goes to a file that has another `helper`, the report says so at `f`.
+- A `static` variable that can be written is more than its content, because functions share it. When they did and now each file has its own, the report has the variable. The same goes for a variable that all files shared, and for the `static` variable of an inline function: the linker takes one of those for the whole program, and of a `static` function each file has its own.
+- `thread_local` counts, also when nothing in the build uses the variable.
+- When a function is the same but uses one that is not, only the second one is listed, and the first one is counted.
+- Inline functions that only one side has are listed, but they do not change the answer. A compiler writes a copy of them only where it needs one.
+- Functions that run before or after `main` have to be the same ones.
+
+Three things are listed apart and do not make the answer `DIFFERENT`:
+
+- A text that is the path of a source file, like `"src/a.c"`, and is another such path now.
+- A number that goes into a register, when it is the line of the source. The tool believes this when the call behind it is the one of `assert`, when the same call gets the name of a source file, or when the debug information of both sides says that lines of the function before and after it went just as far. Other changed numbers are differences. A macro of your own that hands over `__LINE__` without `__FILE__` is one then, unless you build with `-g`.
+- An address that can be the end of one variable or the start of the next one. A loop over an array uses its end, and the file does not say which of the two is meant. It is only accepted when the function uses the first variable too. A place up to 64 bytes in front of a variable is the same kind of question, a loop that counts from 1 uses it.
+
+What it does not see:
+
+- Code that is not in the build, because it stands under an `#if` for another system or because its file was not compiled.
+- Data that nothing refers to and that has no name, for example entries that a macro puts into a section of its own. Code without any name, from `asm` outside of functions.
+- The alignment of variables, and whether a name can be seen by other files.
+- The order in which functions of one file run before `main`.
+- Two programs in one build that both have a `main` are looked at together. When their code trades places, the answer is the same.
+- What the linker does, like the order of initialization.
+- A function on ARM that has a `switch` with a compressed table can differ when it stands at another place in its section, because loops get other space in front of them. GCC for ARM also puts variables of a file together and counts from the first one. `-fno-section-anchors` switches that off.
+- GCC for Windows leaves out the names of `static` functions that start with a capital `L`. Their code counts as a part of the function before them.
+
+What differs without a mistake, also with `-O0`:
+
+- A compiler knows that a function throws nothing when it has seen its body before the call. When the body is in another file, or further down, the caller gets another table of exceptions or some instructions more.
+- GCC for x86-64 can take some bytes more on the stack around a call of a function that is not in the same file or not `static`.
+- On ARM the way to a variable or a table of virtual functions in another file has one instruction more.
+- Functions with a number in their name, from `__COUNTER__` or from a script that writes code. When one comes or goes, the ones behind it have other numbers, and the tool compares the wrong ones.
+- A build that puts the commit, the date or the folder of the source into a text. `--coverage` puts a new number into each object file.
+
+A broken object file cannot be read, and then the answer is `CANNOT TELL`, unless a function that both sides have differs anyway. Every size and offset from a file is checked before it is used, and a file that would take too long is given up. The same goes for files from link time optimization, for libraries and programs, and for processors that the tool does not know.
