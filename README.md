@@ -83,6 +83,40 @@ A no often has a small reason. The report says so when it knows one:
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
 
+## Take a mixed change apart
+
+```console
+$ rsmovedonly split -o ../patches main
+SPLIT  436358221f26 -> 29bef7f23ec1
+1-move.patch  only moves code: 1 of 5 pieces went to another file. The answer for it is YES.
+2-rest.patch  has the rest.
+Applied one after the other they give the same files as 29bef7f23ec1. The state between them was not built.
+```
+
+Here `cleanup` from above went to a new `b.cpp`, and somebody also changed a limit. The two edits are all that is left in `2-rest.patch`:
+
+```diff
+-int limit() { return 10; }
++int limit() { return 20; }
+...
+-    snprintf(cmd, sizeof cmd, "rm -rf %s/cache/tmp", root);
++    snprintf(cmd, sizeof cmd, "rm -rf %s /cache/tmp", root);
+```
+
+When somebody moved code and changed it on the way, nobody can review the move alone. `split` writes the same change as two patches. In the first one the code goes to its new place and is still written like before. The second one has the edits, the new code and everything that is not C or C++. A reviewer can skip the first and read the second.
+
+```sh
+git switch -c apart $(git merge-base main HEAD)
+git apply --index ../patches/1-move.patch && git commit -m "Move the code"
+git apply --index ../patches/2-rest.patch && git commit -m "Change it"
+```
+
+Before it writes anything, the tool compares the state between the patches with the old side, by the same rules as always. If the answer is not yes, it gives up moves until it is, and when none is left it writes no patch and ends with 1. It also applies both patches in a temporary repository and looks whether every changed file comes out the same, byte for byte.
+
+Your repository is only read. The folder after `-o` has to be outside of it, and files that are there are not overwritten.
+
+The first patch may not build. A moved function can need a constant that only the second patch brings, and a new file is missing in your `CMakeLists.txt` until then. `--with-move CMakeLists.txt` puts that file into the first patch, but nobody checks what else changed in it. Code that only changed its place inside of one file stays in the second patch. Partial clones do not work here.
+
 ## Use it on GitHub
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
@@ -104,7 +138,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v0.22.4
+      - uses: Revengesuzuki/rsMovedOnly@v1.0.0
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
@@ -130,6 +164,8 @@ The tests take a clean move and spoil it in one spot at a time: a letter, a digi
 The tool also ran on commits of public projects whose message says that code only moved, or that behavior did not change. There were seventeen rounds with different commits, 40,324 of them with C or C++ in them, and 7,183 got a yes. Most commits of the last eleven rounds split or move a file and do not claim that nothing else changed. 5,815 of these 35,022 got a yes.
 
 It ran on whole pull requests too, 1,941 in four rounds, with 2 to 30 commits each, whose title or commits speak of a move or a split. 222 got a yes.
+
+`split` ran on 981 commits of 46 public projects that add a C or C++ file and take code from another one. 697 of them came out as two patches. A script applied each pair with git, got the files of the commit back every time, and asked the tool again about the state in the middle: 697 times yes. We also gave the changed files of 60 of these commits to a compiler, where they compile on their own before or after the commit. In 19 the state in the middle had a file that did not compile, although it did before and after.
 
 ### Wrong yes answers
 

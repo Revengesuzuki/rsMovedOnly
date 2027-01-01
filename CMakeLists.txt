@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(rsMovedOnly VERSION 0.22.4 LANGUAGES CXX)
+project(rsMovedOnly VERSION 1.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,7 +19,10 @@ add_library(rsmo STATIC
   src/pieces.cpp
   src/process.cpp
   src/reach.cpp
+  src/split.cpp
+  src/split_command.cpp
   src/stdheaders.cpp
+  src/stop.cpp
   src/surroundings.cpp)
 target_include_directories(rsmo PUBLIC src)
 target_link_libraries(rsmo PUBLIC Threads::Threads)
@@ -36,13 +39,18 @@ install(TARGETS rsmovedonly)
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(rsmo_tests tests/main.cpp tests/build.cpp tests/cases.cpp tests/reading.cpp tests/spoil.cpp)
+  add_executable(rsmo_tests tests/main.cpp tests/build.cpp tests/cases.cpp tests/reading.cpp tests/split.cpp tests/spoil.cpp)
   target_link_libraries(rsmo_tests PRIVATE rsmo)
   add_test(NAME rsmo_tests COMMAND rsmo_tests)
   add_executable(fake_git tests/fake_git.cpp)
   add_test(NAME command_line COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:rsmovedonly> -DFAKE_GIT=$<TARGET_FILE:fake_git>
     -DWORK=${CMAKE_CURRENT_BINARY_DIR}/command_line -DVERSION=${PROJECT_VERSION}
     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/command_line.cmake)
+  add_test(NAME split COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:rsmovedonly> -DWORK=${CMAKE_CURRENT_BINARY_DIR}/split_test
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/split.cmake)
+  if(UNIX)
+    add_test(NAME split_stopped COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/stop.sh $<TARGET_FILE:rsmovedonly> ${CMAKE_CURRENT_BINARY_DIR}/stop_test)
+  endif()
   # The same with settings of git that change what it prints
   add_test(NAME command_line_settings COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:rsmovedonly> -DFAKE_GIT=$<TARGET_FILE:fake_git>
     -DWORK=${CMAKE_CURRENT_BINARY_DIR}/command_line_settings -DVERSION=${PROJECT_VERSION} -DSETTINGS=ON
