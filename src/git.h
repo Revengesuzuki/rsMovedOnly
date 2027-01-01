@@ -28,10 +28,18 @@ struct ChangedFile {
 
 struct Change {
     std::string base, head;            // full commit ids
+    std::string baseName, headName;    // for people, when these are commits that only this program has
     std::vector<ChangedFile> sources;  // C and C++ files
     std::vector<std::string> others;   // changed files this tool does not read
     int commonAncestors = 1;           // more than one when the two sides were merged into each other
 };
+
+// Throws with a reason when git is not there, or when this is no repository.
+void needGit();
+void needRepository(const std::string& repo);
+
+// BASE -> HEAD for the report.
+std::string rangeOf(const Change& change, const std::function<std::string(const std::string& text)>& plain);
 
 bool isSourcePath(const std::string& path);
 

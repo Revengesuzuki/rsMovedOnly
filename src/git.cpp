@@ -81,6 +81,19 @@ ProcessResult grep(const std::string& repo, std::vector<std::string> args) {
 
 }  // namespace
 
+void needGit() {
+    if (runProcess({"git", "--version"}, {}, true).status != 0) notStarted();
+}
+
+void needRepository(const std::string& repo) {
+    git(repo, {"rev-parse", "--git-dir"});  // git says itself what is wrong
+}
+
+std::string rangeOf(const Change& change, const std::function<std::string(const std::string& text)>& plain) {
+    const auto name = [&](const std::string& id, const std::string& forPeople) { return forPeople.empty() ? id.substr(0, 12) : plain(forPeople); };
+    return name(change.base, change.baseName) + " -> " + name(change.head, change.headName);
+}
+
 // The ends of names of C, C++ and Objective-C files.
 const std::unordered_set<std::string>& sourceEnds() {
     static const std::unordered_set<std::string> all = {"c",  "cc",  "cpp", "cxx", "c++", "h",   "hh",  "hpp",  "hxx", "h++",

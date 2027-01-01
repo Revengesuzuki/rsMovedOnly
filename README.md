@@ -47,6 +47,10 @@ The tests pass on Linux with GCC 13 and Clang 18, on Windows with Visual C++, an
 rsmovedonly BASE [HEAD]     # HEAD is compared with the point where it left BASE
 rsmovedonly HEAD~1          # the last commit
 rsmovedonly -C ../repo --all main feature
+
+rsmovedonly --staged        # what the next commit would have
+rsmovedonly --worktree      # the files as they are, also new ones
+rsmovedonly --folders foo-1.0 foo-1.1
 ```
 
 | Exit code | Answer |
@@ -56,6 +60,21 @@ rsmovedonly -C ../repo --all main feature
 | 2 | cannot tell: a file could not be read and the others do not decide it, no C or C++ file changed, or git failed |
 
 Under a yes there can be two more lists. "Accepted as part of the move" shows what had to change with the place: a `static` that went away, a new declaration, an include. "Look at these yourself" shows equal code whose surroundings differ, for example a macro that the new file defines in its own way. [docs/decisions.md](docs/decisions.md) has the full rules.
+
+## Ask before you commit
+
+`--staged` and `--worktree` answer while the change is still on your disk, so you can repair it before anybody sees it. Both compare with `HEAD`, or with another commit when you name one. `--worktree` also looks at new C and C++ files that git does not know yet. It leaves ignored files out.
+
+A hook can ask for you. This `.git/hooks/commit-msg` stops a commit when its message says "move only" and the code says something else:
+
+```sh
+#!/bin/sh
+if grep -qi "move only" "$1"; then rsmovedonly --staged; fi
+```
+
+`--folders` needs no repository. Unpack two releases next to each other and compare them. Everything in the two folders counts, apart from `.git`, so take fresh ones without build output.
+
+None of these changes your files, your index or your repository. The tool puts a copy of the new side into a temporary repository and removes it at the end. `--folders` copies both folders there, so it needs that much space for temporary files.
 
 ## Read a no
 
@@ -113,9 +132,18 @@ git apply --index ../patches/2-rest.patch && git commit -m "Change it"
 
 Before it writes anything, the tool compares the state between the patches with the old side, by the same rules as always. If the answer is not yes, it gives up moves until it is, and when none is left it writes no patch and ends with 1. It also applies both patches in a temporary repository and looks whether every changed file comes out the same, byte for byte.
 
+When the change is not committed yet, `split --staged` takes apart what is staged. This makes two commits of it and does not touch your files:
+
+```sh
+rsmovedonly split --staged -o ../patches
+git reset
+git apply --cached ../patches/1-move.patch && git commit -m "Move the code"
+git apply --cached ../patches/2-rest.patch && git commit -m "Change it"
+```
+
 Your repository is only read. The folder after `-o` has to be outside of it, and files that are there are not overwritten.
 
-The first patch may not build. A moved function can need a constant that only the second patch brings, and a new file is missing in your `CMakeLists.txt` until then. `--with-move CMakeLists.txt` puts that file into the first patch, but nobody checks what else changed in it. Code that only changed its place inside of one file stays in the second patch. Partial clones do not work here.
+The first patch may not build. A moved function can need a constant that only the second patch brings, and a new file is missing in your `CMakeLists.txt` until then. `--with-move CMakeLists.txt` puts that file into the first patch, but nobody checks what else changed in it. Code that only changed its place inside of one file stays in the second patch. Partial clones do not work here, and neither do they with `--staged` and `--worktree`.
 
 ## Use it on GitHub
 
@@ -138,7 +166,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v1.0.0
+      - uses: Revengesuzuki/rsMovedOnly@v2.0.0
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
