@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 0.22.3. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
+Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 0.22.4. It is not released yet. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
 
 ## Where things are
 
@@ -21,11 +21,11 @@ What counts as a move is in [decisions.md](decisions.md). Each rule has a commen
 | `tests/reading.cpp`, `tests/build.cpp` | The parser and the build files |
 | `tests/spoil.cpp` | Clean moves that are spoiled in one spot |
 | `tests/command_line.cmake` | The program itself, on real repositories. `tests/fake_git.cpp` is a git that must not run |
-| `action.yml` | The GitHub Action. `test.yml` runs it on a small repository with one clean and one spoiled move |
+| `action.yml` | The GitHub Action. `test.yml` and `systems.yml` run it on a small repository with one clean and one spoiled move. `tests/action.sh` makes that repository, and puts programs next to it that must not run |
 
 ## Next, in this order
 
-1. Two full checks in a row without a find, before 3.0.0. A check has: the tests on all systems, the package in an empty place, the action in [rsMovedOnly-example](https://github.com/Revengesuzuki/rsMovedOnly-example), strange input, spoiled commits and tables of small changes, and the README and [decisions.md](decisions.md) line by line. The checks of 0.22.1 and 0.22.2 are below. Both found something, so the count starts again with 0.22.3.
+1. Release 0.22.4. The tests on Windows and macOS and the action in [rsMovedOnly-example](https://github.com/Revengesuzuki/rsMovedOnly-example) have not run with it.
 2. A round of pull requests with small projects, when there is time. Most of them have fewer than 300 merges, so the limit has to go down.
 
 ## How to release
@@ -34,7 +34,7 @@ Run `systems` for the commit and wait until it is green. Build with `cmake -S . 
 
 ## Dates
 
-New features until 1 January 2027, only checks and fixes from 2 January, 3.0.0 on 5 January at the latest, end on 7 January.
+The work ends on 7 January 2027. No version comes out early for it.
 
 ## How the field test works
 
@@ -109,6 +109,37 @@ How often the followed pragmas come up, in the newest commits of 426 to 607 proj
 - `data_seg` 9, `const_seg` 6, `clang fp` 3, `runtime_checks` 3, `code_seg`, `bss_seg` and `clang section` 2 each of 339.
 
 No commit of any round shows most of these. The rules have tests, and they cost no yes answer that was right.
+
+## The check of 0.22.4, on 31 December 2026
+
+It began four times, because it found something each time, and all of this is repaired in 0.22.4: git settings of a partial clone that name programs, the cleanup of git after a fetch, options as inputs of the action, strings with a dollar sign, and an include guard that comes to a list. After the last repair the part that needs no GitHub ran from the start and found nothing:
+
+- 2,337 commits that this version had not seen. No answer changed from 0.22.3. Two reports have a line about a new include guard more. The second script left lines in some of the 64 yes answers, and nothing in them is a wrong yes.
+- 1,000 random programs of three to four files were moved, 85 of 100 were spoiled on the way, and all were built and run before and after. 393 got a yes. 329 of these print the same, and 64 do not compile any more, most of them because a function became `static` or an `#include` went. None prints something else.
+- 97 kinds of lines got one copy more or less in six places, 1,164 cases. A yes comes only for lines that [decisions.md](decisions.md) names.
+- 644 spots of yes answers were spoiled, 24,138 changes ran with the sanitizers, 206 small repositories stand for the sentences of decisions.md, and the tables of small changes and the strange input ran again.
+- 150 commits were asked in eight more ways: twice, from another folder, with other languages and variables, and from a clone. The reports were the same.
+
+The test that the tool leaves a repository alone:
+
+- All files of a repository, of its `.git`, of the home folder and of the folder for temporary files have the same names, contents, rights and times after each kind of call, also when the program is stopped in the middle. A repository that can only be read works. A partial clone gets the files that git fetches.
+- The tool starts only git, and opens no connection in a full clone. Links that lead out of the repository are not followed.
+- Hooks, filters, pagers, and other programs that the repository names did not run, and neither did programs in it with the names of tools. This ran with a git that also keeps such programs away by itself, so it says less than it seems for a full clone. `tests/command_line.cmake` asks the same, and on the runners of GitHub it will do so with a plain git. The partial clones do not have this doubt, because there the programs did run before the repair.
+- Names of files and inputs of the action with quotes, `$(...)`, line breaks and `::error::` ran nothing and gave no command to the runner.
+
+## The check of 0.22.3, on 31 December 2026
+
+It was not finished, because it found something at the start. All of this is repaired in 0.22.4:
+
+- The action built the tool from inside of the repository that it checks, see the [changes](../CHANGELOG.md). `tests/action.sh` puts programs into that place that must not run. On Linux the old action failed with them.
+- A wrong yes with `.gitattributes`. It came up when small repositories got files that git calls binary. No field round could show it as a changed answer, and the commits below have none.
+- A `using` line that came or went next to code that stayed in its file was listed as accepted. A spoiled commit led to it.
+
+What else it had:
+
+- 3,000 commits of 900 projects. 89 are a yes, 2,901 a no, and 10 cannot be told. Some of these commits may have been in an earlier round, so they are no round of their own. No answer changed. The second script left lines in 30 of the 89 yes answers. We looked at four of these again in the commit, and read the lines of the others. Nothing in them is a wrong yes.
+- 748 spots of these yes answers were spoiled in 36 ways, and apart from the `using` line those that stayed a yes have the reasons of round 22.
+- 39,311 changes with the sanitizers, from 774 files of 80 projects: no crash. The strange input by hand and the tables of small changes gave the same as before.
 
 ## The check of 0.22.2, on 31 December 2026
 
@@ -222,6 +253,7 @@ All of these came up in a commit or two that took far too long:
 - The state of a pragma that a header leaves open under an `#if` had one more condition for each way that leads to the header. With headers that include each other in many ways the text doubled again and again, up to 6 GB for a change of 21 lines. It is cut at 4,000 characters since 0.21.0.
 - Two commits with 12 million lines of generated tables need more than 8 GB, because all text of a change is in memory. Of 5,161 other commits the biggest needs 1.1 GB, and all but 98 stay under 200 MB.
 - A header with an open `#pragma pack(push, 8)` that many headers hand on, see the check of 0.22.2.
+- For each function that got or lost an `extern "C"` the tool read all files of the repository, see 0.22.4 in the [changes](../CHANGELOG.md).
 - Each `//` comment was searched for a carriage return up to the end of the file. A repository with a header of 7.6 MB took 26 seconds for one commit, 4 since 0.20.0.
 
 ## Rules for this repository

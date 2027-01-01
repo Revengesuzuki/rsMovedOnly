@@ -24,16 +24,22 @@ namespace {
     throw GitError("git was not found. This tool looks only in folders that PATH names with their full path, and not in the current one");
 }
 
-std::string git(const std::string& repo, std::vector<std::string> args, const std::string& input = {}) {
-    args.insert(args.begin(), {"git", "-C", repo});
-    ProcessResult r = runProcess(args, input);
+// All questions start here. The repository may be somebody else's, so git runs none of its hooks. A fetch must not clean it up either.
+ProcessResult ask(const std::string& repo, std::vector<std::string> args, const std::string& input = {}, bool quiet = false) {
+    const std::vector<std::string> start = {"git", "-C", repo, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"};
+    args.insert(args.begin(), start.begin(), start.end());
+    return runProcess(args, input, quiet);
+}
+
+std::string git(const std::string& repo, const std::vector<std::string>& args, const std::string& input = {}) {
+    ProcessResult r = ask(repo, args, input);
     if (r.status == -1) notStarted();
-    if (r.status != 0) throw GitError("git " + args[3] + " failed");
+    if (r.status != 0) throw GitError("git " + args[0] + " failed");
     return std::move(r.out);
 }
 
 std::string commitId(const std::string& repo, const std::string& name) {
-    const ProcessResult r = runProcess({"git", "-C", repo, "rev-parse", "--verify", "--quiet", "--end-of-options", name + "^{commit}"}, {}, true);
+    const ProcessResult r = ask(repo, {"rev-parse", "--verify", "--quiet", "--end-of-options", name + "^{commit}"}, {}, true);
     if (r.status == -1) notStarted();
     std::string id = r.out.substr(0, r.out.find_first_of("\r\n"));
     if (r.status != 0 || id.empty()) throw GitError("'" + name + "' is not a commit in " + repo);
@@ -65,9 +71,9 @@ std::map<std::string, std::string> readBlobs(const std::string& repo, const std:
 
 // Colors and columns can be switched on for all of git, and then they stand between the words that are read here.
 ProcessResult grep(const std::string& repo, std::vector<std::string> args) {
-    const std::vector<std::string> start = {"git", "-C", repo, "-c", "color.grep=false", "-c", "grep.column=false", "grep"};
+    const std::vector<std::string> start = {"-c", "color.grep=false", "-c", "grep.column=false", "grep"};
     args.insert(args.begin(), start.begin(), start.end());
-    ProcessResult r = runProcess(args);
+    ProcessResult r = ask(repo, args);
     if (r.status == -1) notStarted();
     if (r.status > 1) throw GitError("git grep failed");  // 1: no line has the words
     return r;
@@ -123,12 +129,29 @@ bool isAssembler(const std::string& text) {
     return found;
 }
 
+namespace {
+
+// In a partial clone git fetches what is missing, and runs programs for that. The ones that somebody set up for all repositories are fine.
+// The settings of the clone itself may come from somebody else, like the rest of it.
+void refusePrograms(const std::string& repo) {
+    const char* const programs = "^(core\\.(sshcommand|gitproxy|askpass)|credential\\.(.*\\.)?helper|remote\\..*\\.(uploadpack|vcs)|protocol\\.(.*\\.)?allow)$";
+    for (const char* where : {"--local", "--worktree"}) {
+        const std::string found = ask(repo, {"config", where, "--includes", "--name-only", "--get-regexp", programs}, {}, true).out;
+        if (!found.empty())
+            throw GitError("this is a partial clone, and its own setting " + found.substr(0, found.find_first_of("\r\n")) + " names a program that git would run to fetch the missing files. Try a full clone");
+    }
+}
+
+}  // namespace
+
 Change readChange(const std::string& repo, const std::string& base, const std::string& head, bool direct) {
+    // Old versions of git have only the second setting.
+    if (isPartial(repo) || !ask(repo, {"config", "--get", "extensions.partialclone"}, {}, true).out.empty()) refusePrograms(repo);
     Change change;
     change.base = commitId(repo, base);
     change.head = commitId(repo, head);
     if (!direct) {
-        const ProcessResult r = runProcess({"git", "-C", repo, "merge-base", "--all", change.base, change.head}, {}, true);
+        const ProcessResult r = ask(repo, {"merge-base", "--all", change.base, change.head}, {}, true);
         const std::string ancestor = r.out.substr(0, r.out.find_first_of("\r\n"));
         if (r.status != 0 || ancestor.empty()) throw GitError("the two commits have no common ancestor here (shallow clone? fetch more history, or use --direct)");
         change.base = ancestor;
@@ -183,7 +206,7 @@ Change readChange(const std::string& repo, const std::string& base, const std::s
 }
 
 std::string readFile(const std::string& repo, const std::string& commit, const std::string& path) {
-    ProcessResult r = runProcess({"git", "-C", repo, "cat-file", "blob", commit + ":" + path}, {}, true);
+    ProcessResult r = ask(repo, {"cat-file", "blob", commit + ":" + path}, {}, true);
     return r.status == 0 ? std::move(r.out) : std::string();
 }
 
@@ -234,7 +257,7 @@ const std::string& promisor(const std::string& repo) {
     static std::map<std::string, std::string> known;
     const auto [it, fresh] = known.try_emplace(repo);
     if (!fresh) return it->second;
-    const std::string setting = runProcess({"git", "-C", repo, "config", "--get-regexp", "^remote\\..*\\.promisor$"}, {}, true).out;  // remote.NAME.promisor true
+    const std::string setting = ask(repo, {"config", "--get-regexp", "^remote\\..*\\.promisor$"}, {}, true).out;  // remote.NAME.promisor true
     const size_t end = setting.find(".promisor");
     return it->second = end != std::string::npos && end > 7 ? setting.substr(7, end - 7) : std::string();
 }
@@ -290,15 +313,26 @@ bool isPartial(const std::string& repo) { return !promisor(repo).empty(); }
 
 std::optional<std::vector<TextFile>> filesWithWords(const std::string& repo, const std::string& commit, const std::vector<std::string>& words) {
     if (!promisor(repo).empty()) return std::nullopt;
-    std::vector<std::string> ask = {"-I", "-w", "-F", "-l", "-z", "--full-name"};
-    for (const std::string& word : words) ask.insert(ask.end(), {"-e", word});
-    ask.insert(ask.end(), {commit, "--", ":/"});
-    return readFiles(repo, commit, pathsOf(commit, grep(repo, ask)));
+    const auto pathsWith = [&](const std::string& binary) {
+        std::vector<std::string> ask = {binary, "-w", "-F", "-l", "-z", "--full-name"};
+        for (const std::string& word : words) ask.insert(ask.end(), {"-e", word});
+        ask.insert(ask.end(), {commit, "--"});
+        if (binary == "-a") ask = onlySources(std::move(ask));
+        else ask.push_back(":/");
+        return pathsOf(commit, grep(repo, ask));
+    };
+    // All source files, also those that .gitattributes calls binary to keep them out of diffs, and everything else that is text.
+    std::vector<std::string> paths = pathsWith("-a");
+    std::unordered_set<std::string> known(paths.begin(), paths.end());
+    for (std::string& path : pathsWith("-I"))
+        if (known.insert(path).second) paths.push_back(std::move(path));
+    std::sort(paths.begin(), paths.end());
+    return readFiles(repo, commit, paths);
 }
 
 std::vector<TextFile> headersWithPragmas(const std::string& repo, const std::string& commit) {
     if (!promisor(repo).empty()) return {};
-    return readFiles(repo, commit, pathsOf(commit, grep(repo, {"-I", "-F", "-l", "-z", "--full-name", "-e", "_Pragma", "-e", "__pragma", commit, "--", ":/*.h", ":/*.hh", ":/*.hpp", ":/*.hxx", ":/*.inc", ":/*.inl"})));
+    return readFiles(repo, commit, pathsOf(commit, grep(repo, {"-a", "-F", "-l", "-z", "--full-name", "-e", "_Pragma", "-e", "__pragma", commit, "--", ":/*.h", ":/*.hh", ":/*.hpp", ":/*.hxx", ":/*.inc", ":/*.inl"})));
 }
 
 std::vector<std::string> withStatePragmas(const std::string& repo, const std::string& commit, const std::unordered_set<std::string>& names) {
@@ -313,7 +347,7 @@ std::vector<std::string> withStatePragmas(const std::string& repo, const std::st
     return pathsOf(commit, grep(repo, ask));
 }
 
-// -a below: .gitattributes can call a header binary to keep it out of diffs.
+// -a here too, for headers that .gitattributes calls binary.
 std::optional<std::vector<FileLines>> directivesOf(const std::string& repo, const std::string& commit) {
     if (isPartial(repo)) return std::nullopt;
     static std::map<std::pair<std::string, std::string>, std::vector<FileLines>> read;
@@ -418,12 +452,12 @@ bool Includes::readMore(size_t most) {
     if (next.empty()) return false;
     // Prints ?ID for what is not here, and downloads nothing.
     const std::unordered_set<std::string> wanted(next.begin(), next.end());
-    std::istringstream objects(runProcess({"git", "-C", repo_, "rev-list", "--objects", "--no-walk", "--missing=print", commit_ + "^{tree}"}, {}, true).out);
+    std::istringstream objects(ask(repo_, {"rev-list", "--objects", "--no-walk", "--missing=print", commit_ + "^{tree}"}, {}, true).out);
     std::string missing;
     for (std::string line; std::getline(objects, line);)
         if (line[0] == '?' && wanted.count(line.substr(1))) missing += line.substr(1) + "\n";
     if (!missing.empty()) {
-        const ProcessResult fetched = runProcess({"git", "-C", repo_, "-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no",
+        const ProcessResult fetched = ask(repo_, {"-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no",
                                                   "--filter=blob:none", "--stdin", remote_}, missing, true);
         if (fetched.status != 0) return false;  // no network, or a server that gives out no single files
     }

@@ -27,7 +27,9 @@ runs:
       shell: bash
       env:
         SOURCE: ${{ github.action_path }}
+      # The current folder is the repository that gets checked, and cmake looks there for its own files.
       run: |
+        cd "$RUNNER_TEMP"
         cmake -S "$SOURCE" -B "$RUNNER_TEMP/rsmovedonly" -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release > "$RUNNER_TEMP/rsmovedonly.log" 2>&1 &&
           cmake --build "$RUNNER_TEMP/rsmovedonly" --config Release --parallel >> "$RUNNER_TEMP/rsmovedonly.log" 2>&1 ||
           { cat "$RUNNER_TEMP/rsmovedonly.log"; exit 2; }
@@ -41,6 +43,13 @@ runs:
       run: |
         if [ -z "$BASE" ]; then
           echo "::error::This is not a pull request, so the input 'base' is needed."
+          exit 2
+        fi
+        # --version ends with 0, and that is a yes
+        case $BASE in -*) wrong=base ;; esac
+        case $HEAD in -*) wrong=head ;; esac
+        if [ -n "${wrong-}" ]; then
+          echo "::error::The input '$wrong' has to be a commit."
           exit 2
         fi
         if [ "$(git -C "$DIRECTORY" rev-parse --is-shallow-repository)" = true ]; then

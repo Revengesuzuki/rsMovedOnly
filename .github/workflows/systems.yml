@@ -10,11 +10,33 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        include:
+          - { os: windows-latest, fake: build/Release/fake_git.exe }
+          - { os: macos-latest, fake: build/fake_git }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 8
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - run: cmake -S . -B build
       - run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure
+
+      # The action, on a small repository with one clean move and one spoiled move
+      - shell: bash
+        run: bash tests/action.sh ${{ matrix.fake }}
+      - uses: ./
+        id: clean
+        with: { directory: small, base: first, head: moved }
+      - shell: bash
+        run: bash tests/action.sh ${{ matrix.fake }} link
+      - uses: ./
+        id: spoiled
+        continue-on-error: true
+        with: { directory: small, base: first, head: changed }
+      - name: Look at both answers
+        env:
+          CLEAN: ${{ steps.clean.outputs.answer }}
+          SPOILED: ${{ steps.spoiled.outputs.answer }}
+          OUTCOME: ${{ steps.spoiled.outcome }}
+        shell: bash
+        run: test "$CLEAN $SPOILED $OUTCOME" = "yes no failure"
