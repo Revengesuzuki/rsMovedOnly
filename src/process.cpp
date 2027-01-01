@@ -306,6 +306,9 @@ ProcessResult runProcess(const std::vector<std::string>& args, const std::string
 std::vector<std::string> arguments(int argc, char** argv) { return {argv + std::min(argc, 1), argv + argc}; }
 
 void plainSettings() {
+    // Somebody can start this program without input or output. A pipe or a patch would get the free number then, and be taken for it.
+    for (const int fd : {0, 1, 2})
+        if (fcntl(fd, F_GETFD) < 0 && errno == EBADF) static_cast<void>(open("/dev/null", fd == 1 ? O_RDONLY : O_RDWR));  // an answer that nobody gets stays an error
     setenv("LC_ALL", "C", 1);
     for (const char* name : kPathSettings) unsetenv(name);
 }

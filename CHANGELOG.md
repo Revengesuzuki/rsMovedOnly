@@ -1,5 +1,14 @@
 # Changes
 
+## 3.1.0
+
+Repairs only, nothing new.
+
+- Started without standard input, like some programs start others, the tool ended with 2 and "git cat-file stopped early", because git did not get its questions. On Linux and macOS.
+- `objects` left out files with the name `.o` or `.obj` that are empty or broken from the first byte on, and could say `SAME` without a word about them. They are in the list of files that could not be read now, and the answer is `CANNOT TELL`. A text file with the name `.obj`, like a 3D model, still does not count.
+- The README says when a partial clone is refused, and why `objects` can find a line number, a commit or a date.
+- What `objects` cannot tell apart is in [docs/decisions.md](docs/decisions.md#the-machine-code), and stays that way.
+
 ## 3.0.1
 
 A security fix for repositories that you did not clone yourself, like a folder with its `.git` that somebody sent you. Please update. A clone you made with `git clone` is not affected, and neither is a pull request.

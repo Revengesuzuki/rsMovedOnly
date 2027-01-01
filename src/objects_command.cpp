@@ -57,6 +57,12 @@ std::string contentOf(const fs::path& path) {
     return text;
 }
 
+// An empty file, or half of one, that a build left behind has to be in the report. Files of 3D models are called .obj too, and those are text.
+bool isCalledObject(const std::string& name, const std::string& start) {
+    if (name.ends_with(".o")) return true;
+    return name.ends_with(".obj") && (start.empty() || start.find('\0') != std::string::npos);
+}
+
 struct Files {
     std::vector<std::pair<std::string, fs::path>> objects;  // the name for people, and where it is
     std::vector<std::string> libraries;
@@ -75,7 +81,7 @@ Files filesIn(const std::string& name) {
         for (const fs::directory_entry& entry : fs::recursive_directory_iterator(top)) {
             if (entry.is_symlink() || !entry.is_regular_file()) continue;
             const std::string start = startOf(entry.path());
-            if (looksLikeObject(start)) files.objects.emplace_back(toUtf8(entry.path().lexically_relative(top)), entry.path());
+            if (looksLikeObject(start) || isCalledObject(toUtf8(entry.path().filename()), start)) files.objects.emplace_back(toUtf8(entry.path().lexically_relative(top)), entry.path());
             else if (start.compare(0, 7, "!<arch>") == 0 || start.compare(0, 7, "!<thin>") == 0) files.libraries.push_back(toUtf8(entry.path().lexically_relative(top)));
         }
     } catch (const fs::filesystem_error& e) {
