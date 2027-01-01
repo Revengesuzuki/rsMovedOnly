@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 1 January 2027. The version in `CMakeLists.txt` is 3.0.1, a security fix. 3.0.0 is released. So are 0.22.4, 1.0.0 and 2.0.0, all on 1 January 2027. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
+Last change to this page: 1 January 2027. The version in `CMakeLists.txt` is 3.1.0, with repairs only. 3.0.1, a security fix, and 3.0.0 are released. So are 0.22.4, 1.0.0 and 2.0.0, all on 1 January 2027. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
 
 ## Where things are
 
@@ -41,16 +41,23 @@ Three tests were wrong, and the program was not:
 
 `before_the_commit` does not run on Windows. `tests/now_short.sh` asks each of its questions once there, and it is a part of `systems`.
 
-## For 3.1
+## Limits that stay
 
-Known, and no reason to hold back a release. None of them harms a file, opens a hole or makes a wrong `SAME`:
+The list for 3.1 had these. They need new features, and there will be none:
 
 - `objects` compares functions by name, so when a macro or a script numbers them and one goes, the ones behind it are compared with the wrong ones.
 - On ARM, code that uses a variable or a table of virtual functions of another file has one instruction more and is a difference.
-- A caller has another table of exceptions when the compiler has not seen the body of what it calls. The report could say that this is most often no mistake.
+- A caller has another table of exceptions when the compiler has not seen the body of what it calls. The report does not say why.
 - Without `-g`, a line number is a difference when the name of the file is not next to it, most often with Clang.
-- A text with the commit, the date or the folder of the source could be listed apart.
-- Whole builds for Windows and macOS, and the reports of the whole builds that were read only in parts.
+- A text with the commit, the date or the folder of the source is a difference.
+- Nobody made whole builds for Windows and macOS.
+
+## The check of 3.1.0, on 1 January 2027
+
+There were no open issues. We read `split`, `snapshot`, `process`, `stop`, `workshop.h`, most of `main.cpp` and the action from start to end, and not `compare.cpp`, `pieces.cpp` and the other files that earlier rounds read. We also read `objects_command.cpp`. We found two errors: the one with standard input, and a `SAME` of `objects` that said nothing about an empty `.o` file.
+
+- 4,166 statements in the new side of public commits with a yes were swapped, moved, doubled or removed, and 406 of them stayed a yes. We sorted these by kind and looked closer at the removed and doubled ones: declarations, `using` lines, text inside of comments, and another order, all as [decisions.md](decisions.md) says.
+- 45 unusual calls, like an empty repository, a name with a line break, UTF-16, pipes, links that lead nowhere or in a circle: an answer or a message each time, no crash.
 
 ## How to release
 
