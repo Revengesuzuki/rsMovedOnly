@@ -116,6 +116,17 @@ build(far a "${target}")
 build(far b "${give}")
 ask(0 "^SAME.* 1 of them went" near far)
 
+# A file that only has the name of an object file
+build(whole a "int whole() { return 1; }\n")
+build(partly a "int whole() { return 1; }\n")
+file(WRITE "${WORK}/whole/model.obj" "v 1.0 2.0 3.0\n")
+ask(0 "^SAME" whole partly)
+foreach(name empty.o empty.obj)
+  file(WRITE "${WORK}/whole/${name}" "")
+  ask(2 "^CANNOT TELL.*Could not read .1.[^a-z]*old ${name}[^a-z]*it is not an object file" whole partly)
+  file(REMOVE "${WORK}/whole/${name}")
+endforeach()
+
 # static alone changes nothing.
 build(open a "${variable}")
 build(closed a "static ${variable}")
@@ -138,7 +149,7 @@ if(NOT MSVC)
 endif()
 
 # Not every file is one to read.
-file(WRITE "${WORK}/none/a.o" "no object")
+file(WRITE "${WORK}/none/a.txt" "no object")
 file(WRITE "${WORK}/none/lib.a" "!<arch>\n")
 ask(2 "CANNOT TELL  none -> new\nThere are no object files in none.\n\nNot read: 1 library file" none new)
 if(NOT MSVC)
