@@ -2028,6 +2028,7 @@ private:
     static Param looksLike(const Ids& param, bool plain) {
         static const std::unordered_set<std::string> typeWords = {"const", "volatile", "struct", "class", "union", "enum", "typename", "..."};
         static const std::unordered_set<std::string> values = {"nullptr", "true", "false", "this", "new", "sizeof", "alignof", "NULL"};
+        if (param.empty()) return Param::Either;  // f(int a, );
         const std::string& first = textOf(param[0]);
         if (values.count(first) || (!isWord(first) && first != "::" && first != "..." && !(first == "[" && param.size() > 1 && textOf(param[1]) == "["))) return Param::Value;
         int depth = 0;  // in <>, () and []
