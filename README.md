@@ -29,7 +29,7 @@ A yes means that the code is the same. It can still behave differently in its ne
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/install-light.webp"><img align="right" width="110" src="docs/images/art/install-dark.webp" alt=""></picture>
 
-The release page has a build for Linux on x86-64. It is one static file and needs only git (`objects` does not even need that), in a folder that `PATH` names with its full path. The oldest git that was tried is 2.17. A partial clone, made with `git clone --filter`, needs a newer one, and there 2.30 is the oldest. The tool only reads your repository. In a partial clone it also lets git fetch the files that are missing. On other systems, build it yourself with CMake 3.20, a C++20 compiler and git:
+The release page has a build for Linux on x86-64. It is one static file and needs only git (`objects` does not even need that), in a folder that `PATH` names with its full path. The oldest git that was tried is 2.17. A partial clone, made with `git clone --filter`, needs a newer one, and there 2.30 is the oldest. The tool only reads your repository. In a partial clone it also lets git fetch the files that are missing, and it stops with 2 when the settings of that clone name a program or a file for this. On other systems, build it yourself with CMake 3.20, a C++20 compiler and git:
 
 ```sh
 cmake -S . -B build
@@ -172,7 +172,7 @@ The same but for line numbers, names of source files or the end of a variable (1
 
 Build both sides with the same compiler and the same options, into two empty folders, because an old object file that the build no longer needs would count too. Keep the source at the same place for both, and leave `--coverage` out. The tool looks in all object files of the new side for each function and variable of the old one. It compares the instructions, and what stands behind their addresses: the name of a function, the text of a string, the content of a table. `half` has an `assert`, which knows its line and its file, so that is listed apart and does not make the answer `DIFFERENT`. The exit code is 0 for `SAME`, 1 for `DIFFERENT` and 2 for `CANNOT TELL`.
 
-`-O0` gives the clearest answer. With optimization, a function that leaves its file may no longer be put into its callers, and that is a real difference in the machine code but no mistake. A build with `-g` helps the tool to tell the number of a line from other numbers, and the report names the lines.
+`-O0` gives the clearest answer. With optimization, a function that leaves its file may no longer be put into its callers, and that is a real difference in the machine code but no mistake. A build with `-g` helps the tool to tell the number of a line from other numbers, and the report names the lines. Without it, a line number can show up as a difference. A build that puts its commit or its date into a text differs there every time.
 
 It reads object files (`.o`, `.obj`) from Linux and macOS for x86-64 and 64 bit ARM, and from Windows for x86-64. It does not look into `.a` and `.lib` files. Object files made for link time optimization have no machine code yet, so leave `-flto` and `/GL` out. No compiler runs, nothing of the build is started, and this command does not need git. Names are printed as the compiler writes them, and `c++filt` makes them readable.
 
@@ -199,7 +199,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v3.0.1
+      - uses: Revengesuzuki/rsMovedOnly@v3.1.0
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
