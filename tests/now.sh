@@ -10,6 +10,7 @@ mkdir -p "$work/a repo/sub" "$work/temporary" "$work/home" "$work/outside"
 export TMPDIR="$work/temporary" HOME="$work/home" GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid \
   GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
 unset GIT_CONFIG_GLOBAL XDG_CONFIG_HOME
+export GIT_CEILING_DIRECTORIES="$work"  # the folder for the work can be inside of another repository
 cd "$work/a repo" || exit 1
 
 state() { find . "$work/outside" ! -name . -exec ls -ld --time-style=full-iso {} + 2>/dev/null || find . "$work/outside" -exec ls -ldT {} +; find . -type f -exec cksum {} +; }
@@ -58,7 +59,10 @@ ask 2 'is not a commit' --staged nothing
 # A hook gets an index of its own from git commit -a
 cp -p .git/index "$work/index"
 GIT_INDEX_FILE="$work/index" git add -A
-GIT_INDEX_FILE="$work/index" ask 1 '^NO ' --staged
+# In some shells a variable in front of a function stays
+export GIT_INDEX_FILE="$work/index"
+ask 1 '^NO ' --staged
+unset GIT_INDEX_FILE
 ask 0 '^YES ' --staged
 
 # From the point where BASE was left
