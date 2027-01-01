@@ -11,8 +11,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, fake: build/Release/fake_git.exe }
-          - { os: macos-latest, fake: build/fake_git }
+          - { os: windows-latest, fake: build/Release/fake_git.exe, tool: build/Release/rsmovedonly.exe }
+          - { os: macos-latest, fake: build/fake_git, tool: build/rsmovedonly }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -20,6 +20,10 @@ jobs:
       - run: cmake -S . -B build
       - run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure
+
+      # The long test of the answer before the commit does not run on Windows, so this asks each question once
+      - shell: bash
+        run: bash tests/now_short.sh "$PWD/${{ matrix.tool }}" "$RUNNER_TEMP/now short"
 
       # The action, on a small repository with one clean move and one spoiled move
       - shell: bash
