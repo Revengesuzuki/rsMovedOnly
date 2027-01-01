@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 0.22.4. It is not released yet. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
+Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 1.0.0. 0.22.4 and 1.0.0 are not released yet. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
 
 ## Where things are
 
@@ -21,12 +21,15 @@ What counts as a move is in [decisions.md](decisions.md). Each rule has a commen
 | `tests/reading.cpp`, `tests/build.cpp` | The parser and the build files |
 | `tests/spoil.cpp` | Clean moves that are spoiled in one spot |
 | `tests/command_line.cmake` | The program itself, on real repositories. `tests/fake_git.cpp` is a git that must not run |
+| `src/split.cpp`, `src/split_command.cpp` | `rsmovedonly split`: the state between the two patches, and the command. `tests/split.cpp` and `tests/split.cmake` test it |
+| `src/stop.cpp` | Ends git and removes what `split` made when somebody stops the program. `tests/stop.sh` stops it 40 times |
 | `action.yml` | The GitHub Action. `test.yml` and `systems.yml` run it on a small repository with one clean and one spoiled move. `tests/action.sh` makes that repository, and puts programs next to it that must not run |
 
 ## Next, in this order
 
 1. Release 0.22.4. The tests on Windows and macOS and the action in [rsMovedOnly-example](https://github.com/Revengesuzuki/rsMovedOnly-example) have not run with it.
-2. A round of pull requests with small projects, when there is time. Most of them have fewer than 300 merges, so the limit has to go down.
+2. 1.0.0, see [plan.md](plan.md). The part of its check that needs no GitHub is done, see [below](#the-check-of-100-on-31-december-2026). Left are the tests on Windows and macOS and the action on GitHub. A version with a new first number needs a full check without a find: the tests on all systems, the package in an empty place, the action in the example, strange input, spoiled commits and tables of small changes, the README and [decisions.md](decisions.md) line by line, and the test that the tool leaves a repository alone.
+3. A round of pull requests with small projects, when there is time. Most of them have fewer than 300 merges, so the limit has to go down.
 
 ## How to release
 
@@ -53,6 +56,47 @@ Which commits: rounds 1 to 6 took those that claim to be a move. The subject has
 Which pull requests: merges with two parents on the main line of projects that have more than 300 of them. The branch has 2 to 30 commits of its own and one common ancestor with the main line. Its title, or at least half of its commit subjects, speak of a move or of a split. For a merge without a title the name of the branch counts. The whole branch has to fit the same rule for files and lines. At most 25 from one project. When every commit alone is a yes, the branch has to be one, and the merge has to have the answer of its branch, unless somebody changed code while merging.
 
 Partial clones save time: `--filter=tree:0` gives the commits alone, which is enough to choose pull requests. They cannot answer questions about files that did not change, so the count itself needs full clones.
+
+## How split was tried
+
+On 31 December 2026, on Linux for ARM with git 2.43:
+
+- 1,309 commits of 47 projects. 981 were picked like those of round 7, but with 50 % to 250 % as many added lines as removed ones, and at least 20 of each. 697 of these were split. In 137 no code goes to another file, 52 already were a move, in 91 every move was given up, and in 4 a file could not be read. The other 328 were drawn from all commits, and 5 of them were split.
+- For all 702 pairs of patches a script outside of the tool applied them with an index of its own. The files were those of the commit, and the plain tool said yes to the middle.
+- Together these commits have 843,255 changed lines. The first patches have 201,056, the second ones 669,746. The sum is higher, because a line that moves and changes is in both.
+- 60 of the split commits, with files that a compiler takes on their own, went through `gcc -fsyntax-only` before, in the middle and after. In 19 a file failed only in the middle. We read some: an old body needs a constant or a class that the commit made or removed.
+- 150 calls on the repositories of the projects left all names, sizes, times and rights as they were. `tests/split.cmake` looks at the contents too.
+- 12,937 random changes of real files, spoiled with brackets, quotes and bytes, ran with the sanitizers on the last version, and 12,193 on earlier ones of the same day. Nothing crashed, and none needed more than 24 rounds.
+- 18 small repositories with NUL bytes, UTF-16, 3,000 namespaces, a line of 6 MB, names like `:(top)x.cpp` and settings that name programs. No such program ran.
+- 40,000 functions, half of them moved, took 3 seconds and 363 MB. The longest commit of a project took 37 seconds.
+
+- The program was stopped 40 times at ten moments, with four signals, and by Ctrl-C in a terminal, and ran with too little space for its temporary files or for the patches, also on a small disk that was full. The first version left its temporary folder behind, and now and then one patch without the other. Now nothing stays, and no git goes on running.
+- With a plain git: the repository, its `.git`, the home folder, the folder for temporary files and a folder outside have the same names, contents, rights and times before and after, also when the repository can only be read. The program started git 33 times and nothing else, and opened no connection. Links that lead out were not followed. Ten settings and five hooks that name programs, and programs called `git` and `sh` in the project, did not run.
+- After `kill -9` no process stayed, and in one of four tries a temporary folder did.
+- The code was read once from start to end. This found that a class with only a space changed inside of a string lost its whole move, and that a folder for temporary files inside of the repository was used.
+- After the merge with 0.22.4, 260 of the commits above ran again. All answers and the size of all patches were the same.
+
+That try had no Windows, no macOS, no x86-64 and no git before 2.43. The check below has some of them.
+
+## The check of 1.0.0, on 31 December 2026
+
+It ran on Linux on x86-64, in a workspace without GitHub, and it found four things. All of them are repaired in 1.0.0:
+
+- The code for Windows had never been compiled. GCC for Windows took it, and reading it showed two mistakes: Ctrl-C at the very end could leave the program hanging, and stopping it ended only the first of the two `git.exe` that run on most machines.
+- Arguments came in the code page of Windows and were read as UTF-8, so a folder like `wşı` was not found.
+- On Windows a folder of the repository in other capitals, `Z:\HOME` for `Z:\home`, was not seen as inside of the repository, and `split` would have written there.
+- With `safe.bareRepository=explicit` git refused the temporary repositories, and `split` ended with 2.
+
+After the repairs:
+
+- 518 commits of 15 projects that add a C or C++ file and change another one. 59 are a yes, 449 a no and 10 cannot be told. The program before the repairs gave the same reports and the same patches. 206 of the commits were split. A script put both patches on the old side with an index of its own, got the files of the commit each time, and the state in the middle was a yes each time.
+- One word or number in 580 places of the 59 yes answers got a letter or a digit more. Nine stayed a yes: the name of a header three times, an `#if` around nothing but an `#include` or a `#pragma once` five times, and the name of a namespace with nothing in it.
+- The programs for Windows, made by GCC, ran in Wine. The unit tests passed, and so did `tests/command_line.cmake`, with and without the settings, and `tests/split.cmake`, apart from the parts about links, about another folder for temporary files and about a git in the current folder. The last two were tried by hand. git was the one of Linux behind a small program with its name. Ctrl-C at 20 moments left nothing behind.
+- The tests with git 2.17, 2.25, 2.34, 2.43 and 2.51. Only partial clones fail with the first two, as before.
+- `tests/stop.sh`, a repository that can only be read, 25 settings and six hooks that name programs, a trace of all programs that start and of all connections: only git ran, no connection was opened, and names, contents, rights and times stayed the same.
+- The steps of the action, taken out of `action.yml` and run by hand, with `tests/action.sh` next to them.
+
+Not tried: a real Windows, Visual C++, Git for Windows, macOS, ARM after the repairs, and the action on GitHub.
 
 ## What the rounds found
 
