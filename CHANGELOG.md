@@ -1,5 +1,16 @@
 # Changes
 
+## 2.0.0
+
+New: an answer before there is a commit.
+
+- `rsmovedonly --staged` compares `HEAD` with what the next commit would have. In a hook it reads the index that git gives to the hook.
+- `rsmovedonly --worktree` compares `HEAD` with the files as they are. New C and C++ files, build files and templates like `config.h.in` count too when git does not know them yet, unless they are ignored.
+- `rsmovedonly split --staged -o DIR` writes the next commit as two patches.
+- `rsmovedonly --folders OLD NEW` compares two folders. They need no repository, so two archives of a release are enough. git still has to be installed.
+
+The first three take another commit than `HEAD` as `BASE`. All four only read: the new side goes to a temporary repository, and that one is removed at the end. [docs/decisions.md](docs/decisions.md#before-the-commit) says what counts.
+
 ## 1.0.0
 
 New: `rsmovedonly split -o DIR BASE [HEAD]` takes a mixed change apart. It writes `1-move.patch`, in which code only goes to another file, and `2-rest.patch` with everything else. The tool gives its usual answer for the state between the two, and when that is not a yes, no patch is written. The repository is only read. The README has an example, and [docs/decisions.md](docs/decisions.md#split) says how it works.

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(rsMovedOnly VERSION 1.0.0 LANGUAGES CXX)
+project(rsMovedOnly VERSION 2.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,6 +19,7 @@ add_library(rsmo STATIC
   src/pieces.cpp
   src/process.cpp
   src/reach.cpp
+  src/snapshot.cpp
   src/split.cpp
   src/split_command.cpp
   src/stdheaders.cpp
@@ -50,6 +51,7 @@ if(BUILD_TESTING)
     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/split.cmake)
   if(UNIX)
     add_test(NAME split_stopped COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/stop.sh $<TARGET_FILE:rsmovedonly> ${CMAKE_CURRENT_BINARY_DIR}/stop_test)
+    add_test(NAME before_the_commit COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/now.sh $<TARGET_FILE:rsmovedonly> ${CMAKE_CURRENT_BINARY_DIR}/now_test)
   endif()
   # The same with settings of git that change what it prints
   add_test(NAME command_line_settings COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:rsmovedonly> -DFAKE_GIT=$<TARGET_FILE:fake_git>
