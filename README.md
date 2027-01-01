@@ -29,7 +29,7 @@ A yes means that the code is the same. It can still behave differently in its ne
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/install-light.webp"><img align="right" width="110" src="docs/images/art/install-dark.webp" alt=""></picture>
 
-The release page has a build for Linux on x86-64. It is one static file and needs only git, in a folder that `PATH` names with its full path. The oldest git that was tried is 2.17. A partial clone, made with `git clone --filter`, needs a newer one, and there 2.30 is the oldest. On other systems, build it yourself with CMake 3.20, a C++20 compiler and git:
+The release page has a build for Linux on x86-64. It is one static file and needs only git, in a folder that `PATH` names with its full path. The oldest git that was tried is 2.17. A partial clone, made with `git clone --filter`, needs a newer one, and there 2.30 is the oldest. The tool only reads your repository. In a partial clone it also lets git fetch the files that are missing. On other systems, build it yourself with CMake 3.20, a C++20 compiler and git:
 
 ```sh
 cmake -S . -B build
@@ -104,7 +104,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v0.22.3
+      - uses: Revengesuzuki/rsMovedOnly@v0.22.4
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.

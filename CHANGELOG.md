@@ -1,5 +1,32 @@
 # Changes
 
+## 0.22.4
+
+Security:
+
+- The action built the tool from inside of the repository that it checks. A file in that repository could stop the build, and a pull request could get a program of its own to run in the job. Then the answer is worth nothing either. The action builds in the temporary folder of the runner now. All earlier versions of the action have this problem, so please update the version in your workflow. The program itself, without the action, does not have it.
+- In a partial clone the tool lets git fetch missing files, and git ran the programs that the settings of that clone name, like `remote.origin.uploadpack` or `core.sshCommand`. The tool stops with 2 now when the clone itself has such a setting. The same setting for all your repositories is fine. A `git clone` does not bring such settings along, but a folder that somebody sends you can have them.
+- git runs no hooks of the repository for the tool any more.
+
+Fixed, this changed the repository:
+
+- After it fetched files for a partial clone, git could start its cleanup, `git gc`, which packs the repository again. It does not do this for the tool any more.
+
+Fixed, this was a yes:
+
+- The inputs `base` and `head` of the action took options. With `--version` the program ends with 0, and the action said yes.
+- A second copy of a variable, a macro line or another piece without a body, in a new file, when a string in it has a dollar sign, like `"$5"`. The same when a file with such a copy goes away. The tool took each such string for a version control id. All earlier versions that know these ids have this.
+- A `#pragma once` or an include guard that came to a header which some file includes twice, like a list of `X(a)` lines. It said nothing about such a guard. For other headers it is still a yes, and the answer asks you to look.
+- A header that lost its include guard, when an unchanged file asks for the old guard and `.gitattributes` calls that file `binary` or `-diff`, which people do to keep generated files out of diffs. `git grep` skipped such a file. The same goes for other questions about words in unchanged files, like whether one of them declares a function inside of `extern "C"`.
+
+Fixed, this was very slow:
+
+- `extern "C"` that came or went around many functions. The tool asked git about each of them, and 3,000 functions took more than two minutes in a small repository. It is one question now, and the same change takes less than a second.
+
+Changed, this is still a yes:
+
+- `using std::abs;`, a `typedef` or `using namespace N;` that comes or goes in one file, when another file of the change has the same line. Code that stayed in the file can call another function then. The line was only listed as accepted, and now the answer asks you to look when this code uses the name.
+
 ## 0.22.3
 
 Fixed, this could end the program:
