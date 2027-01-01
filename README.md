@@ -29,7 +29,7 @@ A yes means that the code is the same. It can still behave differently in its ne
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/install-light.webp"><img align="right" width="110" src="docs/images/art/install-dark.webp" alt=""></picture>
 
-The release page has a build for Linux on x86-64. It is one static file and needs only git, in a folder that `PATH` names with its full path. The oldest git that was tried is 2.17. A partial clone, made with `git clone --filter`, needs a newer one, and there 2.30 is the oldest. The tool only reads your repository. In a partial clone it also lets git fetch the files that are missing. On other systems, build it yourself with CMake 3.20, a C++20 compiler and git:
+The release page has a build for Linux on x86-64. It is one static file and needs only git (`objects` does not even need that), in a folder that `PATH` names with its full path. The oldest git that was tried is 2.17. A partial clone, made with `git clone --filter`, needs a newer one, and there 2.30 is the oldest. The tool only reads your repository. In a partial clone it also lets git fetch the files that are missing. On other systems, build it yourself with CMake 3.20, a C++20 compiler and git:
 
 ```sh
 cmake -S . -B build
@@ -51,6 +51,8 @@ rsmovedonly -C ../repo --all main feature
 rsmovedonly --staged        # what the next commit would have
 rsmovedonly --worktree      # the files as they are, also new ones
 rsmovedonly --folders foo-1.0 foo-1.1
+
+rsmovedonly objects build-old build-new   # the machine code of two builds
 ```
 
 | Exit code | Answer |
@@ -145,6 +147,37 @@ Your repository is only read. The folder after `-o` has to be outside of it, and
 
 The first patch may not build. A moved function can need a constant that only the second patch brings, and a new file is missing in your `CMakeLists.txt` until then. `--with-move CMakeLists.txt` puts that file into the first patch, but nobody checks what else changed in it. Code that only changed its place inside of one file stays in the second patch. Partial clones do not work here, and neither do they with `--staged` and `--worktree`.
 
+## Compare the machine code
+
+The text can be the same and the program still another one. Here `size_of` went from `a.c`, which includes `types.h` between two `#pragma pack` lines, to `b.c`, which does not:
+
+```console
+$ rsmovedonly objects build-old build-new
+DIFFERENT  build-old -> build-new
+OLD has 3 functions and 1 variable. 2 of them are the same in another object file.
+This need not be a mistake. With optimization, a compiler can put a function into its
+callers in one file and not in another. -O0 or /Od on both sides shows less of that.
+
+Differences (1)
+  function size_of
+    a.o -> b.o
+      instruction 2 has the offset 1, now 4
+
+The same but for line numbers, names of source files or the end of a variable (1)
+  function half
+    a.o -> b.o
+      names the file "a.c", now "b.c"
+      line 6, now 4
+```
+
+Build both sides with the same compiler and the same options, into two empty folders, because an old object file that the build no longer needs would count too. Keep the source at the same place for both, and leave `--coverage` out. The tool looks in all object files of the new side for each function and variable of the old one. It compares the instructions, and what stands behind their addresses: the name of a function, the text of a string, the content of a table. `half` has an `assert`, which knows its line and its file, so that is listed apart and does not make the answer `DIFFERENT`. The exit code is 0 for `SAME`, 1 for `DIFFERENT` and 2 for `CANNOT TELL`.
+
+`-O0` gives the clearest answer. With optimization, a function that leaves its file may no longer be put into its callers, and that is a real difference in the machine code but no mistake. A build with `-g` helps the tool to tell the number of a line from other numbers, and the report names the lines.
+
+It reads object files (`.o`, `.obj`) from Linux and macOS for x86-64 and 64 bit ARM, and from Windows for x86-64. It does not look into `.a` and `.lib` files. Object files made for link time optimization have no machine code yet, so leave `-flto` and `/GL` out. No compiler runs, nothing of the build is started, and this command does not need git. Names are printed as the compiler writes them, and `c++filt` makes them readable.
+
+`SAME` is about this one build. Code under an `#if` for another system is in neither of the two sides, so use it next to the plain answer and not in its place. [docs/decisions.md](docs/decisions.md#the-machine-code) says what counts as the same.
+
 ## Use it on GitHub
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
@@ -166,7 +199,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: Revengesuzuki/rsMovedOnly@v2.0.0
+      - uses: Revengesuzuki/rsMovedOnly@v3.0.0
 ```
 
 `fetch-depth: 0` is needed, because the comparison starts at the commit where the branch began. The log has the whole report, the summary of the run a short one. A step after it can read the output `answer`: `yes`, `no` or `cannot tell`. Outside a pull request, set the input `base`.
@@ -175,7 +208,7 @@ jobs:
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/limits-light.webp"><img align="right" width="110" src="docs/images/art/limits-dark.webp" alt=""></picture>
 
-Names can mean something else in another file, and global variables may be initialized in another order. When a file has `#pragma pack` around an `#include` and code goes from there to a file that has the same `#include` without it, the tool says nothing. The tool does not compile anything, and a file that is included inside of a function or of an `enum` is read like any other. It follows `#include` lines only to see which files get a macro or a `#pragma` from others.
+Names can mean something else in another file, and global variables may be initialized in another order. When a file has `#pragma pack` around an `#include` and code goes from there to a file that has the same `#include` without it, the tool says nothing. The tool does not compile anything, and a file that is included inside of a function or of an `enum` is read like any other. It follows `#include` lines only to see which files get a macro or a `#pragma` from others. When you have a build of both sides, [`rsmovedonly objects`](#compare-the-machine-code) sees most of this.
 
 Files in other languages are listed, not checked. A yes says nothing about your `CMakeLists.txt`. MATLAB and others use `.m` too, so such a file counts as Objective-C only when it has a line like `#import` or `@implementation`. An `.inc` file that looks like assembler is listed too.
 
@@ -194,6 +227,8 @@ The tool also ran on commits of public projects whose message says that code onl
 It ran on whole pull requests too, 1,941 in four rounds, with 2 to 30 commits each, whose title or commits speak of a move or a split. 222 got a yes.
 
 `split` ran on 981 commits of 46 public projects that add a C or C++ file and take code from another one. 697 of them came out as two patches. A script applied each pair with git, got the files of the commit back every time, and asked the tool again about the state in the middle: 697 times yes. We also gave the changed files of 60 of these commits to a compiler, where they compile on their own before or after the commit. In 19 the state in the middle had a file that did not compile, although it did before and after.
+
+`objects` ran on 85 commits with a yes whose changed files compile on their own. With GCC and `-O0` the machine code was the same in 81. One of the other four is a real mistake that the text of the function does not show: it went to a file without the `#include` for `strerror`, so C takes the result for an `int` and cuts the pointer in half. In the other three the code has no mistake. With `-O2` 65 were the same, and 69 with `-g`.
 
 ### Wrong yes answers
 

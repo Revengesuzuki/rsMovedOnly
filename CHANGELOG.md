@@ -1,5 +1,16 @@
 # Changes
 
+## 3.0.0
+
+New: `rsmovedonly objects OLD NEW` compares the machine code of two builds.
+
+- It looks for every function and variable of the old object files in all of the new ones, also when it went to another file, and says what is not the same: a number, an offset, the function that is called, the text of a string, a table.
+- It sees what the text of the code does not show, like a class that has another layout because a `#pragma pack` is missing in the new file, a name that means another `static` function there, a variable that functions of several files shared and that is one in each file now, and a lost `thread_local`.
+- Line numbers of `assert` and names of source files are listed apart and do not change the answer.
+- ELF and Mach-O for x86-64 and 64 bit ARM, COFF for x86-64. It needs no compiler and no git, and it starts nothing.
+
+`objects` as the first word is a command now. To compare with a branch of that name, write `refs/heads/objects`.
+
 ## 2.0.0
 
 New: an answer before there is a commit.
