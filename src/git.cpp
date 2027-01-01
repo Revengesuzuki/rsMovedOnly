@@ -147,19 +147,20 @@ namespace {
 // In a partial clone git fetches what is missing, and runs programs for that. The ones that somebody set up for all repositories are fine.
 // The settings of the clone itself may come from somebody else, like the rest of it.
 void refusePrograms(const std::string& repo) {
-    const char* const programs = "^(core\\.(sshcommand|gitproxy|askpass)|credential\\.(.*\\.)?helper|remote\\..*\\.(uploadpack|vcs)|protocol\\.(.*\\.)?allow)$";
+    const char* const programs =
+        "^(core\\.(sshcommand|gitproxy|askpass|alternaterefscommand)|credential\\.(.*\\.)?helper|hook\\..*\\.command|http\\.(.*\\.)?(savecookies|cookiefile)|"
+        "remote\\..*\\.(uploadpack|vcs)|protocol\\.(.*\\.)?allow)$";
     for (const char* where : {"--local", "--worktree"}) {
         const std::string found = ask(repo, {"config", where, "--includes", "--name-only", "--get-regexp", programs}, {}, true).out;
         if (!found.empty())
-            throw GitError("this is a partial clone, and its own setting " + found.substr(0, found.find_first_of("\r\n")) + " names a program that git would run to fetch the missing files. Try a full clone");
+            throw GitError("this is a partial clone, and its own setting " + found.substr(0, found.find_first_of("\r\n")) + " can run a program or write to a file when git fetches the missing files. Try a full clone");
     }
 }
 
 }  // namespace
 
 Change readChange(const std::string& repo, const std::string& base, const std::string& head, bool direct) {
-    // Old versions of git have only the second setting.
-    if (isPartial(repo) || !ask(repo, {"config", "--get", "extensions.partialclone"}, {}, true).out.empty()) refusePrograms(repo);
+    if (isPartial(repo)) refusePrograms(repo);
     Change change;
     change.base = commitId(repo, base);
     change.head = commitId(repo, head);
@@ -265,14 +266,20 @@ std::unordered_map<std::string, std::string> textIds(const std::string& repo, co
 
 namespace {
 
-// Where a partial clone gets its files from. Empty for a full clone.
+// Where a partial clone gets its files from. Empty for a full clone. Git fetches missing files when one of these settings is there:
+// remote.NAME.promisor true, remote.NAME.partialclonefilter blob:none, and in old versions extensions.partialclone NAME.
 const std::string& promisor(const std::string& repo) {
     static std::map<std::string, std::string> known;
     const auto [it, fresh] = known.try_emplace(repo);
     if (!fresh) return it->second;
-    const std::string setting = ask(repo, {"config", "--get-regexp", "^remote\\..*\\.promisor$"}, {}, true).out;  // remote.NAME.promisor true
-    const size_t end = setting.find(".promisor");
-    return it->second = end != std::string::npos && end > 7 ? setting.substr(7, end - 7) : std::string();
+    const std::string found = ask(repo, {"config", "--get-regexp", "^(remote\\..*\\.(promisor|partialclonefilter)|extensions\\.partialclone)$"}, {}, true).out;
+    const std::string setting = found.substr(0, found.find_first_of("\r\n"));
+    if (setting.empty()) return it->second;
+    const std::string old = "extensions.partialclone ";
+    const size_t end = std::min(setting.find(".promisor"), setting.find(".partialclonefilter"));
+    std::string name = setting.starts_with(old) ? setting.substr(old.size()) : end != std::string::npos && end > 7 ? setting.substr(7, end - 7) : std::string();
+    if (name.empty()) name = "origin";
+    return it->second = std::move(name);
 }
 
 std::string directoryOf(const std::string& path) {

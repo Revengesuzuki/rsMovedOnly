@@ -1,5 +1,9 @@
 # Changes
 
+## 3.0.1
+
+A security fix for repositories that you did not clone yourself, like a folder with its `.git` that somebody sent you. Please update. A clone you made with `git clone` is not affected, and neither is a pull request.
+
 ## 3.0.0
 
 New: `rsmovedonly objects OLD NEW` compares the machine code of two builds.
