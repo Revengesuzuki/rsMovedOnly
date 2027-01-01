@@ -31,6 +31,7 @@ ask() {
 }
 
 git init -q .
+git config maintenance.auto false  # no git of this test works on in the background
 printf 'int f() {\n    return 1;\n}\n\nint g() {\n    return 2;\n}\n' > a.cpp
 ask 2 'no commit yet' --staged
 git add . && git commit -q -m first && git tag first
