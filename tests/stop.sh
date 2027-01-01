@@ -18,6 +18,7 @@ problem() {
 
 cd "$work/repo" || exit 1
 git init -q .
+git config maintenance.auto false  # no git of this test works on in the background
 awk 'BEGIN { for (i = 0; i < 6000; ++i) printf "int f%d(int a) {\n    return a + %d;\n}\n\n", i, i }' > a.cpp
 git add . && git commit -q -m first
 awk 'BEGIN { for (i = 0; i < 6000; i += 2) printf "int f%d(int a) {\n    return a + %d;\n}\n\n", i, i }' > a.cpp
@@ -60,14 +61,21 @@ done
 [ "$stopped" -ge 8 ] || problem "only $stopped of the runs were stopped"
 
 # No file may grow over this many blocks. That is how a full disk looks to the program.
-for blocks in 0 1 8 64 200 400 800; do
+# A block has 512 or 1024 bytes, that depends on the shell.
+for blocks in 0 1 8 64 200 400 800 2000; do
   (
     ulimit -f "$blocks"
     "$tool" split -o "$work/out" HEAD~1 > /dev/null 2>&1
   )
   status=$?
   if [ "$status" -ne 0 ] && [ -e "$work/out/1-move.patch" ]; then problem "$blocks blocks: an error, and there are patches"; fi
-  if [ "$status" -eq 0 ] && ! git apply --check "$work/out/1-move.patch"; then problem "$blocks blocks: a broken patch"; fi
+  if [ "$status" -eq 0 ]; then
+    # The first patch is for the commit before, and both together give HEAD.
+    (
+      export GIT_INDEX_FILE="$work/home/index"
+      git read-tree HEAD~1 && git apply --cached "$work/out/1-move.patch" && git apply --cached "$work/out/2-rest.patch" && git diff --cached --quiet HEAD
+    ) 2>/dev/null || problem "$blocks blocks: a broken patch"
+  fi
   clean "$blocks blocks"
 done
 
