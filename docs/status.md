@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 31 December 2026. The version in `CMakeLists.txt` is 3.0.0. 0.22.4, 1.0.0, 2.0.0 and 3.0.0 are not released yet, and they come out in this order. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
+Last change to this page: 1 January 2027. The version in `CMakeLists.txt` is 3.0.0, and it is released. So are 0.22.4, 1.0.0 and 2.0.0, all on 1 January 2027. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
 
 ## Where things are
 
@@ -30,34 +30,16 @@ What counts as a move is in [decisions.md](decisions.md). Each rule has a commen
 | `src/objects.cpp`, `src/objects_command.cpp` | `rsmovedonly objects`: the comparison, and the command. `tests/objects.cpp` writes small object files of all three formats itself, `tests/objects.cmake` asks the compiler of the build for real ones |
 | `action.yml` | The GitHub Action. `test.yml` and `systems.yml` run it on a small repository with one clean and one spoiled move. `tests/action.sh` makes that repository, and puts programs next to it that must not run |
 
-## Next, in this order
+## The four releases of 1 January 2027
 
-1. Release 0.22.4, 1.0.0, 2.0.0 and 3.0.0, see the list below. The part of their checks that needs no GitHub is done.
-2. After 3.0.0, the list for 3.1 below, and the long checks that did not fit before.
-3. A round of pull requests with small projects, when there is time. Most of them have fewer than 300 merges, so the limit has to go down.
+0.22.4, 1.0.0, 2.0.0 and 3.0.0 came out one after the other. Each had `test` on Linux and `systems` on Windows and macOS green before. The packages were built, unpacked in an empty folder and run on a repository with hooks, a program named `git`, broken files and a name with `::error::` in it: nothing in the repository, the home folder or the folder for temporary files was another one afterwards, and only git was started. The action runs as 3.0.0 in [rsMovedOnly-example](https://github.com/Revengesuzuki/rsMovedOnly-example), with a yes and a no.
 
-## The four releases that wait
+Three tests were wrong, and the program was not:
 
-One after the other. Each one has its own set of changed files, and each set goes on top of the one before it. Nothing here has run on GitHub yet.
+- `split` and `split_stopped` on macOS. git 2.56 worked on in the background in the repository of the test, and a patch was tried on the wrong commit.
+- `before_the_commit` on macOS, where the shell keeps a variable that stands in front of a function, and in a folder inside of another repository.
 
-For each version:
-
-1. A branch and a pull request with the files of that version. `test` has to be green on `main` after the merge.
-2. Start `systems` by hand for that commit. This has Windows with Visual C++ and macOS, which nobody could try here.
-3. Run the action of that commit in [rsMovedOnly-example](https://github.com/Revengesuzuki/rsMovedOnly-example), once on the clean move and once on the spoiled one. The answers have to be yes and no.
-4. Build the package as in [How to release](#how-to-release), unpack it in an empty folder and ask it for its version.
-5. The tag and the release. Then the next version.
-
-What to look at in each one:
-
-| Version | New files | On GitHub |
-|---|---|---|
-| 0.22.4 | None but `tests/action.sh` | It repairs the action, so step 3 counts most. A pull request with a `CMakeLists.txt` that stops the build must not stop the action any more. `base: --version` has to fail |
-| 1.0.0 | `split` | `split` on Windows with Git for Windows, and Ctrl-C there. `split_stopped` on macOS |
-| 2.0.0 | `--staged`, `--worktree`, `--folders` | `before_the_commit` on macOS. It does not run on Windows, so ask each question there once by hand |
-| 3.0.0 | `objects` | The test `objects` is the only one that sees object files of Visual C++ and of the Xcode compiler. When it fails, the job shows what the tool said |
-
-0.22.4 has a set of its own again. It is the set of 1.0.0 without `split`, and its tests passed on Linux with GCC 13. When a step fails, repair it in that version and put the later ones on top again.
+`before_the_commit` does not run on Windows. `tests/now_short.sh` asks each of its questions once there, and it is a part of `systems`.
 
 ## For 3.1
 
