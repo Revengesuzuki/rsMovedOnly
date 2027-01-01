@@ -1,6 +1,6 @@
 # Where the work stands
 
-Last change to this page: 1 January 2027. The version in `CMakeLists.txt` is 3.0.0, and it is released. So are 0.22.4, 1.0.0 and 2.0.0, all on 1 January 2027. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
+Last change to this page: 1 January 2027. The version in `CMakeLists.txt` is 3.0.1, a security fix. 3.0.0 is released. So are 0.22.4, 1.0.0 and 2.0.0, all on 1 January 2027. All versions but 0.20.0 were released, 0.1.0 on 25 December. What is new in 0.20.0 came out with 0.21.0. The README has pictures since 27 December, they are in `docs/images/art`.
 
 ## Where things are
 
