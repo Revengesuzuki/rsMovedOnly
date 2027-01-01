@@ -858,6 +858,19 @@ TEST(an_old_header_that_says_where_the_code_went) {
     EXPECT(no(check({{"x.h", "#pragma once\nint f();"}}, {{"x.h", "#pragma once\n#warning \"old\"\nint f();"}})));
 }
 
+TEST(a_dollar_sign_is_no_version_id) {
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n";
+    for (const std::string text : {"$5", "a$|b$", "$HOME/x", "$x: y$", "cost: $ 5 $"}) {
+        const std::string line = "static const char price[] = \"" + text + "\";\n";
+        EXPECT(no(check({{"a.cpp", line + f + g}}, {{"a.cpp", line + g}, {"b.cpp", line + f}})));
+        EXPECT(no(check({{"a.cpp", line + g}, {"b.cpp", line + f}}, {{"a.cpp", line + f + g}})));
+    }
+    for (const std::string text : {"$Id$", "$SomeOS$", "$Id: a.cpp,v 1.5 2020/01/01 12:00:00 me Exp $"}) {
+        const std::string line = "static const char id[] = \"" + text + "\";\n";
+        EXPECT(yes(check({{"a.cpp", line + f + g}}, {{"a.cpp", line + g}, {"b.cpp", line + f}})));
+    }
+}
+
 TEST(version_control_ids) {
     auto id = [](const std::string& rest) { return "__RCSID(\"$SomeOS" + rest + "$\");\n"; };
     const Files before = {{"a.c", id(": a.c,v 1.5 2020/01/01 12:00:00 me Exp ") + "int g() { return 2; }\nint f() { return 1; }"}};
@@ -1146,6 +1159,21 @@ TEST(a_macro_line_before_an_include) {
 
 // ---- false alarms of the sixth count
 
+// #define X(a) int a;   #include "list.h"   #define X(a) use(a);   #include "list.h"   reads the list only once with a guard
+TEST(a_guard_that_comes) {
+    const std::string list = "X(a)\nX(b)\n", f = "int f() { return 1; }\n", g = "int g() { return 2; }\n";
+    const std::string twice = "#define X(a) int a;\n#include \"list.h\"\n#undef X\n#define X(a) use(a);\n#include \"list.h\"\n";
+    for (const std::string& guarded : {"#pragma once\n" + list, "#ifndef LIST_H\n#define LIST_H\n" + list + "#endif\n"}) {
+        const Files before = {{"list.h", list}, {"a.cpp", f + g}}, after = {{"list.h", guarded}, {"a.cpp", g}, {"b.cpp", f}};
+        const Report r = check(before, after, false, {{"u.cpp", twice}});
+        EXPECT(no(r));
+        EXPECT(mentions(r.differences, "list.h has an include guard now, and u.cpp includes it more than once"));
+        const Report once = check(before, after, false, {{"u.cpp", "#include \"list.h\"\n"}});
+        EXPECT(yes(once));
+        EXPECT(mentions(once.notes, "list.h has an include guard now"));
+    }
+}
+
 TEST(a_guard_that_is_not_the_first_line) {
     const std::string f = "int f();\n", g = "int g();\n";
     const auto moved = [&](const std::string& top, const std::string& end) {
@@ -1394,6 +1422,23 @@ TEST(an_error_line_in_a_new_header) {
     }
     const std::string size = "static_assert(sizeof(int) == 4, \"int\");\n";
     EXPECT(no(check({{"a.h", "#pragma once\n" + size + "int f(void);\nint g(void);\n"}}, {{"a.h", "#pragma once\n" + size + "int f(void);\n"}, {"b.h", "#pragma once\n" + size + "int g(void);\n"}})));
+}
+
+// using std::abs;  decides which abs the code of the file calls. A copy in another file does not help code that stayed
+TEST(a_using_line_that_changes_code_that_stayed) {
+    const std::string f = "int f() { return 1; }\n", g = "int g() { return 2; }\n", h = "double h(double x) { return abs(x); }\n";
+    for (const std::string line : {"using std::abs;\n", "using namespace std;\n", "typedef int abs;\n", "using abs = int;\n", "typedef A<int, 3> abs;\n", "namespace abs = lib;\n"}) {
+        const Files with = {{"a.cpp", line + h}, {"c.cpp", line + f + g}}, without = {{"a.cpp", h}, {"c.cpp", line + f + g}};
+        const Files later = {{"a.cpp", h}, {"c.cpp", line + g}, {"d.cpp", f}}, laterWith = {{"a.cpp", line + h}, {"c.cpp", line + g}, {"d.cpp", f}};
+        const Report gone = check(with, later), came = check(without, laterWith);
+        EXPECT(yes(gone));
+        EXPECT(mentions(gone.notes, "is gone, and code that stayed in a.cpp"));
+        EXPECT(yes(came));
+        EXPECT(mentions(came.notes, "is new, and code that stayed in a.cpp"));
+        EXPECT(check({{"a.cpp", line + h + f}}, {{"a.cpp", line + f}, {"b.cpp", line + h}}).notes.empty());  // h took its line along
+    }
+    EXPECT(check({{"a.cpp", "using std::max;\n" + h}, {"c.cpp", "using std::max;\n" + f + g}}, {{"a.cpp", h}, {"c.cpp", "using std::max;\n" + g}, {"d.cpp", f}}).notes.empty());  // not used
+    EXPECT(check({{"a.cpp", "typedef A<int, 3> num;\n" + h}, {"c.cpp", "typedef A<int, 3> num;\n" + f + g}}, {{"a.cpp", h}, {"c.cpp", "typedef A<int, 3> num;\n" + g}, {"d.cpp", f}}).notes.empty());
 }
 
 TEST(a_using_line_that_nobody_needs) {
