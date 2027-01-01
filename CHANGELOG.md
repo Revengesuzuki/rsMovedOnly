@@ -1,5 +1,19 @@
 # Changes
 
+## 1.0.0
+
+New: `rsmovedonly split -o DIR BASE [HEAD]` takes a mixed change apart. It writes `1-move.patch`, in which code only goes to another file, and `2-rest.patch` with everything else. The tool gives its usual answer for the state between the two, and when that is not a yes, no patch is written. The repository is only read. The README has an example, and [docs/decisions.md](docs/decisions.md#split) says how it works.
+
+`split` as the first word is a command now. To compare with a branch of that name, write `refs/heads/split`.
+
+Fixed, on Windows:
+
+- Names of folders with letters that the code page of the system does not have, and most letters outside of ASCII after `-C`. The tool did not find such a folder.
+
+Fixed, this could end the program:
+
+- A declaration with an empty place between its commas, like `T f(int a, );`, that is on one side only. 0.22.3 ends there without an answer.
+
 ## 0.22.4
 
 Security:

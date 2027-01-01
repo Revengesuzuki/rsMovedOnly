@@ -19,6 +19,7 @@
 #include "git.h"
 #include "reach.h"
 #include "run_process.h"
+#include "split_command.h"
 #include "surroundings.h"
 
 #ifndef RSMOVEDONLY_VERSION
@@ -34,6 +35,7 @@ const char* const kUsage =
     "Checks whether a C or C++ change only moved code.\n"
     "\n"
     "usage: rsmovedonly [options] BASE [HEAD]\n"
+    "       rsmovedonly split [options] -o DIR BASE [HEAD]\n"
     "\n"
     "Compares HEAD (default: HEAD) with the point where it left BASE.\n"
     "\n"
@@ -42,7 +44,10 @@ const char* const kUsage =
     "  --all       print every finding, default: the first 20 of each list\n"
     "  --version   print the version\n"
     "\n"
-    "exit code: 0 yes, 1 no, 2 cannot tell or an error\n";
+    "exit code: 0 yes, 1 no, 2 cannot tell or an error\n"
+    "\n"
+    "split writes a mixed change as two patches: first the move, then the rest.\n"
+    "See rsmovedonly split --help. For a commit with the name split, write refs/heads/split.\n";
 
 // Names and lines come from the repository, and somebody may have put characters into them that move the cursor, turn the text around
 // or start a new line that looks like an answer. They are printed as \x1b.
@@ -233,12 +238,19 @@ rsmo::UnchangedFiles unchangedFiles(const std::string& repo, const std::string& 
     return files;
 }
 
-int run(int argc, char** argv) {
+int answer(const std::string& repo, const rsmo::Change& change, bool all, rsmo::Report* only = nullptr);
+
+int run(const std::vector<std::string>& args) {
+    if (!args.empty() && args[0] == "split") return rsmo::splitCommand({args.begin() + 1, args.end()}, {[](const std::string& repo, const rsmo::Change& change) {
+        rsmo::Report report;
+        answer(repo, change, true, &report);
+        return report;
+    }, plain, print});
     std::string repo = ".";
     std::vector<std::string> names;
     bool direct = false, all = false;
-    for (int i = 1; i < argc; ++i) {
-        const std::string a = argv[i];
+    for (size_t i = 0; i < args.size(); ++i) {
+        const std::string& a = args[i];
         if (a == "--help" || a == "-h") {
             std::cout << kUsage;
             return kYes;
@@ -251,8 +263,8 @@ int run(int argc, char** argv) {
             direct = true;
         } else if (a == "--all") {
             all = true;
-        } else if (a == "-C" && i + 1 < argc) {
-            repo = argv[++i];
+        } else if (a == "-C" && i + 1 < args.size()) {
+            repo = args[++i];
         } else if (!a.empty() && a[0] == '-') {
             std::cerr << "unknown option " << plain(a) << "\n\n" << kUsage;
             return kCannotTell;
@@ -265,7 +277,11 @@ int run(int argc, char** argv) {
         return kCannotTell;
     }
 
-    const rsmo::Change change = rsmo::readChange(repo, names[0], names.size() > 1 ? names[1] : "HEAD", direct);
+    return answer(repo, rsmo::readChange(repo, names[0], names.size() > 1 ? names[1] : "HEAD", direct), all);
+}
+
+// only: takes the report, and nothing is printed.
+int answer(const std::string& repo, const rsmo::Change& change, bool all, rsmo::Report* only) {
     std::vector<rsmo::SourceFile> before, after;
     for (const rsmo::ChangedFile& f : change.sources) {
         if (f.hasOld) before.push_back(rsmo::readSource(f.path, f.oldText));
@@ -349,6 +365,10 @@ int run(int argc, char** argv) {
             return texts;
         };
         const rsmo::Report r = rsmo::compare(before, after, repository);
+        if (only) {
+            *only = r;
+            return kYes;
+        }
         switch (r.verdict) {
             case rsmo::Verdict::Yes:
                 std::cout << "YES  " << range << "\nThe C and C++ code is the same. " << r.moved << " of " << r.pieces << " pieces went to another file.\n"
@@ -389,7 +409,7 @@ int run(int argc, char** argv) {
 int main(int argc, char** argv) {
     rsmo::plainSettings();
     try {
-        return run(argc, argv);
+        return run(rsmo::arguments(argc, argv));
     } catch (const std::exception& e) {
         std::cerr << "rsmovedonly: " << plain(e.what()) << "\n";
         return kCannotTell;

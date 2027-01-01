@@ -4,12 +4,18 @@
 #include "run_process.h"
 
 #include <algorithm>
+#include <mutex>
 #include <thread>
+
+#include "stop.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
+#include <shellapi.h>
 #else
 #include <cerrno>
 #include <csignal>
@@ -140,7 +146,21 @@ ProcessResult runProcess(const std::vector<std::string>& args, const std::string
     start.hStdOutput = outWrite;
     start.hStdError = quiet ? nul : GetStdHandle(STD_ERROR_HANDLE);
     PROCESS_INFORMATION child{};
-    const BOOL ok = CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &start, &child);
+    BOOL ok = FALSE;
+    {
+        const std::lock_guard lock(running().gate);
+        ok = CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, TRUE, CREATE_SUSPENDED, nullptr, nullptr, &start, &child);
+        if (ok) {
+            // The git.exe in PATH starts another git.exe. The job has both, so that both can be ended.
+            running().child = child.hProcess;
+            running().job = CreateJobObjectW(nullptr, nullptr);
+            if (running().job && !AssignProcessToJobObject(running().job, child.hProcess)) {
+                CloseHandle(running().job);
+                running().job = nullptr;
+            }
+            ResumeThread(child.hThread);
+        }
+    }
     CloseHandle(inRead);
     CloseHandle(outWrite);
     CloseHandle(nul);
@@ -164,9 +184,24 @@ ProcessResult runProcess(const std::vector<std::string>& args, const std::string
     DWORD code = 1;
     GetExitCodeProcess(child.hProcess, &code);
     result.status = static_cast<int>(code);
+    {
+        const std::lock_guard lock(running().gate);
+        running().child = nullptr;
+        if (running().job) CloseHandle(running().job);
+        running().job = nullptr;
+    }
     CloseHandle(child.hThread);
     CloseHandle(child.hProcess);
     return result;
+}
+
+std::vector<std::string> arguments(int, char**) {
+    std::vector<std::string> all;
+    int count = 0;
+    wchar_t** const words = CommandLineToArgvW(GetCommandLineW(), &count);
+    for (int i = 1; words && i < count; ++i) all.push_back(narrow(words[i]));
+    LocalFree(words);
+    return all;
 }
 
 void plainSettings() {
@@ -204,8 +239,17 @@ ProcessResult runProcess(const std::vector<std::string>& args, const std::string
     for (const std::string& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
     argv.push_back(nullptr);
 
+    std::unique_lock lock(running().gate);
+    const bool ownGroup = running().ownGroup;
     const pid_t child = fork();
     if (child == 0) {
+        if (ownGroup) {
+            setpgid(0, 0);
+            sigset_t none;  // this program may wait for signals in a thread, and git should get its own
+            sigemptyset(&none);
+            sigprocmask(SIG_SETMASK, &none, nullptr);
+            std::signal(SIGXFSZ, SIG_DFL);
+        }
         dup2(in[0], 0);
         dup2(out[1], 1);
         if (quiet) {
@@ -216,6 +260,9 @@ ProcessResult runProcess(const std::vector<std::string>& args, const std::string
         execv(program.c_str(), argv.data());
         _exit(127);
     }
+    if (child > 0 && ownGroup) setpgid(child, child);  // whoever is first
+    running().child = child > 0 ? child : 0;
+    lock.unlock();
     close(in[0]);
     close(out[1]);
     if (child < 0) {
@@ -244,12 +291,19 @@ ProcessResult runProcess(const std::vector<std::string>& args, const std::string
     writer.join();
     close(out[0]);
     int status = 0;
+    siginfo_t ended;
+    while (waitid(P_PID, static_cast<id_t>(child), &ended, WEXITED | WNOWAIT) < 0 && errno == EINTR) {
+    }
+    lock.lock();
+    running().child = 0;
     while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
     }
     result.status = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     if (result.status == 127) result.status = -1;
     return result;
 }
+
+std::vector<std::string> arguments(int argc, char** argv) { return {argv + std::min(argc, 1), argv + argc}; }
 
 void plainSettings() {
     setenv("LC_ALL", "C", 1);

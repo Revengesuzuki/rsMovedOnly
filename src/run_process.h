@@ -24,4 +24,7 @@ ProcessResult runProcess(const std::vector<std::string>& args, const std::string
 // GIT_LITERAL_PATHSPECS and its relatives give the names of files in a question to git another meaning.
 void plainSettings();
 
+// What the user wrote behind the name of the program, in UTF-8. Windows gives main the names of folders in an old code page.
+std::vector<std::string> arguments(int argc, char** argv);
+
 }  // namespace rsmo

@@ -295,3 +295,25 @@ Such a file does not always make the answer "cannot tell":
 Everything else stays "cannot tell". A lost default argument, for example, can be in a declaration that nobody could read.
 
 The functions in front of the broken one could be compared too, but the tool does not do that. The place where the brackets stop to match can be far behind the mistake, so the code in front of it may have been read in the wrong scope.
+
+## Split
+
+`rsmovedonly split` looks for a state between the two sides: the code is where the new side has it, and is written like on the old side. `src/split.cpp` proposes one, and the comparison that all of this page is about decides.
+
+- Both sides are cut into the pieces that the comparison uses, each with the comment above it. Pieces that share a line stay together. An old piece belongs to a new one when the tokens are equal, then when the report of the whole change says so, then when kind and name are equal.
+- A file that is on both sides starts from its old text. Pieces that left it are taken out, and pieces that came are put next to the neighbours that they have on the new side. A new file starts from the text of the old one that most of its code comes from, when that one is gone, and from its new text otherwise.
+- A moved piece that was changed gets its old text, with the indentation of its new place. When the head had to change with the place, like `void A::f()` outside of its class, it is the new head with the old body.
+- New code stays out. Code that is gone stays in, and a member that is gone goes with its class. What the report calls accepted, a declaration or an `#include` for the moved code, comes with the move.
+- Files that no code leaves or reaches keep their old text, apart from such a declaration or `#include`.
+
+The answer for this state names what does not fit. That piece is tried in another way, and after that its move is given up, so it stays at its old place in the first patch. With all moves given up the state is the old side, so this ends. There are at most 24 rounds. The tool may give up a move that somebody could have separated by hand, and it does not say which ones.
+
+The answer is the one of `rsmovedonly --direct BASE MIDDLE` with a real commit. That commit is in a repository of its own in the folder for temporary files. It borrows the objects of yours through `objects/info/alternates`, and git writes only the new ones, as a pack. No command that writes single objects runs there: when git is about to write an object that the borrowed folder has, it leaves that one alone but gives it a new time. The first version of this command did that. The patches are tried in a second temporary repository that borrows nothing. Both are removed at the end.
+
+Ctrl-C, `kill`, a closed terminal and an error like a full disk end the running git first, and then what `split` made is removed: the temporary repositories, a patch that is there without the other one, and the folder after `-o` if it is new. On Windows git runs in a job of its own, because the `git.exe` that people have in `PATH` starts another one, and both have to end. An error with the exit code 2 never leaves patches behind. Against `kill -9`, a crash of the program or a power cut nothing helps. Then a folder with a name that starts with `rsmovedonly-` can stay in the folder for temporary files, and it can be deleted.
+
+A hook of git sets `GIT_DIR` and `GIT_INDEX_FILE`, and these would lead every git command back to your repository. `split` takes such variables out of its environment after it has read the change. It does not run when the folder for temporary files is inside of the repository. Whether one folder is inside of another one is a question for the file system, not for the letters of the names: `C:\Code` and `c:\code` are the same folder.
+
+The temporary repositories are not bare, although no file is ever checked out in them. Some people set `safe.bareRepository=explicit`, and then git does not work in a bare one.
+
+Files that are not C or C++ are in the second patch, because nobody can say whether they only follow the move.
