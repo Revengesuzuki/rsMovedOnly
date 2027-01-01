@@ -14,7 +14,7 @@ endforeach()
 
 function(git)
   execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${repo}" -c user.name=test -c user.email=test@example.invalid
-    -c commit.gpgsign=false -c core.autocrlf=false -c protocol.file.allow=always ${ARGN}
+    -c commit.gpgsign=false -c maintenance.auto=false -c core.autocrlf=false -c protocol.file.allow=always ${ARGN}
     RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE problem OUTPUT_STRIP_TRAILING_WHITESPACE)
   if(NOT status EQUAL 0)
     message(FATAL_ERROR "git ${ARGN}: ${problem}")
